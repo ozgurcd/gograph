@@ -40,3 +40,47 @@ When Scrinium is required:
 Protected pages must use Scrinium's draft workflow. Scrinium governs writes
 made through its tools; it is workflow assistance, not a security boundary for
 arbitrary filesystem edits.
+
+
+
+## gograph (v1.7.21+)
+
+Index first: `gograph build . --precise` (add `--tags=integration` if tagged tests matter).
+`gograph capabilities` (MCP: `gograph_capabilities`) starts with a task index; check it before guessing a command.
+
+### Choosing and running tests
+- After editing, before running tests:
+  `gograph tests --uncommitted --format go-test --max-depth 3`
+  Run only the `go test` lines it prints. Drop `--max-depth` to get every test that reaches the change;
+  add `--exact-only` to skip paths through interfaces or other dynamic calls.
+  MCP: `gograph_tests` with `uncommitted=true, max_depth=3`.
+- Changes since a branch: `gograph tests --since main --format go-test`.
+- One symbol: `gograph tests <Symbol> --format go-test` (MCP: `symbol=<Symbol>, select=true`).
+- Tests reaching a symbol: `gograph tests <Symbol> --transitive`. It prints a summary by depth first,
+  then 50 tests per page, nearest first; use `--cursor` for more and `--max-depth N` to stay close.
+- "Unselected" entries (changed types or constants, or functions not yet indexed) are not covered by
+  the selection: rebuild the index, or pick tests yourself.
+
+### Coverage gaps
+- `go test -coverprofile=cover.out ./...`, then:
+  - `gograph uncovered --uncommitted --coverprofile cover.out`: changed lines no test executed.
+  - `gograph untested --coverprofile cover.out`: functions never executed.
+- Without a profile: `gograph untested --exclude-interface-methods --top 20`.
+
+### Before editing / reviewing
+- `gograph plan <Symbol>`: callers, tests and risks; it ends with the exact next commands.
+- `gograph impact <Symbol>` or `gograph impact --uncommitted`: blast radius.
+- `gograph review --uncommitted` after editing.
+
+### Policies (files in the committed `gograph/` directory)
+- `gograph boundaries` (`gograph/boundaries.json`), `gograph check` (`gograph/checks.json`).
+- `gograph flow --no-tests` (`gograph/flow.json`). The policy can declare custom sources, sinks and
+  argument sanitizers; `--package <path>` narrows the analysis.
+- Enforce rules with `gograph validate --repo . --binding-json '<binding>' --json` using
+  `imports_only_from`, `callers_only_from` or `call_arg_constant`. It prints every violating file:line;
+  exit codes are 0 pass, 1 fail, 2 cannot evaluate.
+
+### Other
+- `gograph complexity --no-tests --top 20` for production hot spots.
+- `gograph whatsnew` for what changed in the installed version.
+- Use `file.go:Receiver.Method` for methods; a bare `file.go:Name` never matches a method.
