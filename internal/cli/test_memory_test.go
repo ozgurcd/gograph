@@ -329,3 +329,30 @@ func TestTestMemoryHashesLiteralPathsAndRefusesProcesses(t *testing.T) {
 		t.Fatalf("a package that starts a process is not recorded without --trust-env: %s", stderr)
 	}
 }
+
+func TestTestMemoryResolvesLiteralFilepathJoin(t *testing.T) {
+	t.Setenv(testmemory.DirEnv, t.TempDir())
+	t.Setenv("TM_MODE", "")
+	root := t.TempDir()
+	writeTestMemoryFixture(t, root)
+	reader := "package a\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n\t\"testing\"\n)\n\nfunc TestA(t *testing.T) { _ = A(); _, _ = os.ReadFile(filepath.Join(\"..\", \"fixtures\", \"shared.txt\")) }\n\nfunc TestA2(t *testing.T) { _ = A() }\n"
+	if err := os.WriteFile(filepath.Join(root, "a", "a_test.go"), []byte(reader), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	events := filepath.Join(t.TempDir(), "events.json")
+	if err := os.WriteFile(events, []byte(testMemoryEvents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, string, int) {
+		return runCLIParityInDir(t, root, func() int { return Run(args) })
+	}
+	if _, stderr, code := run("tests", "--record", events); code != 0 {
+		t.Fatal(stderr)
+	}
+	if err := os.WriteFile(filepath.Join(root, "fixtures", "shared.txt"), []byte("changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, _ := run("tests", "b.B", "--format", "go-test", "--skip-passed"); strings.Contains(out, "-run '^(TestA2)$'") {
+		t.Fatalf("a fixture named by filepath.Join of literals must invalidate the pass: %s", out)
+	}
+}

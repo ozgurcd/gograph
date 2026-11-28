@@ -4386,7 +4386,8 @@ EXTRACTION
                              non-Go files included), go.mod/go.sum/vendor, Go version, build
                              tags and environment, env vars the closure reads by name,
                              repository paths its Go files name in string literals
-                             ("../fixtures/x.json", resolved from the package directory),
+                             ("../fixtures/x.json" or filepath.Join of literals, resolved
+                             from the package directory),
                              --go-flags '<go test flags>' and --input <path> (repeatable;
                              files the tests read through computed paths). Both commands
                              must pass the same --go-flags, --input, --trust-env and --tags.

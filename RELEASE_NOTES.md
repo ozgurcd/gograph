@@ -27,7 +27,7 @@ New:
   and in each in-module package it imports, transitively (testdata included),
   `go.mod`/`go.sum`/`vendor`, the Go version, build tags and environment, env
   vars the closure reads by name, repository paths its files name in string
-  literals (`"../fixtures/x.json"`), `--go-flags` and `--input` paths.
+  literals (`"../fixtures/x.json"`, or `filepath.Join` of literals), `--go-flags` and `--input` paths.
   `--go-flags` may not select tests or subtests (`-run`, `-skip`, ...), and a
   package that fails without a failing test records no passes. Memory is
   refused for a stale graph, `go.work`, a local `replace`, an import of an

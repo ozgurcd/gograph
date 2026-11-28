@@ -384,19 +384,8 @@ func (m *Memory) literalPaths(dir string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		fset := token.NewFileSet()
-		var s goscanner.Scanner
-		s.Init(fset.AddFile(file, -1, len(data)), data, nil, 0)
-		for {
-			_, tok, lit := s.Scan()
-			if tok == token.EOF {
-				break
-			}
-			if tok != token.STRING {
-				continue
-			}
-			value, err := strconv.Unquote(lit)
-			if err != nil || !pathLike(value) {
+		for _, value := range literalPathCandidates(file, data) {
+			if !pathLike(value) {
 				continue
 			}
 			resolved := path.Clean(path.Join(dir, filepath.ToSlash(value)))
@@ -414,6 +403,65 @@ func (m *Memory) literalPaths(dir string) ([]string, error) {
 	sort.Strings(out)
 	m.literals[dir] = out
 	return out, nil
+}
+
+// literalPathCandidates returns every string literal in file, plus the joined
+// value of each filepath.Join or path.Join call whose arguments are all string
+// literals (filepath.Join("..", "fixtures", "x.json")).
+// It scans tokens only (no parse), to stay cheap on every key.
+func literalPathCandidates(name string, data []byte) []string {
+	type item struct {
+		tok token.Token
+		lit string
+	}
+	var items []item
+	var s goscanner.Scanner
+	s.Init(token.NewFileSet().AddFile(name, -1, len(data)), data, nil, 0)
+	for {
+		_, tok, lit := s.Scan()
+		if tok == token.EOF {
+			break
+		}
+		if tok == token.SEMICOLON && lit == "\n" {
+			continue
+		}
+		items = append(items, item{tok, lit})
+	}
+	var out []string
+	for i, it := range items {
+		switch {
+		case it.tok == token.STRING:
+			if value, err := strconv.Unquote(it.lit); err == nil {
+				out = append(out, value)
+			}
+		case it.tok == token.IDENT && (it.lit == "filepath" || it.lit == "path") &&
+			i+3 < len(items) && items[i+1].tok == token.PERIOD && items[i+2].lit == "Join" && items[i+3].tok == token.LPAREN:
+			var parts []string
+			for j := i + 4; j < len(items); j += 2 {
+				if items[j].tok != token.STRING {
+					parts = nil
+					break
+				}
+				value, err := strconv.Unquote(items[j].lit)
+				if err != nil {
+					parts = nil
+					break
+				}
+				parts = append(parts, filepath.ToSlash(value))
+				if j+1 >= len(items) || items[j+1].tok == token.RPAREN {
+					break
+				}
+				if items[j+1].tok != token.COMMA {
+					parts = nil
+					break
+				}
+			}
+			if len(parts) > 1 {
+				out = append(out, path.Join(parts...))
+			}
+		}
+	}
+	return out
 }
 
 // pathLike reports whether a string literal may be a relative file path.
