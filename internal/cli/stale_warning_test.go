@@ -20,8 +20,13 @@ func TestStaleGraphWarningNamesChangedFilesAndRebuild(t *testing.T) {
 	if strings.Contains(warning, "d.go") {
 		t.Errorf("warning lists more than three files: %q", warning)
 	}
-	if warning := staleGraphWarning(search.StaleResult{IsStale: true, BuildContextChanged: true}); !strings.Contains(warning, "build context") {
+	if warning := staleGraphWarning(search.StaleResult{IsStale: true, BuildContextChanged: true}); !strings.Contains(warning, "different Go build context") || !strings.Contains(warning, "not refreshed automatically") {
 		t.Errorf("build-context warning = %q", warning)
+	}
+	// A context change also marks every selected file changed; the warning
+	// names the context, not the files.
+	if warning := staleGraphWarning(search.StaleResult{IsStale: true, BuildContextChanged: true, ChangedFiles: []string{"a_darwin.go"}}); strings.Contains(warning, "selected file(s) changed") {
+		t.Errorf("build-context warning names files: %q", warning)
 	}
 }
 

@@ -26,6 +26,8 @@ type Reason struct {
 	// Service marks a database or network connection; otherwise the call
 	// reads environment or starts a process.
 	Service bool `json:"service,omitempty"`
+	// Column is the call's column, when the graph records it.
+	Column int `json:"column,omitempty"`
 }
 
 func (r Reason) String() string { return fmt.Sprintf("%s:%d calls %s", r.File, r.Line, r.Callee) }
@@ -120,7 +122,7 @@ func (m *Memory) reasons(inClosure map[string]bool) []Reason {
 		if !service && !unnamed {
 			continue
 		}
-		r := Reason{File: call.File, Line: call.Line, Callee: call.CalleeRaw, Function: call.CallerSymbolID, Service: service}
+		r := Reason{File: call.File, Line: call.Line, Callee: call.CalleeRaw, Function: call.CallerSymbolID, Service: service, Column: call.Column}
 		id := fmt.Sprintf("%s:%d:%s:%s", r.File, r.Line, r.Callee, r.Function)
 		if seen[id] {
 			continue
@@ -147,17 +149,26 @@ func (m *Memory) reasons(inClosure map[string]bool) []Reason {
 // reachIndex holds the graph relations per-test attribution walks; built once
 // per Memory.
 type reachIndex struct {
-	symbols    map[string]*graph.SymbolNode
-	dirOf      map[string]string   // symbol ID -> package dir
-	byFunction map[string]string   // dir + "\x00" + ID suffix -> symbol ID
-	callers    map[string][]string // callee symbol ID -> caller symbol IDs
-	methods    map[string][]string // type name -> method symbol IDs
-	tokens     map[string][]string // function symbol ID -> identifiers of its signature
-	containers map[string][]string // type name -> types embedding it or holding it in a field
-	literals   map[string][]string // type name -> functions constructing it
-	fieldUses  map[string][]string // type name -> functions using its fields
-	varUses    map[string][]string // variable symbol ID -> functions using it
-	initCalls  map[string][]string // package dir -> callees of its package initializers
+	symbols       map[string]*graph.SymbolNode
+	dirOf         map[string]string     // symbol ID -> package dir
+	byFunction    map[string]string     // dir + "\x00" + ID suffix -> symbol ID
+	callers       map[string][]string   // callee symbol ID -> caller symbol IDs
+	methods       map[string][]string   // type name -> method symbol IDs
+	tokens        map[string][]string   // function symbol ID -> identifiers of its signature
+	containers    map[string][]string   // type name -> types embedding it or holding it in a field
+	literals      map[string][]string   // type name -> functions constructing it
+	fieldUses     map[string][]string   // type name -> functions using its fields
+	varUses       map[string][]string   // variable symbol ID -> functions using it
+	initCalls     map[string][]initCall // package dir -> calls outside any function declaration
+	methodsByName map[string][]string   // dir + "\x00" + method name -> method symbol IDs
+}
+
+// initCall is a call outside any function declaration: in a package-level
+// initializer, or in a function literal a package variable holds.
+type initCall struct {
+	callee       string
+	file         string
+	line, column int
 }
 
 // perTestCapable reports whether the graph resolves calls well enough to
@@ -189,7 +200,8 @@ func (m *Memory) reach() *reachIndex {
 		symbols: map[string]*graph.SymbolNode{}, dirOf: map[string]string{}, byFunction: map[string]string{},
 		callers: map[string][]string{}, methods: map[string][]string{}, tokens: map[string][]string{},
 		containers: map[string][]string{}, literals: map[string][]string{}, fieldUses: map[string][]string{},
-		varUses: map[string][]string{}, initCalls: map[string][]string{},
+		varUses: map[string][]string{}, initCalls: map[string][]initCall{},
+		methodsByName: map[string][]string{},
 	}
 	for i := range m.g.Symbols {
 		s := &m.g.Symbols[i]
@@ -203,6 +215,7 @@ func (m *Memory) reach() *reachIndex {
 		case graph.KindMethod:
 			t := receiverType(s.Receiver)
 			x.methods[t] = append(x.methods[t], s.ID)
+			x.methodsByName[dir+"\x00"+s.Name] = append(x.methodsByName[dir+"\x00"+s.Name], s.ID)
 			x.tokens[s.ID] = identifiers(s.Signature)
 		case graph.KindFunction:
 			x.tokens[s.ID] = identifiers(s.Signature)
@@ -219,8 +232,15 @@ func (m *Memory) reach() *reachIndex {
 			}
 		}
 	}
-	function := func(file, name string) string {
-		return x.byFunction[path.Dir(filepath.ToSlash(file))+"\x00"+name]
+	// Graph records name the enclosing function as declared: a method by its
+	// bare name, so it stands for every method of that name in the package.
+	functions := func(file, name string) []string {
+		dir := path.Dir(filepath.ToSlash(file))
+		ids := append([]string(nil), x.methodsByName[dir+"\x00"+name]...)
+		if id := x.byFunction[dir+"\x00"+name]; id != "" {
+			ids = append(ids, id)
+		}
+		return ids
 	}
 	for _, call := range m.g.Calls {
 		if call.CalleeSymbolID == "" {
@@ -228,25 +248,19 @@ func (m *Memory) reach() *reachIndex {
 		}
 		if call.CallerSymbolID == "" {
 			dir := path.Dir(filepath.ToSlash(call.File))
-			x.initCalls[dir] = append(x.initCalls[dir], call.CalleeSymbolID)
+			x.initCalls[dir] = append(x.initCalls[dir], initCall{callee: call.CalleeSymbolID, file: call.File, line: call.Line, column: call.Column})
 			continue
 		}
 		x.callers[call.CalleeSymbolID] = append(x.callers[call.CalleeSymbolID], call.CallerSymbolID)
 	}
 	for _, edge := range m.g.Literals {
-		if id := function(edge.File, edge.Function); id != "" {
-			x.literals[edge.TypeName] = append(x.literals[edge.TypeName], id)
-		}
+		x.literals[edge.TypeName] = append(x.literals[edge.TypeName], functions(edge.File, edge.Function)...)
 	}
 	for _, use := range m.g.FieldUses {
-		if id := function(use.File, use.Function); id != "" {
-			x.fieldUses[use.TypeName] = append(x.fieldUses[use.TypeName], id)
-		}
+		x.fieldUses[use.TypeName] = append(x.fieldUses[use.TypeName], functions(use.File, use.Function)...)
 	}
 	for _, use := range m.g.VariableUses {
-		if id := function(use.File, use.Function); id != "" {
-			x.varUses[use.SymbolID] = append(x.varUses[use.SymbolID], id)
-		}
+		x.varUses[use.SymbolID] = append(x.varUses[use.SymbolID], functions(use.File, use.Function)...)
 	}
 	m.index = x
 	return x
@@ -261,6 +275,7 @@ func (m *Memory) packageVars(dir string) (map[string][]string, error) {
 	}
 	x := m.reach()
 	vars := map[string][]string{}
+	var held []heldLiteral
 	fset := token.NewFileSet()
 	for _, file := range m.filesByDir[dir] {
 		parsed, err := goparser.ParseFile(fset, filepath.Join(m.root, filepath.FromSlash(file)), nil, goparser.SkipObjectResolution)
@@ -287,7 +302,8 @@ func (m *Memory) packageVars(dir string) (map[string][]string, error) {
 				for _, v := range value.Values {
 					ast.Inspect(v, collect)
 				}
-				for _, name := range value.Names {
+				ids := make([]string, len(value.Names))
+				for i, name := range value.Names {
 					id := ""
 					if pkgID := m.symbolPackage(dir); pkgID != "" {
 						id = pkgID + "::" + name.Name
@@ -297,13 +313,110 @@ func (m *Memory) packageVars(dir string) (map[string][]string, error) {
 						// external test package) is keyed by position.
 						id = fmt.Sprintf("%s:%s", file, name.Name)
 					}
+					ids[i] = id
 					vars[id] = append(vars[id], names...)
+				}
+				for i, v := range value.Values {
+					holders := ids
+					if len(value.Values) == len(ids) {
+						holders = ids[i : i+1]
+					}
+					for _, lit := range heldLiterals(v) {
+						start, end := fset.Position(lit.Pos()), fset.Position(lit.End())
+						for _, id := range holders {
+							held = append(held, heldLiteral{
+								variable: id, file: file,
+								startLine: start.Line, startColumn: start.Column,
+								endLine: end.Line, endColumn: end.Column,
+							})
+						}
+					}
 				}
 			}
 		}
 	}
 	m.vars[dir] = vars
+	m.held[dir] = held
 	return vars, nil
+}
+
+// heldLiteral is a function literal a package variable's initializer stores
+// without calling it: its body runs only when code calls the variable.
+type heldLiteral struct {
+	variable               string // variable ID as packageVars keys it
+	file                   string
+	startLine, startColumn int
+	endLine, endColumn     int
+}
+
+func (h heldLiteral) contains(file string, line, column int) bool {
+	if h.file != file {
+		return false
+	}
+	if line < h.startLine || line > h.endLine {
+		return false
+	}
+	if column <= 0 {
+		// Without a column, a call on a boundary line may lie outside.
+		return line > h.startLine && line < h.endLine
+	}
+	if line == h.startLine && column < h.startColumn {
+		return false
+	}
+	if line == h.endLine && column >= h.endColumn {
+		return false
+	}
+	return true
+}
+
+// heldLiterals returns the function literals expr stores without calling:
+// the expression itself, or elements of composite literals, through
+// parentheses and address-of. A literal under any call may run during
+// initialization and is not returned.
+func heldLiterals(expr ast.Expr) []*ast.FuncLit {
+	switch e := expr.(type) {
+	case *ast.FuncLit:
+		return []*ast.FuncLit{e}
+	case *ast.ParenExpr:
+		return heldLiterals(e.X)
+	case *ast.UnaryExpr:
+		if e.Op == token.AND {
+			return heldLiterals(e.X)
+		}
+	case *ast.KeyValueExpr:
+		return append(heldLiterals(e.Key), heldLiterals(e.Value)...)
+	case *ast.CompositeLit:
+		var out []*ast.FuncLit
+		for _, elt := range e.Elts {
+			out = append(out, heldLiterals(elt)...)
+		}
+		return out
+	}
+	return nil
+}
+
+// heldBy returns the IDs of the package variables in dir holding a function
+// literal that contains file:line:column; packageVars must have run for dir.
+func (m *Memory) heldBy(dir, file string, line, column int) []string {
+	var out []string
+	for _, h := range m.held[dir] {
+		if h.contains(file, line, column) {
+			out = append(out, h.variable)
+		}
+	}
+	return out
+}
+
+// variableName returns the declared name of a variable ID as packageVars
+// keys it: "pkg::Name" or "file:Name".
+func variableName(id string) string {
+	if i := strings.LastIndex(id, "::"); i >= 0 {
+		return id[i+2:]
+	}
+	if i := strings.LastIndex(id, ":"); i >= 0 {
+		return id[i+1:]
+	}
+	return id
 }
 
 // symbolPackage returns the symbol ID prefix of the package in dir.
@@ -344,13 +457,6 @@ func (m *Memory) attribute(p *Package, dirs []string, testDir string) error {
 			queue = append(queue, id)
 		}
 	}
-	for _, r := range p.Reasons {
-		if r.Function == "" || x.symbols[r.Function] == nil {
-			p.Blocked = r.String() + " in a package initializer, which runs for every test"
-			return nil
-		}
-		mark(r.Function)
-	}
 	vars := map[string][]string{}
 	for _, d := range dirs {
 		dv, err := m.packageVars(d)
@@ -362,6 +468,39 @@ func (m *Memory) attribute(p *Package, dirs []string, testDir string) error {
 		}
 	}
 	taintedVars := map[string]bool{}
+	// taintVar marks a package variable that may reach a reason, the
+	// functions using it, and its name for initializers referring to it.
+	taintVar := func(id, name string) bool {
+		if taintedVars[id] {
+			return true
+		}
+		taintedVars[id] = true
+		taintedNames[variableName(id)] = true
+		for _, user := range x.varUses[id] {
+			mark(user)
+		}
+		if x.symbols[id] == nil {
+			p.Blocked = fmt.Sprintf("package variable %s refers to %s, which reaches a call the key cannot see", id, name)
+			return false
+		}
+		return true
+	}
+	for _, r := range p.Reasons {
+		if r.Function != "" && x.symbols[r.Function] != nil {
+			mark(r.Function)
+			continue
+		}
+		holders := m.heldBy(path.Dir(filepath.ToSlash(r.File)), r.File, r.Line, r.Column)
+		if len(holders) == 0 {
+			p.Blocked = r.String() + " in a package initializer, which runs for every test"
+			return nil
+		}
+		for _, id := range holders {
+			if !taintVar(id, r.Callee) {
+				return nil
+			}
+		}
+	}
 	var markType func(string)
 	markType = func(t string) {
 		if t == "" || taintedTypes[t] {
@@ -416,16 +555,26 @@ func (m *Memory) attribute(p *Package, dirs []string, testDir string) error {
 			}
 			for _, name := range names {
 				if taintedNames[name] {
-					taintedVars[id] = true
 					changed = true
-					for _, user := range x.varUses[id] {
-						mark(user)
-					}
-					if x.symbols[id] == nil {
-						p.Blocked = fmt.Sprintf("package variable %s refers to %s, which reaches a call the key cannot see", id, name)
+					if !taintVar(id, name) {
 						return nil
 					}
 					break
+				}
+			}
+		}
+		for _, d := range dirs {
+			for _, call := range x.initCalls[d] {
+				if !tainted[call.callee] {
+					continue
+				}
+				for _, id := range m.heldBy(d, call.file, call.line, call.column) {
+					if !taintedVars[id] {
+						changed = true
+						if !taintVar(id, call.callee) {
+							return nil
+						}
+					}
 				}
 			}
 		}
@@ -434,9 +583,9 @@ func (m *Memory) attribute(p *Package, dirs []string, testDir string) error {
 		}
 	}
 	for _, d := range dirs {
-		for _, callee := range x.initCalls[d] {
-			if tainted[callee] {
-				p.Blocked = fmt.Sprintf("a package initializer in %s calls %s, which reaches a call the key cannot see", d, callee)
+		for _, call := range x.initCalls[d] {
+			if tainted[call.callee] && len(m.heldBy(d, call.file, call.line, call.column)) == 0 {
+				p.Blocked = fmt.Sprintf("a package initializer in %s calls %s, which reaches a call the key cannot see", d, call.callee)
 				return nil
 			}
 		}
