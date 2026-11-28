@@ -169,3 +169,57 @@ func releaseHeldRevisionLocks() {
 		delete(heldRevisionLocks, path)
 	}
 }
+
+func TestSharedRevisionTreesRemoveThePerCheckoutCache(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "repo")
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", root, "-c", "core.hooksPath=/dev/null", "-c", "user.name=Gograph Test", "-c", "user.email=gograph-test@example.invalid"}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if err := os.MkdirAll(filepath.Join(root, "app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git("init", "-q")
+	for _, body := range []string{"1", "2"} {
+		_ = os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/legacy\n\ngo 1.22\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(root, "app", "a.go"), []byte("package app\n\nfunc V() int { return "+body+" }\n"), 0o644)
+		git("add", "-A")
+		git("commit", "-qm", "c"+body)
+	}
+	run := func(args ...string) (string, string, int) {
+		return runCLIParityInDir(t, root, func() int { return Run(args) })
+	}
+	if _, stderr, code := run("build", "."); code != 0 {
+		t.Fatal(stderr)
+	}
+	// Fill the per-checkout cache as earlier versions did.
+	if _, stderr, code := run("--rev", "HEAD~1", "source", "V"); code != 0 {
+		t.Fatal(stderr)
+	}
+	legacy := filepath.Join(root, ".gograph", "revs")
+	if trees, _ := filepath.Glob(filepath.Join(legacy, "*")); len(trees) == 0 {
+		t.Fatal("per-checkout tree expected with GOGRAPH_REVS_DIR=off")
+	}
+	releaseHeldRevisionLocks()
+	t.Setenv(revisionDirEnv, filepath.Join(base, "shared"))
+	_, stderr, code := run("--rev", "HEAD~1", "source", "V")
+	if code != 0 || !strings.Contains(stderr, "of per-checkout revision trees") {
+		t.Fatalf("shared mode removes the per-checkout trees: code=%d err=%s", code, stderr)
+	}
+	if dirs, _ := filepath.Glob(filepath.Join(legacy, "*")); func() bool {
+		for _, d := range dirs {
+			if info, err := os.Stat(d); err == nil && info.IsDir() {
+				return true
+			}
+		}
+		return false
+	}() {
+		t.Fatalf("no per-checkout tree may remain: %v", dirs)
+	}
+}

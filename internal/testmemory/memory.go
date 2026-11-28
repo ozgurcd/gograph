@@ -20,6 +20,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	goscanner "go/scanner"
+	"go/token"
 	"io"
 	"io/fs"
 	"os"
@@ -27,6 +29,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -73,6 +76,8 @@ type Options struct {
 // os.LookupEnv are unnamed only when the graph recorded no literal key there.
 var unnamedEnvAccessors = map[string]bool{
 	"os.Environ": true, "syscall.Environ": true, "os.ExpandEnv": true,
+	// A started process inherits the whole environment and may read any file.
+	"exec.Command": true, "exec.CommandContext": true, "os.StartProcess": true, "syscall.Exec": true,
 }
 
 var namedEnvAccessors = map[string]bool{
@@ -89,6 +94,8 @@ type Memory struct {
 	imports    map[string][]string // package dir -> imported in-module dirs
 	packages   map[string]bool     // package dirs
 	digests    map[string]string   // dir -> content digest (memoized)
+	filesByDir map[string][]string // package dir -> its Go files
+	literals   map[string][]string // package dir -> literal repository paths (memoized)
 	goVersion  string
 	modulePath string
 	base       string // digest of module files, environment, flags, inputs
@@ -116,6 +123,12 @@ func Open(root string, g *graph.Graph, options Options) (*Memory, bool, error) {
 		root: root, g: g, options: options, dir: dir,
 		byImport: map[string]string{}, imports: map[string][]string{},
 		packages: map[string]bool{}, digests: map[string]string{},
+	}
+	m.filesByDir = map[string][]string{}
+	m.literals = map[string][]string{}
+	for _, file := range g.Files {
+		dir := path.Dir(filepath.ToSlash(file.Path))
+		m.filesByDir[dir] = append(m.filesByDir[dir], file.Path)
 	}
 	for _, module := range g.Modules {
 		if module.Dir == "." || module.Dir == "" {
@@ -288,7 +301,7 @@ func (m *Memory) Key(importPath, dir string) (string, error) {
 				continue
 			}
 			if unnamedEnvAccessors[call.CalleeRaw] || (namedEnvAccessors[call.CalleeRaw] && !named[fmt.Sprintf("%s:%d", call.File, call.Line)]) {
-				return "", fmt.Errorf("%s:%d reads the environment through %s, which the key cannot name (--trust-env accepts it)", call.File, call.Line, call.CalleeRaw)
+				return "", fmt.Errorf("%s:%d calls %s, whose environment (and, for a process, files) the key cannot see (--trust-env accepts it)", call.File, call.Line, call.CalleeRaw)
 			}
 		}
 	}
@@ -312,6 +325,34 @@ func (m *Memory) Key(importPath, dir string) (string, error) {
 		}
 		write("dir", d, digest)
 	}
+	// Repository paths the closure names in string literals (a fixture read as
+	// "../testdata/x.json") are inputs too, wherever they live.
+	extra := map[string]bool{}
+	for _, d := range dirs {
+		paths, err := m.literalPaths(d)
+		if err != nil {
+			return "", err
+		}
+		for _, p := range paths {
+			extra[p] = true
+		}
+	}
+	extraPaths := make([]string, 0, len(extra))
+	for p := range extra {
+		extraPaths = append(extraPaths, p)
+	}
+	sort.Strings(extraPaths)
+	for _, p := range extraPaths {
+		digest, ok := m.digests["path:"+p]
+		if !ok {
+			var err error
+			if digest, err = treeDigest(m.root, filepath.FromSlash(p), nil); err != nil {
+				return "", err
+			}
+			m.digests["path:"+p] = digest
+		}
+		write("path", p, digest)
+	}
 	var envKeys []string
 	seenEnv := map[string]bool{}
 	for _, read := range m.g.EnvReads {
@@ -326,6 +367,61 @@ func (m *Memory) Key(importPath, dir string) (string, error) {
 		write("read", name, fmt.Sprint(set), value)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// literalPaths returns the existing repository paths, outside dir, that the Go
+// files in dir name as relative-path string literals (resolved from dir, the
+// working directory of its tests). The repository root and dir's ancestors are
+// left out: naming them says nothing about which files are read.
+func (m *Memory) literalPaths(dir string) ([]string, error) {
+	if cached, ok := m.literals[dir]; ok {
+		return cached, nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, file := range m.filesByDir[dir] {
+		data, err := os.ReadFile(filepath.Join(m.root, filepath.FromSlash(file)))
+		if err != nil {
+			return nil, err
+		}
+		fset := token.NewFileSet()
+		var s goscanner.Scanner
+		s.Init(fset.AddFile(file, -1, len(data)), data, nil, 0)
+		for {
+			_, tok, lit := s.Scan()
+			if tok == token.EOF {
+				break
+			}
+			if tok != token.STRING {
+				continue
+			}
+			value, err := strconv.Unquote(lit)
+			if err != nil || !pathLike(value) {
+				continue
+			}
+			resolved := path.Clean(path.Join(dir, filepath.ToSlash(value)))
+			if resolved == "." || strings.HasPrefix(resolved, "../") || resolved == ".." || resolved == dir ||
+				strings.HasPrefix(dir+"/", resolved+"/") || seen[resolved] {
+				continue
+			}
+			if _, err := os.Lstat(filepath.Join(m.root, filepath.FromSlash(resolved))); err != nil {
+				continue
+			}
+			seen[resolved] = true
+			out = append(out, resolved)
+		}
+	}
+	sort.Strings(out)
+	m.literals[dir] = out
+	return out, nil
+}
+
+// pathLike reports whether a string literal may be a relative file path.
+func pathLike(value string) bool {
+	if value == "" || len(value) > 512 || filepath.IsAbs(value) || strings.ContainsAny(value, " \t\n\r%*?<>|\"'`{}$") || strings.Contains(value, "://") {
+		return false
+	}
+	return strings.HasPrefix(value, ".") || strings.Contains(value, "/")
 }
 
 // treeDigest hashes the files under root/rel (a file or a directory). In a

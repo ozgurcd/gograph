@@ -160,7 +160,36 @@ type goTestEvent struct {
 	Output  string `json:"Output"`
 }
 
-type testOutcome struct{ passed, failed []string }
+type testOutcome struct {
+	passed, failed []string
+	// packageFailed: the package's run failed. With no failing test (TestMain
+	// exit status, a post-run leak check) the passes are not trusted.
+	packageFailed bool
+}
+
+// forbiddenGoFlags select which tests or subtests run, or how go test runs
+// them, which gograph controls; recording such a run would claim passes for
+// tests that did not fully run.
+var forbiddenGoFlags = []string{"run", "skip", "list", "bench", "fuzz", "json", "tags", "c", "o"}
+
+// validateGoFlags refuses go test flags that would make recorded results claim
+// more than ran.
+func validateGoFlags(goFlags string) error {
+	for _, field := range strings.Fields(goFlags) {
+		if !strings.HasPrefix(field, "-") {
+			continue
+		}
+		name := strings.TrimLeft(field, "-")
+		name, _, _ = strings.Cut(name, "=")
+		name = strings.TrimPrefix(name, "test.")
+		for _, forbidden := range forbiddenGoFlags {
+			if name == forbidden {
+				return fmt.Errorf("--go-flags may not contain -%s: gograph selects the tests, -tags and -json itself (use --tags for build tags)", forbidden)
+			}
+		}
+	}
+	return nil
+}
 
 // collectTestOutcomes reads go test -json output and returns each package's
 // top-level tests that passed and failed. echo, when set, receives the test
@@ -184,13 +213,20 @@ func collectTestOutcomes(input io.Reader, echo io.Writer) (map[string]*testOutco
 		if echo != nil && event.Action == "output" {
 			_, _ = io.WriteString(echo, event.Output)
 		}
-		if event.Test == "" || strings.Contains(event.Test, "/") || (event.Action != "pass" && event.Action != "fail") {
+		if event.Action != "pass" && event.Action != "fail" {
 			continue
 		}
 		o := outcomes[event.Package]
 		if o == nil {
 			o = &testOutcome{}
 			outcomes[event.Package] = o
+		}
+		if event.Test == "" {
+			o.packageFailed = o.packageFailed || event.Action == "fail"
+			continue
+		}
+		if strings.Contains(event.Test, "/") {
+			continue
 		}
 		if event.Action == "pass" {
 			o.passed = append(o.passed, event.Test)
@@ -223,6 +259,15 @@ func recordTestOutcomes(memory *testmemory.Memory, outcomes map[string]*testOutc
 			continue
 		}
 		o := outcomes[importPath]
+		if o.packageFailed && len(o.failed) == 0 && len(o.passed) > 0 {
+			// The package failed without a failing test, so something after
+			// or around the tests (TestMain, a leak check) failed.
+			skipped = append(skipped, importPath+" (the package failed without a failing test, so its passes are not recorded)")
+			o.passed = nil
+		}
+		if len(o.passed) == 0 && len(o.failed) == 0 {
+			continue
+		}
 		if err := memory.Update(key, importPath, o.passed, o.failed); err != nil {
 			return fmt.Errorf("record %s: %w", importPath, err)
 		}

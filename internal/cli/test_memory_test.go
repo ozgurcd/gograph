@@ -257,3 +257,75 @@ func TestTestsRunExecutesTheSelectionAndRecordsItsResults(t *testing.T) {
 		t.Fatal("--run with --transitive must be refused")
 	}
 }
+
+func TestTestMemoryRefusesPartialRunsAndUntrustedPackageFailures(t *testing.T) {
+	t.Setenv(testmemory.DirEnv, t.TempDir())
+	t.Setenv("TM_MODE", "")
+	root := t.TempDir()
+	writeTestMemoryFixture(t, root)
+	run := func(args ...string) (string, string, int) {
+		return runCLIParityInDir(t, root, func() int { return Run(args) })
+	}
+	for _, flags := range []string{"-run TestA/sub", "-skip=TestA/x", "-test.run=X", "-tags=x", "-json", "-bench ."} {
+		if _, stderr, code := run("tests", "b.B", "--skip-passed", "--run", "--go-flags", flags); code == 0 || !strings.Contains(stderr, "--go-flags may not contain") {
+			t.Errorf("--go-flags %q must be refused: code=%d err=%s", flags, code, stderr)
+		}
+	}
+	// The package fails although every test passed (TestMain exits 1).
+	events := filepath.Join(t.TempDir(), "events.json")
+	body := `{"Action":"pass","Package":"example.com/tm/a","Test":"TestA"}
+{"Action":"pass","Package":"example.com/tm/a","Test":"TestA2"}
+{"Action":"fail","Package":"example.com/tm/a"}
+{"Action":"pass","Package":"example.com/tm/c","Test":"TestC"}
+{"Action":"pass","Package":"example.com/tm/c"}
+`
+	if err := os.WriteFile(events, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, code := run("tests", "--record", events)
+	if code != 0 || !strings.Contains(stderr, "the package failed without a failing test") || !strings.Contains(out, "recorded 1 passed") {
+		t.Fatalf("a's passes are not trusted; c's are: code=%d out=%s err=%s", code, out, stderr)
+	}
+	if out, _, _ = run("tests", "b.B", "--format", "go-test", "--skip-passed"); !strings.Contains(out, "go test example.com/tm/a") {
+		t.Fatalf("a's tests still run: %s", out)
+	}
+}
+
+func TestTestMemoryHashesLiteralPathsAndRefusesProcesses(t *testing.T) {
+	t.Setenv(testmemory.DirEnv, t.TempDir())
+	t.Setenv("TM_MODE", "")
+	root := t.TempDir()
+	writeTestMemoryFixture(t, root)
+	// A test reads a fixture outside its package by a literal relative path.
+	reader := "package a\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestA(t *testing.T) { _ = A(); _, _ = os.ReadFile(\"../fixtures/shared.txt\") }\n\nfunc TestA2(t *testing.T) { _ = A() }\n"
+	if err := os.WriteFile(filepath.Join(root, "a", "a_test.go"), []byte(reader), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	events := filepath.Join(t.TempDir(), "events.json")
+	if err := os.WriteFile(events, []byte(testMemoryEvents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, string, int) {
+		return runCLIParityInDir(t, root, func() int { return Run(args) })
+	}
+	if _, stderr, code := run("tests", "--record", events); code != 0 {
+		t.Fatal(stderr)
+	}
+	if out, _, _ := run("tests", "b.B", "--format", "go-test", "--skip-passed"); !strings.Contains(out, "-run '^(TestA2)$'") {
+		t.Fatalf("TestA's pass is used while the fixture is unchanged: %s", out)
+	}
+	if err := os.WriteFile(filepath.Join(root, "fixtures", "shared.txt"), []byte("changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, _ := run("tests", "b.B", "--format", "go-test", "--skip-passed"); strings.Contains(out, "-run '^(TestA2)$'") {
+		t.Fatalf("a changed fixture named by a literal path must invalidate the pass: %s", out)
+	}
+
+	// Starting a process needs --trust-env.
+	if err := os.WriteFile(filepath.Join(root, "c", "run.go"), []byte("package c\n\nimport \"os/exec\"\n\nfunc Run() error { return exec.Command(\"true\").Run() }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, _ := run("tests", "--record", events); !strings.Contains(stderr, "not recorded: example.com/tm/c") || !strings.Contains(stderr, "exec.Command") {
+		t.Fatalf("a package that starts a process is not recorded without --trust-env: %s", stderr)
+	}
+}

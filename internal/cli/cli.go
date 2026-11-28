@@ -2300,6 +2300,9 @@ func runTests(args []string) int {
 		}
 	}
 	changeMode := uncommitted || sinceRef != ""
+	if err := validateGoFlags(memory.goFlags); err != nil {
+		return failCommand("tests", err.Error())
+	}
 	if memory.record != "" {
 		if changeMode || transitive || format != "" || len(targets) > 0 || packageName != "" || memory.skipPassed || memory.run {
 			return failCommand("tests", "--record takes only --go-flags, --input and --trust-env: gograph tests --record <go-test-json-file|->")
@@ -3826,7 +3829,9 @@ OUTPUT FLAGS
                              CLI only. GOGRAPH_REVS_DIR picks the base directory (off keeps
                              trees per checkout in .gograph/revs). The least recently used
                              trees not being read are removed to keep each repository's
-                             trees under GOGRAPH_REVS_MAX (default 2GiB; 0 = no cap).
+                             trees under GOGRAPH_REVS_MAX (default 2GiB; 0 = no cap). In
+                             shared mode the per-checkout .gograph/revs trees of earlier
+                             versions are removed.
   --no-refresh              Answer from a stale graph (with a warning) instead of
                              rebuilding it first. By default a graph query rebuilds a
                              stale graph (changed packages; recorded precision, tags and
@@ -4380,16 +4385,21 @@ EXTRACTION
                              in-module package it imports, transitively (testdata and other
                              non-Go files included), go.mod/go.sum/vendor, Go version, build
                              tags and environment, env vars the closure reads by name,
+                             repository paths its Go files name in string literals
+                             ("../fixtures/x.json", resolved from the package directory),
                              --go-flags '<go test flags>' and --input <path> (repeatable;
-                             files the tests read elsewhere). Both commands must pass the
-                             same --go-flags, --input, --trust-env and --tags. Record only
-                             runs of the printed commands (the graph's -tags, or --tags) with
-                             whole top-level tests: a -run 'TestX/sub' filter passes TestX
-                             without its other subtests. Refused for a stale graph, go.work,
-                             local replace directives, an import of an in-module package the
-                             graph does not hold, or (without --trust-env) environment reads
-                             the key cannot name: os.Environ, os.ExpandEnv, a computed
-                             os.Getenv name. Network services are not inputs.
+                             files the tests read through computed paths). Both commands
+                             must pass the same --go-flags, --input, --trust-env and --tags.
+                             --go-flags may not hold -run, -skip, -list, -bench, -fuzz,
+                             -json, -tags, -c or -o. Record only runs of the printed
+                             commands (the graph's -tags, or --tags) with whole top-level
+                             tests. A package that fails without a failing test (TestMain,
+                             a leak check) records no passes. Refused for a stale graph,
+                             go.work, local replace directives, an import of an in-module
+                             package the graph does not hold, or (without --trust-env)
+                             inputs the key cannot see: os.Environ, os.ExpandEnv, a
+                             computed os.Getenv name, or starting a process (exec.Command,
+                             os.StartProcess). Network services are not inputs.
                              GOGRAPH_TEST_MEMORY_DIR picks the store (off disables).
   coverage <test> [--exact-only] [--package name]
                              Reverse test attribution with exact/possible transitive paths.

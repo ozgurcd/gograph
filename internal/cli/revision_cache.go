@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -87,18 +88,76 @@ func revisionCacheRoot(ctx context.Context, projectRoot string) (string, bool, e
 
 // holdRevisionTree takes a shared lock on commit's tree in cacheRoot and keeps
 // it until the process exits, so another process's eviction skips the tree.
-func holdRevisionTree(cacheRoot, commit string) {
+func holdRevisionTree(cacheRoot, commit string) error {
 	path := filepath.Join(cacheRoot, commit+revisionLockSuffix)
 	heldRevisionLocksMu.Lock()
 	defer heldRevisionLocksMu.Unlock()
 	if _, ok := heldRevisionLocks[path]; ok {
+		return nil
+	}
+	// Wait (briefly: eviction holds the lock only to rename the tree away)
+	// rather than read a tree that is being removed.
+	lock := flock.New(path, flock.SetPermissions(0o644))
+	ctx, cancel := context.WithTimeout(context.Background(), revisionLockWait)
+	defer cancel()
+	locked, err := lock.TryRLockContext(ctx, 20*time.Millisecond)
+	if err != nil || !locked {
+		return fmt.Errorf("lock revision tree %s: %w", commit, errors.Join(err, ctx.Err()))
+	}
+	heldRevisionLocks[path] = lock
+	return nil
+}
+
+// pruneLegacyRevisionCache removes the per-checkout .gograph/revs that
+// earlier versions filled, once trees are shared elsewhere. Each tree is
+// renamed away under its exclusive lock first, so a command holding it is
+// skipped and no reader sees a partly removed tree.
+func pruneLegacyRevisionCache(projectRoot string) {
+	local := filepath.Join(projectRoot, filepath.FromSlash(revisionCacheDir))
+	entries, err := os.ReadDir(local)
+	if err != nil {
 		return
 	}
-	lock := flock.New(path, flock.SetPermissions(0o644))
-	if locked, err := lock.TryRLock(); err == nil && locked {
-		heldRevisionLocks[path] = lock
+	var freed int64
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() {
+			continue
+		}
+		size := int64(0)
+		if !strings.Contains(name, ".tmp-") {
+			size = revisionTreeSize(local, name, false)
+		}
+		lock := flock.New(filepath.Join(local, strings.SplitN(name, ".tmp-", 2)[0]+revisionLockSuffix), flock.SetPermissions(0o644))
+		locked, err := lock.TryLock()
+		if err != nil || !locked {
+			continue
+		}
+		doomed := filepath.Join(local, fmt.Sprintf("%s.tmp-evict-%d", name, os.Getpid()))
+		renameErr := os.Rename(filepath.Join(local, name), doomed)
+		_ = lock.Unlock()
+		if renameErr != nil {
+			continue
+		}
+		if os.RemoveAll(doomed) == nil {
+			freed += size
+		}
+	}
+	// Size markers go; lock files stay (removing one another process holds
+	// would let a third lock a new file), and so does the directory.
+	matches, _ := filepath.Glob(filepath.Join(local, "*"+revisionSizeSuffix))
+	for _, match := range matches {
+		if _, err := os.Stat(strings.TrimSuffix(match, revisionSizeSuffix)); err != nil {
+			_ = os.Remove(match)
+		}
+	}
+	if freed > 0 {
+		fmt.Fprintf(os.Stderr, "gograph: removed %s of per-checkout revision trees from %s; revision trees are now shared in the user cache (%s=off keeps them per checkout)\n", memorylimit.FormatSize(freed), local, revisionDirEnv)
 	}
 }
+
+// revisionLockWait bounds the wait for a revision tree's shared lock.
+const revisionLockWait = 30 * time.Second
 
 func revisionCacheMax() int64 {
 	value := strings.TrimSpace(os.Getenv(revisionCacheMaxEnv))
@@ -142,11 +201,19 @@ func capRevisionCache(cacheRoot, keep string) {
 	var total int64
 	for _, entry := range entries {
 		name := entry.Name()
-		if !entry.IsDir() || strings.Contains(name, ".tmp-") {
+		if !entry.IsDir() {
 			continue
 		}
 		info, err := entry.Info()
 		if err != nil {
+			continue
+		}
+		if strings.Contains(name, ".tmp-") {
+			// An extraction or eviction that died part way; an hour is far
+			// longer than either takes.
+			if time.Since(info.ModTime()) > time.Hour {
+				_ = os.RemoveAll(filepath.Join(cacheRoot, name))
+			}
 			continue
 		}
 		size := revisionTreeSize(cacheRoot, name, name == keep)
@@ -166,14 +233,20 @@ func capRevisionCache(cacheRoot, keep string) {
 		if err != nil || !locked {
 			continue
 		}
-		removeErr := os.RemoveAll(filepath.Join(cacheRoot, t.name))
+		// Rename first, under the lock: a reader then finds the whole tree or
+		// none (and extracts it again), never a partly removed one.
+		doomed := filepath.Join(cacheRoot, fmt.Sprintf("%s.tmp-evict-%d", t.name, os.Getpid()))
+		renameErr := os.Rename(filepath.Join(cacheRoot, t.name), doomed)
+		if renameErr == nil {
+			_ = os.Remove(filepath.Join(cacheRoot, t.name+revisionSizeSuffix))
+		}
 		_ = lock.Unlock()
-		if removeErr != nil {
+		if renameErr != nil {
 			continue
 		}
-		_ = os.Remove(filepath.Join(cacheRoot, t.name+revisionSizeSuffix))
+		_ = os.RemoveAll(doomed)
 		total -= t.size
-		fmt.Fprintf(os.Stderr, "gograph: removed the least recently used revision tree %s to keep %s under %s (%s)\n", t.name, revisionCacheDir, memorylimit.FormatSize(limit), revisionCacheMaxEnv)
+		fmt.Fprintf(os.Stderr, "gograph: removed the least recently used revision tree %s to keep %s under %s (%s)\n", t.name, cacheRoot, memorylimit.FormatSize(limit), revisionCacheMaxEnv)
 	}
 }
 

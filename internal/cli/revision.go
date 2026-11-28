@@ -61,13 +61,18 @@ func revisionRoot(projectRoot, ref string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if shared {
+		pruneLegacyRevisionCache(projectRoot)
+	}
 	treeDir := filepath.Join(cacheRoot, commit)
 	if err := os.MkdirAll(cacheRoot, 0o755); err != nil {
 		return "", fmt.Errorf("create revision cache %s: %w", cacheRoot, err)
 	}
 	// Held until this process exits, so eviction by another process never
 	// removes the tree this command reads.
-	holdRevisionTree(cacheRoot, commit)
+	if err := holdRevisionTree(cacheRoot, commit); err != nil {
+		return "", err
+	}
 	root := ""
 	if _, statErr := os.Stat(treeDir); statErr != nil {
 		if !shared {
@@ -116,7 +121,26 @@ func revisionRoot(projectRoot, ref string) (string, error) {
 			tags = working.Build.Selection.BuildTags
 		}
 	}
-	if cached, err := loadGraphIgnoringRev(root); err == nil && !search.StaleForQuery(cached, root, tags).IsStale {
+	fresh := func() bool {
+		cached, err := loadGraphIgnoringRev(root)
+		return err == nil && !search.StaleForQuery(cached, root, tags).IsStale
+	}
+	if fresh() {
+		revisionRoots[key] = root
+		return root, nil
+	}
+	// Worktrees share this tree: one builds its graph, the others wait and
+	// reuse it when it fits their build context.
+	absTree, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	unlockBuild, waited, err := acquireBuildLock(absTree)
+	if err != nil {
+		return "", fmt.Errorf("build graph for %s (%s): %w", ref, commit, err)
+	}
+	defer unlockBuild()
+	if waited && fresh() {
 		revisionRoots[key] = root
 		return root, nil
 	}

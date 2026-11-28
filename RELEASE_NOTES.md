@@ -26,11 +26,15 @@ New:
   `previously_passed`). Inputs are every file in the test package's directory
   and in each in-module package it imports, transitively (testdata included),
   `go.mod`/`go.sum`/`vendor`, the Go version, build tags and environment, env
-  vars the closure reads by name, `--go-flags` and `--input` paths. Memory is
+  vars the closure reads by name, repository paths its files name in string
+  literals (`"../fixtures/x.json"`), `--go-flags` and `--input` paths.
+  `--go-flags` may not select tests or subtests (`-run`, `-skip`, ...), and a
+  package that fails without a failing test records no passes. Memory is
   refused for a stale graph, `go.work`, a local `replace`, an import of an
   in-module package the graph does not hold, and (without `--trust-env`)
-  environment reads the key cannot name (`os.Environ`, `os.ExpandEnv`, a
-  computed `os.Getenv` name). `--run` runs the selection itself (go test
+  inputs the key cannot see (`os.Environ`, `os.ExpandEnv`, a computed
+  `os.Getenv` name, starting a process). On this repository 15 of 33
+  packages qualify without `--trust-env`, all 33 with it. `--run` runs the selection itself (go test
   -json with the selection's `-tags` and `--go-flags`, whole top-level tests,
   all packages in one invocation), records the results and fails when go test
   fails; `--skip-passed --run` is the safe way to use memory. `--record` is for
@@ -54,8 +58,10 @@ Behavior changes:
   repository (`GOGRAPH_REVS_DIR` picks the base; `off` keeps the per-checkout
   directory). They are kept under `GOGRAPH_REVS_MAX` per repository (default
   2GiB; `0` = no cap) by removing the least recently used trees that no
-  command is reading. On this repository a second worktree's first `--rev`
-  query went from 3.5 s to 1.2 s of CPU.
+  command is reading; worktrees building one tree's graph at the same time
+  build it once. The first shared-mode query removes the per-checkout
+  `.gograph/revs` trees earlier versions left. On this repository a second
+  worktree's first `--rev` query went from 3.5 s to 1.2 s of CPU.
 - Ambiguity errors from `identity`, `explain`, `tests`, `coverage` and
   `source` print each candidate's exact file selector. `callers`, `callees`
   and `impact` name every merged exact match, with its selector, on stderr.
