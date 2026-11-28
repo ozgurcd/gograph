@@ -177,3 +177,27 @@ func concurrentBuildFits(previous *graph.Graph, precise bool, stale bool) bool {
 	}
 	return true
 }
+
+// unchangedGraphFits reports whether previous, the published graph, is a
+// complete graph of the requested precision written by this analysis version
+// with every derived report present, so a build whose source and build context
+// are unchanged can keep it without rewriting anything.
+func unchangedGraphFits(root string, previous *graph.Graph, precise bool) bool {
+	if previous == nil || previous.Build == nil || !previous.Build.Complete || !previous.UsesCurrentSourcePolicy() ||
+		previous.Build.AnalysisCacheVersion != graph.CurrentAnalysisCacheVersion {
+		return false
+	}
+	want := graph.PrecisionAST
+	if precise {
+		want = graph.PrecisionPrecise
+	}
+	if previous.Build.EffectivePrecision() != want {
+		return false
+	}
+	for _, name := range []string{reportFile, symFile, depsFile, routesFile, sqlFile, errorsFile, configFile, concFile, testsFile} {
+		if info, err := os.Lstat(filepath.Join(root, name)); err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
+}

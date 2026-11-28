@@ -11,6 +11,7 @@ import (
 	"github.com/ozgurcd/gograph/internal/baseline"
 	"github.com/ozgurcd/gograph/internal/gitenv"
 	"github.com/ozgurcd/gograph/internal/graph"
+	"github.com/ozgurcd/gograph/internal/memorylimit"
 	"github.com/ozgurcd/gograph/internal/search"
 )
 
@@ -115,15 +116,27 @@ func revisionRoot(projectRoot, ref string) (string, error) {
 	markRevisionUsed(treeDir)
 
 	tags, excludes := queryBuildTags, []string(nil)
-	if working, err := loadGraphIgnoringRev(projectRoot); err == nil && working.Build != nil && working.Build.Selection != nil {
-		excludes = working.Build.Selection.ExcludeDirs
-		if len(tags) == 0 && !search.GOFLAGSSetsBuildTags(os.Getenv("GOFLAGS")) {
-			tags = working.Build.Selection.BuildTags
+	precise := false
+	if working, err := loadGraphIgnoringRev(projectRoot); err == nil && working.Build != nil {
+		// A precise working graph gets a precise revision graph, so
+		// historical answers are as exact as current ones.
+		precise = working.Build.PreciseRequested()
+		if working.Build.Selection != nil {
+			excludes = working.Build.Selection.ExcludeDirs
+			if len(tags) == 0 && !search.GOFLAGSSetsBuildTags(os.Getenv("GOFLAGS")) {
+				tags = working.Build.Selection.BuildTags
+			}
 		}
 	}
 	fresh := func() bool {
 		cached, err := loadGraphIgnoringRev(root)
-		return err == nil && !search.StaleForQuery(cached, root, tags).IsStale
+		if err != nil || search.StaleForQuery(cached, root, tags).IsStale {
+			return false
+		}
+		// A precise request is met by a precise graph or by a recorded
+		// fallback (the revision does not type-check); retrying it would
+		// fail the same way.
+		return !precise || cached.Build.PreciseRequested()
 	}
 	if fresh() {
 		revisionRoots[key] = root
@@ -144,7 +157,7 @@ func revisionRoot(projectRoot, ref string) (string, error) {
 		revisionRoots[key] = root
 		return root, nil
 	}
-	if err := buildRevisionGraph(root, tags, excludes); err != nil {
+	if err := buildRevisionGraph(root, tags, excludes, precise); err != nil {
 		return "", fmt.Errorf("build graph for %s (%s): %w", ref, commit, err)
 	}
 	revisionRoots[key] = root
@@ -178,11 +191,20 @@ func ensureStandaloneRepository(treeDir string) error {
 	return nil
 }
 
-func buildRevisionGraph(root string, tags, excludes []string) error {
+func buildRevisionGraph(root string, tags, excludes []string, precise bool) error {
 	config, configErr := resolveBuildConfigWithTags(root, tags, excludes)
 	g, err := buildGraphWithConfig(root, config, configErr)
 	if err != nil {
 		return err
+	}
+	if precise {
+		var preciseErr error
+		g, _, preciseErr = preciseFromStore(root, g, config, configErr, func() error {
+			return enrichGraphPreciselyWithMemory(root, g, config, configErr, memorylimit.Standard())
+		})
+		if preciseErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: precise analysis of the revision failed, its answers use the AST graph: %v\n", preciseErr)
+		}
 	}
 	sortGraph(g)
 	if err := refreshCompleteGraphSourceFingerprint(root, g, config); err != nil {

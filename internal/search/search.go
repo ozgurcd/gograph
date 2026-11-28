@@ -1057,7 +1057,36 @@ func FindSymbols(g *graph.Graph, term string) []graph.SymbolNode {
 			matches = append(matches, g.Symbols[i])
 		}
 	}
-	return matches
+	return preferExactCase(matches, term)
+}
+
+// preferExactCase keeps the matches whose name has the query's exact letter
+// case when matching ignored case and both spellings exist (Store.checkpoint
+// and Store.Checkpoint): the spelled one is meant.
+func preferExactCase(matches []graph.SymbolNode, term string) []graph.SymbolNode {
+	if len(matches) < 2 {
+		return matches
+	}
+	bare := suggestionBareName(term)
+	if bare == "" {
+		return matches
+	}
+	var exact []graph.SymbolNode
+	for _, match := range matches {
+		if match.Name == bare {
+			exact = append(exact, match)
+		}
+	}
+	if len(exact) == 0 || len(exact) == len(matches) {
+		return matches
+	}
+	for _, match := range matches {
+		// Only drop matches that differ from the query by case alone.
+		if match.Name != bare && !strings.EqualFold(match.Name, bare) {
+			return matches
+		}
+	}
+	return exact
 }
 
 func matchTestTarget(target, testFunc, term string) bool {

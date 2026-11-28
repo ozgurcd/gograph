@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/ozgurcd/gograph/internal/graph"
 	"github.com/ozgurcd/gograph/internal/search"
@@ -23,7 +25,9 @@ type testMemoryRequest struct {
 	goFlags    string
 	inputs     []string
 	trustEnv   bool
-	graph      *graph.Graph // the graph the selection was made from
+	maxTime    time.Duration // --run: stop go test after this long (0: no limit)
+	stopOnFail bool          // --run: stop go test after the first failing package
+	graph      *graph.Graph  // the graph the selection was made from
 
 	opened bool
 	memory *testmemory.Memory
@@ -50,7 +54,7 @@ func (r *testMemoryRequest) parse(args []string, index *int) (bool, error) {
 	argument := args[*index]
 	name, inline, hasInline := strings.Cut(argument, "=")
 	switch name {
-	case "--skip-passed", "--trust-env", "--run":
+	case "--skip-passed", "--trust-env", "--run", "--stop-on-fail":
 		if hasInline {
 			return true, fmt.Errorf("%s takes no value", name)
 		}
@@ -59,10 +63,12 @@ func (r *testMemoryRequest) parse(args []string, index *int) (bool, error) {
 			r.trustEnv = true
 		case "--run":
 			r.run = true
+		case "--stop-on-fail":
+			r.stopOnFail = true
 		default:
 			r.skipPassed = true
 		}
-	case "--record", "--go-flags", "--input":
+	case "--record", "--go-flags", "--input", "--max-time":
 		v := inline
 		if !hasInline {
 			var err error
@@ -78,6 +84,12 @@ func (r *testMemoryRequest) parse(args []string, index *int) (bool, error) {
 			r.record = v
 		case "--go-flags":
 			r.goFlags = v
+		case "--max-time":
+			d, err := time.ParseDuration(v)
+			if err != nil || d <= 0 {
+				return true, fmt.Errorf("--max-time requires a positive duration such as 10m or 1h30m")
+			}
+			r.maxTime = d
 		case "--input":
 			if strings.TrimSpace(v) == "" {
 				return true, fmt.Errorf("--input requires a repository-relative path")
@@ -118,6 +130,10 @@ func openTestMemory(g *graph.Graph, request testMemoryRequest) (*testmemory.Memo
 	return memory, ""
 }
 
+// maxShownReasons bounds the calls named per package when test memory is
+// refused; the count is always printed.
+const maxShownReasons = 5
+
 // skipPassedTests removes tests that already passed on identical inputs from
 // selection and reports them on stderr (text) or in previously_passed (JSON).
 func skipPassedTests(selection *search.TestSelection, request *testMemoryRequest) int {
@@ -130,19 +146,37 @@ func skipPassedTests(selection *search.TestSelection, request *testMemoryRequest
 		fmt.Fprintf(os.Stderr, "gograph tests: test memory unavailable (%s); no test is skipped\n", reason)
 		return 0
 	}
-	keys := map[string]string{}
-	without := 0
-	selection.SkipPassed(func(importPath, dir, name string) bool {
-		key, ok := keys[importPath]
-		if !ok {
-			var err error
-			if key, err = memory.Key(importPath, dir); err != nil {
-				without++
-				fmt.Fprintf(os.Stderr, "gograph tests: test memory unavailable for %s (%v); its tests run\n", importPath, err)
-			}
-			keys[importPath] = key
+	total := len(selection.Packages)
+	keys := map[string]*testmemory.Package{}
+	without, unremembered := 0, 0
+	for _, pkg := range selection.Packages {
+		p, err := memory.Package(pkg.ImportPath, pkg.Dir)
+		if err != nil {
+			without++
+			fmt.Fprintf(os.Stderr, "gograph tests: test memory unavailable for %s (%v); its tests run\n", pkg.ImportPath, err)
+			continue
 		}
-		return key != "" && memory.Passed(key, name)
+		keys[pkg.ImportPath] = p
+		names := make([]string, 0, len(pkg.Tests))
+		for _, test := range pkg.Tests {
+			names = append(names, test.Name)
+		}
+		if len(p.Reasons) == 0 {
+			continue
+		}
+		remembered := p.Remembered(names)
+		unremembered += len(names) - remembered
+		switch {
+		case p.Blocked != "":
+			without++
+			fmt.Fprintf(os.Stderr, "gograph tests: test memory unavailable for %s (%s; %s); its tests run (--trust-env accepts them)\n", pkg.ImportPath, p.Blocked, p.Explain(maxShownReasons))
+		case remembered < len(names):
+			fmt.Fprintf(os.Stderr, "gograph tests: %d of %d selected test(s) in %s reach %s; those run every time (--trust-env accepts them)\n", len(names)-remembered, len(names), pkg.ImportPath, p.Explain(maxShownReasons))
+		}
+	}
+	selection.SkipPassed(func(importPath, dir, name string) bool {
+		p := keys[importPath]
+		return p != nil && p.Remembers(name) && memory.Passed(p.Key, name)
 	})
 	if !jsonMode {
 		if len(selection.PreviouslyPassed) > 0 {
@@ -152,7 +186,7 @@ func skipPassedTests(selection *search.TestSelection, request *testMemoryRequest
 			}
 			fmt.Fprintf(os.Stderr, "gograph tests: skipped %d test(s) that already passed on identical inputs: %s\n", len(names), strings.Join(names, " "))
 		}
-		fmt.Fprintf(os.Stderr, "gograph tests: test memory: %d skipped, %d to run, %d package(s) without memory\n", len(selection.PreviouslyPassed), selection.TestCount, without)
+		fmt.Fprintf(os.Stderr, "gograph tests: test memory: %d skipped, %d to run, %d of %d package(s) without memory, %d test(s) not remembered because they reach inputs the key cannot see\n", len(selection.PreviouslyPassed), selection.TestCount, without, total, unremembered)
 	}
 	return 0
 }
@@ -198,8 +232,9 @@ func validateGoFlags(goFlags string) error {
 
 // collectTestOutcomes reads go test -json output and returns each package's
 // top-level tests that passed and failed. echo, when set, receives the test
-// output text as go test would print it.
-func collectTestOutcomes(input io.Reader, echo io.Writer) (map[string]*testOutcome, error) {
+// output text as go test would print it; done, when set, receives each package
+// as soon as go test reports its result.
+func collectTestOutcomes(input io.Reader, echo io.Writer, done func(string, *testOutcome)) (map[string]*testOutcome, error) {
 	outcomes := map[string]*testOutcome{}
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16<<20)
@@ -228,6 +263,9 @@ func collectTestOutcomes(input io.Reader, echo io.Writer) (map[string]*testOutco
 		}
 		if event.Test == "" {
 			o.packageFailed = o.packageFailed || event.Action == "fail"
+			if done != nil {
+				done(event.Package, o)
+			}
 			continue
 		}
 		if strings.Contains(event.Test, "/") {
@@ -242,48 +280,87 @@ func collectTestOutcomes(input io.Reader, echo io.Writer) (map[string]*testOutco
 	return outcomes, scanner.Err()
 }
 
+// testRecorder stores outcomes under each package's input key as packages
+// finish and prints one summary at the end; packages without a usable key are
+// named on stderr.
+type testRecorder struct {
+	memory                   *testmemory.Memory
+	passed, failed, recorded int
+	unremembered             int
+	skipped                  []string
+}
+
+// record stores one finished package's outcome.
+func (r *testRecorder) record(importPath string, o *testOutcome) error {
+	dir, ok := r.memory.PackageDir(importPath)
+	if !ok {
+		r.skipped = append(r.skipped, importPath+" (not in the graph)")
+		return nil
+	}
+	p, err := r.memory.Package(importPath, dir)
+	if err != nil {
+		r.skipped = append(r.skipped, fmt.Sprintf("%s (%v)", importPath, err))
+		return nil
+	}
+	passed := o.passed
+	if o.packageFailed && len(o.failed) == 0 && len(passed) > 0 {
+		// The package failed without a failing test, so something after
+		// or around the tests (TestMain, a leak check) failed.
+		r.skipped = append(r.skipped, importPath+" (the package failed without a failing test, so its passes are not recorded)")
+		passed = nil
+	}
+	if p.Blocked != "" && len(p.Reasons) > 0 {
+		r.unremembered += len(passed)
+		r.skipped = append(r.skipped, fmt.Sprintf("%s (%s; %s; --trust-env accepts them)", importPath, p.Blocked, p.Explain(maxShownReasons)))
+		return nil
+	}
+	if len(p.Reasons) > 0 {
+		kept := passed[:0:0]
+		for _, test := range passed {
+			if p.Remembers(test) {
+				kept = append(kept, test)
+			}
+		}
+		if dropped := len(passed) - len(kept); dropped > 0 {
+			r.unremembered += dropped
+			r.skipped = append(r.skipped, fmt.Sprintf("%s: %d passed test(s) reach %s (--trust-env accepts them)", importPath, dropped, p.Explain(maxShownReasons)))
+		}
+		passed = kept
+	}
+	if len(passed) == 0 && len(o.failed) == 0 {
+		return nil
+	}
+	if err := r.memory.Update(p.Key, importPath, passed, o.failed); err != nil {
+		return fmt.Errorf("record %s: %w", importPath, err)
+	}
+	r.passed += len(passed)
+	r.failed += len(o.failed)
+	r.recorded++
+	return nil
+}
+
+func (r *testRecorder) summary() {
+	fmt.Printf("recorded %d passed and forgot %d failed test(s) in %d package(s) (%s)\n", r.passed, r.failed, r.recorded, r.memory.GoVersion())
+	for _, s := range r.skipped {
+		fmt.Fprintf(os.Stderr, "not recorded: %s\n", s)
+	}
+}
+
 // recordTestOutcomes stores outcomes under each package's input key and
-// prints a summary; packages without a usable key are named on stderr.
+// prints a summary.
 func recordTestOutcomes(memory *testmemory.Memory, outcomes map[string]*testOutcome) error {
 	packages := make([]string, 0, len(outcomes))
 	for importPath := range outcomes {
 		packages = append(packages, importPath)
 	}
 	sort.Strings(packages)
-	passed, failed, recorded := 0, 0, 0
-	var skipped []string
+	r := &testRecorder{memory: memory}
 	for _, importPath := range packages {
-		dir, ok := memory.PackageDir(importPath)
-		if !ok {
-			skipped = append(skipped, importPath+" (not in the graph)")
-			continue
+		if err := r.record(importPath, outcomes[importPath]); err != nil {
+			return err
 		}
-		key, err := memory.Key(importPath, dir)
-		if err != nil {
-			skipped = append(skipped, fmt.Sprintf("%s (%v)", importPath, err))
-			continue
-		}
-		o := outcomes[importPath]
-		if o.packageFailed && len(o.failed) == 0 && len(o.passed) > 0 {
-			// The package failed without a failing test, so something after
-			// or around the tests (TestMain, a leak check) failed.
-			skipped = append(skipped, importPath+" (the package failed without a failing test, so its passes are not recorded)")
-			o.passed = nil
-		}
-		if len(o.passed) == 0 && len(o.failed) == 0 {
-			continue
-		}
-		if err := memory.Update(key, importPath, o.passed, o.failed); err != nil {
-			return fmt.Errorf("record %s: %w", importPath, err)
-		}
-		passed += len(o.passed)
-		failed += len(o.failed)
-		recorded++
 	}
-	fmt.Printf("recorded %d passed and forgot %d failed test(s) in %d package(s) (%s)\n", passed, failed, recorded, memory.GoVersion())
-	for _, s := range skipped {
-		fmt.Fprintf(os.Stderr, "not recorded: %s\n", s)
-	}
+	r.summary()
 	return nil
 }
 
@@ -303,7 +380,7 @@ func runTestRecord(g *graph.Graph, request testMemoryRequest) int {
 		defer func() { _ = file.Close() }()
 		input = file
 	}
-	outcomes, err := collectTestOutcomes(input, nil)
+	outcomes, err := collectTestOutcomes(input, nil, nil)
 	if err != nil {
 		return failCommandf("tests", "read go test -json output: %v", err)
 	}
@@ -371,13 +448,32 @@ func runSelectedTests(selection search.TestSelection, request *testMemoryRequest
 		}
 	}
 
-	all := map[string]*testOutcome{}
-	failedRun := false
+	// Each package is recorded as soon as go test reports it, so a run that
+	// is stopped or killed keeps what already finished.
+	var recorder *testRecorder
+	if memory, reason := request.open(g); memory == nil {
+		fmt.Fprintf(os.Stderr, "gograph tests: test memory unavailable (%s); results are not recorded\n", reason)
+	} else {
+		recorder = &testRecorder{memory: memory}
+	}
+	var deadline time.Time
+	if request.maxTime > 0 {
+		deadline = time.Now().Add(request.maxTime)
+	}
+	failedRun, stopped := false, ""
 	for _, args := range invocations {
+		if stopped != "" {
+			break
+		}
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			stopped = fmt.Sprintf("--max-time %s elapsed", request.maxTime)
+			break
+		}
 		fmt.Fprintf(os.Stderr, "gograph tests: go %s\n", strings.Join(args, " "))
 		cmd := exec.Command("go", args...)
 		cmd.Dir = graphRoot(g)
 		cmd.Stderr = os.Stderr
+		startInProcessGroup(cmd)
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
 			return failCommandf("tests", "run go test: %v", err)
@@ -385,25 +481,45 @@ func runSelectedTests(selection search.TestSelection, request *testMemoryRequest
 		if err := cmd.Start(); err != nil {
 			return failCommandf("tests", "run go test: %v", err)
 		}
-		outcomes, readErr := collectTestOutcomes(stdout, os.Stdout)
+		var once sync.Once
+		stop := func(why string) {
+			once.Do(func() {
+				stopped = why
+				fmt.Fprintf(os.Stderr, "gograph tests: stopping go test: %s; finished packages are recorded\n", why)
+				stopProcessGroup(cmd)
+			})
+		}
+		var timer *time.Timer
+		if !deadline.IsZero() {
+			timer = time.AfterFunc(time.Until(deadline), func() { stop(fmt.Sprintf("--max-time %s elapsed", request.maxTime)) })
+		}
+		var recordErr error
+		_, readErr := collectTestOutcomes(stdout, os.Stdout, func(importPath string, o *testOutcome) {
+			if recorder != nil && recordErr == nil {
+				recordErr = recorder.record(importPath, o)
+			}
+			if o.packageFailed && request.stopOnFail {
+				stop("--stop-on-fail: " + importPath + " failed")
+			}
+		})
+		if timer != nil {
+			timer.Stop()
+		}
 		if err := cmd.Wait(); err != nil {
 			failedRun = true
 		}
 		if readErr != nil {
 			return failCommandf("tests", "read go test output: %v", readErr)
 		}
-		for importPath, o := range outcomes {
-			if all[importPath] == nil {
-				all[importPath] = &testOutcome{}
-			}
-			all[importPath].passed = append(all[importPath].passed, o.passed...)
-			all[importPath].failed = append(all[importPath].failed, o.failed...)
+		if recordErr != nil {
+			fmt.Fprintf(os.Stderr, "gograph tests: %v\n", recordErr)
 		}
 	}
-	if memory, reason := request.open(g); memory == nil {
-		fmt.Fprintf(os.Stderr, "gograph tests: test memory unavailable (%s); results are not recorded\n", reason)
-	} else if err := recordTestOutcomes(memory, all); err != nil {
-		fmt.Fprintf(os.Stderr, "gograph tests: %v\n", err)
+	if recorder != nil {
+		recorder.summary()
+	}
+	if stopped != "" {
+		return failCommandf("tests", "go test stopped early (%s)", stopped)
 	}
 	if failedRun {
 		return failCommand("tests", "go test failed")

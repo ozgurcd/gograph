@@ -75,8 +75,15 @@ func IdentityInPackage(g *graph.Graph, query, packageName string) IdentityReport
 		return report
 	}
 	canonical := isFullyQualifiedID(query)
+	inPackage := func(s graph.SymbolNode) bool {
+		if packageName == "" || s.PackageName == packageName {
+			return true
+		}
+		importPath, _, _ := strings.Cut(s.ID, "::")
+		return importPath == packageName
+	}
 	for _, s := range g.Symbols {
-		if packageName != "" && s.PackageName != packageName {
+		if !inPackage(s) {
 			continue
 		}
 		matched := s.ID == query
@@ -86,6 +93,20 @@ func IdentityInPackage(g *graph.Graph, query, packageName string) IdentityReport
 		if matched {
 			report.Matches = append(report.Matches, symbolIdentity(s))
 		}
+	}
+	// "pkg::Name" for a method: offer each method Name of that package, whose
+	// stable ID spells the receiver ("pkg::(*T).Name").
+	if canonical && len(report.Matches) == 0 {
+		if importPath, name, ok := strings.Cut(query, "::"); ok && name != "" && !strings.ContainsAny(name, "().*") {
+			for _, s := range g.Symbols {
+				if s.Kind == graph.KindMethod && s.Name == name && inPackage(s) && strings.HasPrefix(s.ID, importPath+"::(") {
+					report.Matches = append(report.Matches, symbolIdentity(s))
+				}
+			}
+		}
+	}
+	if !canonical && len(report.Matches) > 1 {
+		report.Matches = preferExactCaseIdentities(report.Matches, query)
 	}
 	sort.Slice(report.Matches, func(i, j int) bool { return report.Matches[i].StableID < report.Matches[j].StableID })
 	switch len(report.Matches) {
@@ -756,6 +777,8 @@ type unresolvedTargetIndex struct {
 	g         *graph.Graph
 	byName    map[string][]int
 	receivers *receiverTypeIndex
+	// qualifiers maps a file to the name it imports each package under.
+	qualifiers map[string]map[string]string
 }
 
 func newUnresolvedTargetIndex(g *graph.Graph) *unresolvedTargetIndex {
@@ -764,6 +787,7 @@ func newUnresolvedTargetIndex(g *graph.Graph) *unresolvedTargetIndex {
 		return index
 	}
 	index.receivers = newReceiverTypeIndex(g)
+	index.qualifiers = importQualifiers(g)
 	for position, symbol := range g.Symbols {
 		if symbol.Kind != graph.KindFunction && symbol.Kind != graph.KindMethod {
 			continue
@@ -834,6 +858,9 @@ func (index *unresolvedTargetIndex) receiverTargetIDs(raw, callerPackage, qualif
 		matched := matchSymbolExact(symbol, raw)
 		if !matched && symbol.Name == name {
 			matched = strings.Contains(raw, ".") || symbol.PackageName == callerPackage
+		}
+		if matched && file != "" && strings.Contains(symbol.ID, "::") {
+			matched = index.qualifierMayCall(raw, file, symbol)
 		}
 		if matched && qualifierType != "" && symbol.Kind == graph.KindMethod {
 			qualifier, _ := splitRawCallee(raw)
@@ -911,4 +938,68 @@ func ResolveTestEntries(g *graph.Graph, term string) []graph.SymbolNode {
 		}
 	}
 	return nil
+}
+
+// preferExactCaseIdentities is preferExactCase for identity matches.
+func preferExactCaseIdentities(matches []SymbolIdentity, query string) []SymbolIdentity {
+	bare := suggestionBareName(query)
+	if bare == "" {
+		return matches
+	}
+	var exact []SymbolIdentity
+	for _, match := range matches {
+		if match.Name == bare {
+			exact = append(exact, match)
+		} else if !strings.EqualFold(match.Name, bare) {
+			return matches
+		}
+	}
+	if len(exact) == 0 {
+		return matches
+	}
+	return exact
+}
+
+// importQualifiers maps each file to the name it imports each package under.
+func importQualifiers(g *graph.Graph) map[string]map[string]string {
+	qualifiers := make(map[string]map[string]string)
+	for _, edge := range g.Imports {
+		qualifier := edge.Alias
+		if qualifier == "_" {
+			continue
+		}
+		if qualifier == "" {
+			qualifier = path.Base(edge.ImportPath)
+		}
+		byPath := qualifiers[edge.FromFile]
+		if byPath == nil {
+			byPath = make(map[string]string)
+			qualifiers[edge.FromFile] = byPath
+		}
+		byPath[edge.ImportPath] = qualifier
+	}
+	return qualifiers
+}
+
+// qualifierMayCall applies Go's selector rules to an unresolved call spelled
+// raw in file: "q.Name" with q an imported package name calls that package's
+// function Name and no method; a function is called only unqualified or
+// through the name its package is imported under.
+func (index *unresolvedTargetIndex) qualifierMayCall(raw, file string, symbol graph.SymbolNode) bool {
+	qualifier, _ := splitRawCallee(raw)
+	if qualifier == "" {
+		return true
+	}
+	imports := index.qualifiers[file]
+	isImport := false
+	for _, name := range imports {
+		if name == qualifier {
+			isImport = true
+			break
+		}
+	}
+	if symbol.Kind == graph.KindMethod {
+		return !isImport
+	}
+	return imports[symbolPackagePath(symbol.ID)] == qualifier
 }

@@ -2007,11 +2007,10 @@ func envRead(call *ast.CallExpr, callee string, line int, file, fn string) (grap
 	if len(call.Args) == 0 {
 		return graph.EnvRead{}, false
 	}
-	lit, ok := call.Args[0].(*ast.BasicLit)
+	key, ok := constantStringExpr(call.Args[0], 0)
 	if !ok {
 		return graph.EnvRead{}, false
 	}
-	key := strings.Trim(lit.Value, `"`)
 	return graph.EnvRead{
 		Key:      key,
 		Accessor: callee,
@@ -2019,6 +2018,53 @@ func envRead(call *ast.CallExpr, callee string, line int, file, fn string) (grap
 		Line:     line,
 		Function: fn,
 	}, true
+}
+
+// constantStringExpr evaluates a string literal, a constant declared in the
+// same file, or a concatenation or parenthesis of those. Variables are never
+// followed: their value can change before the call.
+func constantStringExpr(expr ast.Expr, depth int) (string, bool) {
+	if depth >= maxStaticStringDepth {
+		return "", false
+	}
+	switch value := expr.(type) {
+	case *ast.BasicLit:
+		if value.Kind != token.STRING {
+			return "", false
+		}
+		decoded, err := strconv.Unquote(value.Value)
+		return decoded, err == nil
+	case *ast.ParenExpr:
+		return constantStringExpr(value.X, depth+1)
+	case *ast.BinaryExpr:
+		if value.Op != token.ADD {
+			return "", false
+		}
+		left, leftOK := constantStringExpr(value.X, depth+1)
+		right, rightOK := constantStringExpr(value.Y, depth+1)
+		if !leftOK || !rightOK || len(left)+len(right) > maxStaticStringBytes {
+			return "", false
+		}
+		return left + right, true
+	case *ast.Ident:
+		if value.Obj == nil || value.Obj.Kind != ast.Con {
+			return "", false
+		}
+		spec, ok := value.Obj.Decl.(*ast.ValueSpec)
+		if !ok {
+			return "", false
+		}
+		for i, name := range spec.Names {
+			if name.Obj == value.Obj {
+				declared, ok := expressionAt(spec.Values, i, len(spec.Names))
+				if !ok {
+					return "", false
+				}
+				return constantStringExpr(declared, depth+1)
+			}
+		}
+	}
+	return "", false
 }
 
 // extractHTTPMethod checks whether a call expression is a package-level

@@ -103,6 +103,14 @@ func (snapshot *Snapshot) SelectTests(selector string, roots []SelectionInput, e
 // SelectTestsWithin is SelectTests keeping only tests whose shortest path to
 // a root is at most maxDepth calls; 0 means unlimited.
 func (snapshot *Snapshot) SelectTestsWithin(selector string, roots []SelectionInput, exactOnly bool, maxDepth int) TestSelection {
+	return snapshot.SelectTestsWithBase(selector, roots, exactOnly, maxDepth, nil)
+}
+
+// SelectTestsWithBase is SelectTestsWithin with base, the graph of the
+// revision a change is compared with: a declaration the change deleted is
+// absent from the current graph, so its former callers are found in base, and
+// each test that reached it there and still exists is selected.
+func (snapshot *Snapshot) SelectTestsWithBase(selector string, roots []SelectionInput, exactOnly bool, maxDepth int, base *graph.Graph) TestSelection {
 	g := snapshot.g
 	selection := TestSelection{
 		SchemaVersion:      TestSelectionSchemaVersion,
@@ -194,6 +202,14 @@ func (snapshot *Snapshot) SelectTestsWithin(selector string, roots []SelectionIn
 			continue
 		}
 		matches := symbols[root.StableID]
+		if root.Change == string(ChangeDeleted) && root.StableID != "" && len(matches) == 0 && base != nil {
+			if count, ok := snapshot.considerFormerTests(base, root, symbols, consider); ok {
+				selection.Roots = append(selection.Roots, SelectionRoot{
+					StableID: root.StableID, Name: root.Name, File: root.File, Change: root.Change, Tests: count,
+				})
+				continue
+			}
+		}
 		if root.StableID == "" || len(matches) == 0 {
 			reason := "absent from the graph; run gograph build and retry"
 			if root.Change == string(ChangeDeleted) {
@@ -461,4 +477,34 @@ func SelectionInputsFromChanges(changes *ChangesResult) []SelectionInput {
 		return inputs[i].Change < inputs[j].Change
 	})
 	return inputs
+}
+
+// considerFormerTests passes consider each test that reached the deleted root
+// in base and still exists in the current graph, with its base call depth.
+// ok is false when base does not hold the root.
+func (snapshot *Snapshot) considerFormerTests(base *graph.Graph, root SelectionInput, current map[string][]graph.SymbolNode, consider func(graph.SymbolNode, reverseAttributionState) bool) (int, bool) {
+	baseSnapshot := NewSnapshot(base)
+	found := false
+	for _, symbol := range base.Symbols {
+		if symbol.ID == root.StableID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return 0, false
+	}
+	attribution, best := baseSnapshot.reverseTestReach(root.StableID)
+	count := 0
+	for id, state := range best {
+		if _, ok := attribution.tests[id]; !ok {
+			continue
+		}
+		for _, test := range current[id] {
+			if isTestEntrySymbol(test) && consider(test, state) {
+				count++
+			}
+		}
+	}
+	return count, true
 }

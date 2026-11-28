@@ -679,7 +679,7 @@ func TestHelpDocumentsImplementedModes(t *testing.T) {
 		"Sinks: sql_query, process_execution, filesystem, outbound_http.",
 		"Tests are included by default; --no-tests excludes them.",
 		"workspace build [path] [--refresh-members] [--tags=<tag[,tag...]>] [--memory-mode=low]",
-		"build [path] [--precise] [--strict] [--tags=<tag[,tag...]>] [--exclude-dirs=<dir1,dir2>] [--memory-mode=low] [--max-memory=<size>]",
+		"build [path] [--precise] [--strict] [--force] [--tags=<tag[,tag...]>] [--exclude-dirs=<dir1,dir2>] [--memory-mode=low] [--max-memory=<size>]",
 		"--strict requires --precise",
 		"mcp [path] [--persist-refresh] [--tags=<tag[,tag...]>] [--exclude-dirs=<dir1,dir2>] [--memory-mode=low] [--max-memory=<size>]",
 		"--tags selects a comma-separated tagged build context",

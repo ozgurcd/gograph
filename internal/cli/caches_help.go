@@ -30,6 +30,12 @@ SHARED PRECISE GRAPHS (gograph build . --precise)
   GOGRAPH_CACHE_MAX   size cap, e.g. 8GiB (default 4GiB; least recently used
                       entries go first; 0 disables)
 
+UNCHANGED CHECKOUT (gograph build)
+  When the published graph already matches the source, build context and
+  requested precision (and every report exists), build writes nothing and
+  prints "graph is current for this source and build context; nothing
+  written". --force rebuilds and rewrites.
+
 ONE BUILD PER CHECKOUT
   A second gograph build of the same checkout waits for the first and prints
   "reused the graph the concurrent build just published" when that graph fits.
@@ -39,7 +45,8 @@ ONE BUILD PER CHECKOUT
   GOGRAPH_BUILD_WAIT  bound, Go duration (default 10m; 0 = fail at once)
 
 --rev TREES (gograph --rev <ref> <query>)
-  The commit's tree and its AST graph live in
+  The commit's tree and its graph (precise when the working graph is
+  precise; AST otherwise or when the commit does not type-check) live in
   <user cache>/gograph/revs/<repository>/<commit>, shared by every worktree of
   the repository; worktrees building one tree's graph build it once. The first
   shared-mode query removes per-checkout .gograph/revs trees left by earlier
