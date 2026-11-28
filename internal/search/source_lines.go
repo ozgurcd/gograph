@@ -115,3 +115,44 @@ func ParseLineRange(value string) (int, int, error) {
 	}
 	return start, end, nil
 }
+
+// FileLineAt reports whether term is path/file.go:LINE, one line of a file.
+func FileLineAt(term string) (string, int, bool) {
+	position := strings.LastIndex(term, ".go:")
+	if position < 0 {
+		return "", 0, false
+	}
+	line, err := strconv.Atoi(term[position+4:])
+	if err != nil || line < 1 || strings.ContainsAny(term[position+4:], "+- ") {
+		return "", 0, false
+	}
+	return term[:position+3], line, true
+}
+
+// SourceAtLine returns the innermost declaration of file that spans line,
+// headed by a comment naming the line, or the line alone when no declaration
+// spans it.
+func SourceAtLine(g *graph.Graph, rootDir, file string, line int) (string, error) {
+	indexed, ok := indexedGoFile(g, file)
+	if !ok {
+		return "", fmt.Errorf("%s is not an indexed Go file", file)
+	}
+	var best *graph.SymbolNode
+	for i := range g.Symbols {
+		s := &g.Symbols[i]
+		if s.File != indexed || s.Line > line || s.EndLine < line {
+			continue
+		}
+		if best == nil || s.EndLine-s.Line < best.EndLine-best.Line {
+			best = s
+		}
+	}
+	if best == nil {
+		return SourceLines(g, rootDir, indexed, line, line)
+	}
+	code, err := Source(g, rootDir, FileSelector(*best))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("// %s:%d is in %s (lines %d-%d)\n%s", indexed, line, best.ID, best.Line, best.EndLine, code), nil
+}

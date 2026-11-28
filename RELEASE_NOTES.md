@@ -1,6 +1,78 @@
 # Release Notes
 
-## Unreleased
+## v1.7.28 — 2026-11-28
+
+Test memory that skips more tests, no-op rebuilds, and more exact test
+selection and selectors.
+
+New:
+
+- Test memory refuses only the tests that can reach an input the key cannot
+  see. On a `--precise` graph a starting process, unnamed environment read or
+  database/service connection refuses the tests that reach it through a
+  recorded call, through a method of a type the test constructs, holds or
+  calls, or through a package variable naming it; the package's other tests
+  are remembered. A call reached from a package initializer or `TestMain`, or
+  any such call in a graph built without `--precise`, still refuses the whole
+  package. Not seen: state one test leaves in globals for another.
+- A refusal names every refusing call: the count and the first five with
+  `file:line`, instead of only the first.
+- `os.Getenv`, `os.LookupEnv` and `syscall.Getenv` with a constant name (a
+  constant of the same or another file or package, or a constant expression)
+  are keyed by that name instead of refusing memory.
+- `gograph tests ... --run` records each package as soon as go test reports
+  it, so a run that is stopped or killed keeps every finished package.
+  `--max-time D` stops go test after `D`, and `--stop-on-fail` after the first
+  failing package; both stop the running test binaries and exit 1.
+- `gograph build --force` rebuilds and rewrites an unchanged graph.
+- `gograph tests --uncommitted|--since <ref> --package <pkg>` keeps the
+  selected tests of one package (MCP `gograph_tests`: `package` with
+  `uncommitted` or `since`).
+- `gograph source path/file.go:LINE` prints the declaration that holds the
+  line.
+
+Behavior changes:
+
+- `gograph build` of an unchanged checkout writes nothing when the published
+  graph matches the source, build context and requested precision and every
+  report exists (on this repository 0.6 s instead of 6.8 s).
+- The test memory summary names the package total and the tests that were
+  not remembered: `N skipped, M to run, K of P package(s) without memory, R
+  test(s) not remembered because they reach inputs the key cannot see`.
+- `--package` takes an import path as well as a Go package name. A stable ID
+  `pkg::Name` also finds the method `Name` of that package.
+- `gograph --rev <ref>` builds a precise graph of the commit when the working
+  graph is precise (AST when the commit does not type-check), so historical
+  `tests`, `callers` and `impact` answers are exact instead of possible only.
+- `gograph tests --since <ref>` selects, for a declaration the change deleted,
+  the tests that reached it in the graph of `<ref>`.
+- A selection made without `--max-depth` notes on stderr how many tests reach
+  the change only through more than 3 call levels, and how many packages
+  `--max-depth 3` keeps. An empty selection says so on stderr.
+- Selectors: a name spelled with the exact letter case wins over names that
+  differ only by case (`Store.checkpoint` and `Store.Checkpoint`); a method
+  asked on the wrong receiver names the receivers that declare it; `source`
+  of a `.go` file left out by build constraints says so and how to index it
+  (`GOOS=<os> gograph build .` or `--tags`); `usages` of a function name
+  points at `gograph callers`.
+
+Fixed:
+
+- Precise graphs reported a struct field passed as an argument
+  (`append(keys, record.Key)`) as a call of every method of that name. Type
+  information now checks such function-value references: a field, variable
+  or constant is no call, and a function value binds to its function.
+- Test attribution linked a package-qualified call (`os.Open`) to every
+  repository function of that name. Qualified calls now bind through the
+  file's imports, as `callers` does.
+- `gograph tests <symbol> --transitive --max-depth N` said no test reaches
+  the symbol when tests reach it only beyond `N`; it now prints the count
+  beyond the depth.
+- `gograph tests ... --run` dropped a package's failure without a failing test
+  (TestMain exit status) when it recorded results, so such passes could be
+  recorded.
+
+## v1.7.27 — 2026-11-28
 
 Cheaper builds for many parallel checkouts, test-result memory, and fewer
 selector retries.

@@ -10,7 +10,9 @@
 // changes the key, so a recorded pass is never reported for different inputs.
 // Inputs outside that set (network services, files read outside the closure,
 // environment read through computed names) are not observed; callers name
-// such paths with extra inputs or do not record those tests.
+// such paths with extra inputs or do not record those tests. Package lists
+// every call in the closure that reads such an input and, on a precise graph,
+// which tests may reach one; only those tests are left unrecorded.
 package testmemory
 
 import (
@@ -117,6 +119,8 @@ type Memory struct {
 	goVersion  string
 	modulePath string
 	base       string // digest of module files, environment, flags, inputs
+	index      *reachIndex
+	vars       map[string]map[string][]string // package dir -> package variable references (memoized)
 }
 
 // Open prepares test memory for g rooted at root, or ok=false when it is
@@ -144,6 +148,7 @@ func Open(root string, g *graph.Graph, options Options) (*Memory, bool, error) {
 	}
 	m.filesByDir = map[string][]string{}
 	m.literals = map[string][]string{}
+	m.vars = map[string]map[string][]string{}
 	for _, file := range g.Files {
 		dir := path.Dir(filepath.ToSlash(file.Path))
 		m.filesByDir[dir] = append(m.filesByDir[dir], file.Path)
@@ -283,10 +288,27 @@ func (m *Memory) closure(dir string) []string {
 }
 
 // Key returns the input key of every test of the package in dir (a graph
-// package directory) with the given import path.
+// package directory) with the given import path, or an error when the key
+// cannot see all of the closure's inputs. Package reports which tests the key
+// still covers.
 func (m *Memory) Key(importPath, dir string) (string, error) {
+	p, err := m.Package(importPath, dir)
+	if err != nil {
+		return "", err
+	}
+	if len(p.Reasons) > 0 {
+		return "", fmt.Errorf("%s (--trust-env accepts them)", p.Explain(5))
+	}
+	return p.Key, nil
+}
+
+// Package returns the input key of the tests of the package in dir (a graph
+// package directory) with the given import path, every call in its closure
+// whose input the key cannot see, and which tests reach those calls. err
+// reports a closure the key cannot bound at all; then no test is remembered.
+func (m *Memory) Package(importPath, dir string) (*Package, error) {
 	if m.base == "" {
-		return "", errors.New("test memory is unavailable for this module layout")
+		return nil, errors.New("test memory is unavailable for this module layout")
 	}
 	dirs := m.closure(dir)
 	inClosure := map[string]bool{}
@@ -296,7 +318,7 @@ func (m *Memory) Key(importPath, dir string) (string, error) {
 	// An in-module import the graph does not hold (an ignored, generated or
 	// excluded directory) is code the key cannot see.
 	if m.modulePath == "" {
-		return "", errors.New("the graph records no main module, so in-module imports cannot be checked")
+		return nil, errors.New("the graph records no main module, so in-module imports cannot be checked")
 	}
 	for _, edge := range m.g.Imports {
 		if !inClosure[path.Dir(filepath.ToSlash(edge.FromFile))] {
@@ -306,26 +328,25 @@ func (m *Memory) Key(importPath, dir string) (string, error) {
 			continue
 		}
 		if _, ok := m.byImport[edge.ImportPath]; !ok {
-			return "", fmt.Errorf("%s imports %s, which is not in the graph (ignored, generated or excluded); build the graph without excluding it", edge.FromFile, edge.ImportPath)
+			return nil, fmt.Errorf("%s imports %s, which is not in the graph (ignored, generated or excluded); build the graph without excluding it", edge.FromFile, edge.ImportPath)
 		}
 	}
+	p := &Package{}
 	if !m.options.TrustEnv {
-		named := map[string]bool{}
-		for _, read := range m.g.EnvReads {
-			named[fmt.Sprintf("%s:%d", read.File, read.Line)] = true
-		}
-		for _, call := range m.g.Calls {
-			if !inClosure[path.Dir(filepath.ToSlash(call.File))] {
-				continue
-			}
-			if unnamedEnvAccessors[call.CalleeRaw] || (namedEnvAccessors[call.CalleeRaw] && !named[fmt.Sprintf("%s:%d", call.File, call.Line)]) {
-				return "", fmt.Errorf("%s:%d calls %s, whose environment (and, for a process, files) the key cannot see (--trust-env accepts it)", call.File, call.Line, call.CalleeRaw)
-			}
-			if externalServiceAccessors[call.CalleeRaw] {
-				return "", fmt.Errorf("%s:%d calls %s, which connects to a database or network service whose state the key cannot see (--trust-env accepts it)", call.File, call.Line, call.CalleeRaw)
-			}
+		p.Reasons = m.reasons(inClosure)
+		if err := m.attribute(p, dirs, dir); err != nil {
+			return nil, err
 		}
 	}
+	key, err := m.key(importPath, dirs, inClosure)
+	if err != nil {
+		return nil, err
+	}
+	p.Key = key
+	return p, nil
+}
+
+func (m *Memory) key(importPath string, dirs []string, inClosure map[string]bool) (string, error) {
 	h := sha256.New()
 	write := func(parts ...string) {
 		for _, part := range parts {

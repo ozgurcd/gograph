@@ -1,5 +1,11 @@
 package search
 
+import (
+	"fmt"
+
+	"github.com/ozgurcd/gograph/internal/graph"
+)
+
 // PreviouslyPassedTest is a selected test that already passed on identical
 // inputs, so the run commands leave it out.
 type PreviouslyPassedTest struct {
@@ -53,4 +59,50 @@ func (s *TestSelection) SkipPassed(passed func(importPath, dir, name string) boo
 		kept = append(kept, pkg)
 	}
 	s.Packages = kept
+}
+
+// KeepPackages narrows the selection to the test packages keep accepts and
+// adjusts the counts; Roots and Unselected still describe the whole change.
+func (s *TestSelection) KeepPackages(keep func(pkg TestPackageSelection) bool) {
+	kept := s.Packages[:0]
+	for _, pkg := range s.Packages {
+		if keep(pkg) {
+			kept = append(kept, pkg)
+			continue
+		}
+		for _, test := range pkg.Tests {
+			if isGoTestEntryName(test.Name, "Benchmark") {
+				continue
+			}
+			s.TestCount--
+			if test.Resolution == "exact" {
+				s.ExactCount--
+			} else {
+				s.PossibleCount--
+			}
+		}
+	}
+	s.Packages = kept
+}
+
+// NarrowToPackage keeps the selected tests of the package named packageName
+// (a Go package name, its external test package name, or an import path) and
+// marks the selector; it fails when no package in g has that name or path.
+func (s *TestSelection) NarrowToPackage(g *graph.Graph, packageName string) error {
+	names := map[string]string{} // package dir -> Go package name
+	known := false
+	for _, pkg := range g.Packages {
+		names[pkg.Dir] = pkg.Name
+		if pkg.Name == packageName || pkg.ImportPathBestEffort == packageName {
+			known = true
+		}
+	}
+	if !known {
+		return fmt.Errorf("package %q matches no package in the graph (use a Go package name or import path)", packageName)
+	}
+	s.KeepPackages(func(pkg TestPackageSelection) bool {
+		return pkg.ImportPath == packageName || names[pkg.Dir] == packageName || names[pkg.Dir]+"_test" == packageName
+	})
+	s.Selector += " --package " + packageName
+	return nil
 }

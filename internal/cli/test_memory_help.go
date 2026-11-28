@@ -31,6 +31,11 @@ FLAGS
   --input P       a repository file or directory the tests read through a
                   computed path (repeatable).
   --trust-env     accept the inputs listed under REFUSALS as stable.
+  --max-time D    with --run: stop go test after D (e.g. 20m) and exit 1;
+                  packages that already finished stay recorded.
+  --stop-on-fail  with --run: stop go test after the first failing package.
+  Each package is recorded as soon as go test reports it, so a run that is
+  stopped or killed keeps every package that finished.
   --go-flags, --input, --trust-env and --tags are part of the key: use the
   same values when recording and when skipping, or nothing matches.
 
@@ -41,14 +46,22 @@ A PASS IS REUSED ONLY WHEN ALL OF THESE ARE UNCHANGED
     filepath.Join("..", "fixtures", "x.json")), resolved from the package dir;
   - go.mod, go.sum, vendor/, the exact Go version (go env GOVERSION), build
     tags, GOOS/GOARCH/cgo, build environment (GOFLAGS, CGO_*, GOEXPERIMENT,
-    GODEBUG, ...), and env vars the code reads by literal name;
+    GODEBUG, ...), and env vars the code reads by a constant name (a literal,
+    or a constant or constant expression);
   - --go-flags, --input, --trust-env.
   A failed test is forgotten, so it runs until it passes. A package that fails
   without a failing test (TestMain exit status, a leak check) records no passes.
 
-REFUSALS: the package gets no memory and its tests always run
+REFUSALS: refused tests always run
   stderr: gograph tests: test memory unavailable for PKG (REASON); its tests run
+          gograph tests: N of M selected test(s) in PKG reach K call(s) ...
           not recorded: PKG (REASON)
+  Every refusing call is counted and the first 5 are named with file:line.
+  With a --precise graph a call refuses only the tests that may reach it: a
+  recorded call path, a method of a type the test constructs, holds or calls,
+  or a package variable naming it. A call reached from a package initializer
+  or TestMain, or any call in a graph built without --precise, refuses the
+  whole package. Not seen: state one test leaves for another in globals.
   REASON                                         FIX
   the graph is stale                             gograph build . first
   go.work / go.mod replace to a local directory  none (inputs outside the repo)
@@ -64,7 +77,8 @@ REFUSALS: the package gets no memory and its tests always run
   computed at run time (name them with --input), other ways to reach services.
 
 OUTPUT (stderr unless marked)
-  gograph tests: test memory: N skipped, M to run, K package(s) without memory
+  gograph tests: test memory: N skipped, M to run, K of P package(s) without
+    memory, R test(s) not remembered because they reach inputs the key cannot see
   gograph tests: skipped N test(s) that already passed on identical inputs: pkg.TestA ...
   gograph tests: go test -tags=T -json PKG... -run '^(...)$'
   stdout: go test output, then

@@ -16,7 +16,27 @@ func NotFoundHint(g *graph.Graph, query string) string {
 	if len(suggestions) == 0 {
 		return ""
 	}
-	return "did you mean: " + strings.Join(suggestions, ", ")
+	hint := "did you mean: " + strings.Join(suggestions, ", ")
+	// Name the receivers that do declare the method, the usual fix for a
+	// selector with the wrong receiver.
+	if bare := suggestionBareName(query); bare != "" && strings.Contains(query, ".") {
+		seen := map[string]bool{}
+		var receivers []string
+		for _, symbol := range g.Symbols {
+			if symbol.Kind == graph.KindMethod && symbol.Name == bare {
+				receiver := strings.TrimLeft(symbol.Receiver, "*")
+				if !seen[receiver] {
+					seen[receiver] = true
+					receivers = append(receivers, receiver)
+				}
+			}
+		}
+		if len(receivers) > 0 {
+			sort.Strings(receivers)
+			hint = bare + " is a method of " + strings.Join(receivers, ", ") + "; " + hint
+		}
+	}
+	return hint
 }
 
 // DeclarationKnown reports whether query selects at least one declaration.

@@ -2265,7 +2265,7 @@ func initNewTools(
 		mcp.WithString("symbol", mcp.Description("The symbol name to find tests for (optional)")),
 		mcp.WithBoolean("transitive", mcp.Description("Return reverse-transitive test attribution; requires symbol")),
 		mcp.WithBoolean("exact_only", mcp.Description("With transitive=true, omit paths containing possible edges")),
-		mcp.WithString("package", mcp.Description("With transitive=true or select=true, optional exact Go package name used to disambiguate the selected symbol")),
+		mcp.WithString("package", mcp.Description("Package name or import path: picks the symbol (transitive/select) or keeps its tests (uncommitted/since)")),
 		mcp.WithBoolean("select", mcp.Description("With symbol: return gograph.test_selection.v1, the tests to run grouped per package with an anchored go test -run pattern and ready commands")),
 		mcp.WithBoolean("uncommitted", mcp.Description("Select the tests to run for all uncommitted changes (gograph.test_selection.v1)")),
 		mcp.WithString("since", mcp.Description("Git ref (e.g. 'main', 'HEAD~1'): select the tests to run for all changes since this ref (gograph.test_selection.v1)")),
@@ -2308,8 +2308,8 @@ func initNewTools(
 			packageName, _ = args["package"].(string)
 		}
 		if uncommitted || sinceRef != "" {
-			if uncommitted && sinceRef != "" || strings.TrimSpace(term) != "" || packageName != "" {
-				return mcp.NewToolResultError("provide exactly one of symbol, uncommitted=true, or since; package applies only to symbol"), nil
+			if uncommitted && sinceRef != "" || strings.TrimSpace(term) != "" {
+				return mcp.NewToolResultError("provide exactly one of symbol, uncommitted=true, or since; with a change, package keeps the selected tests of that package"), nil
 			}
 			ref, selector := sinceRef, "--since "+sinceRef
 			if uncommitted {
@@ -2322,7 +2322,13 @@ func initNewTools(
 			if changes.Evaluation != "complete" {
 				return mcp.NewToolResultError("cannot select tests from incomplete changes: " + strings.Join(changes.Diagnostics, "; ")), nil
 			}
-			return jsonToolResult(queriesForRequest(ctx).SelectTestsWithin(selector, search.SelectionInputsFromChanges(changes), exactOnly, pageOptions.MaxDepth))
+			selection := queriesForRequest(ctx).SelectTestsWithin(selector, search.SelectionInputsFromChanges(changes), exactOnly, pageOptions.MaxDepth)
+			if packageName != "" {
+				if err := selection.NarrowToPackage(g, packageName); err != nil {
+					return mcp.NewToolResultError(err.Error()), nil
+				}
+			}
+			return jsonToolResult(selection)
 		}
 		if selectTests {
 			if strings.TrimSpace(term) == "" {

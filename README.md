@@ -54,7 +54,8 @@ Common build flags:
 - `--tags=integration` — include build-tagged files and tests in the fingerprinted graph context.
 - `--exclude-dirs=legacy,examples/broken` — omit unrelated non-compiling subtrees ([details](docs/build-selection.md)).
 - `--memory-mode=low --max-memory=1GiB` — reduce Go heap pressure on constrained CI hosts without reducing precision.
-- `--rev origin/main` (global query flag) — query another commit, branch, or tag without a checkout (cached in `.gograph/revs/`).
+- `--force` — rebuild and rewrite even when the graph is current; without it, a build of an unchanged checkout writes nothing.
+- `--rev origin/main` (global query flag) — query another commit, branch, or tag without a checkout (cached under `<user cache>/gograph/revs/`, shared by worktrees; precise when the working graph is precise).
 
 ### 2. Repository-Wide and Symbol Queries
 
@@ -100,7 +101,7 @@ of evidence):*
 
 **Call-Graph and Blast-Radius Analysis** — trace direct and transitive callers, callees, paths, interface implementations (CHA/SSA), struct field mutations, HTTP routes, static PostgreSQL queries, and error origins. Export graph slices as text, `--json`, `--files-only`, or `--mermaid`.
 
-**Change-Scoped Test Selection and Coverage Gaps** — run `gograph tests --uncommitted --format go-test --max-depth 3` to print runnable `go test -run` commands for local changes, `gograph untested --exclude-interface-methods` to list untested production paths, and `gograph uncovered --uncommitted --coverprofile cover.out` to report unexecuted changed lines.
+**Change-Scoped Test Selection and Coverage Gaps** — run `gograph tests --uncommitted --format go-test --max-depth 3` to print runnable `go test -run` commands for local changes (`--package <pkg>` narrows them to one package), `gograph tests --uncommitted --skip-passed --run` to run only the tests that have not already passed on identical inputs in any checkout (each package is recorded as it finishes; `--max-time` and `--stop-on-fail` stop early; see `gograph help test-memory`), `gograph untested --exclude-interface-methods` to list untested production paths, and `gograph uncovered --uncommitted --coverprofile cover.out` to report unexecuted changed lines.
 
 **CI Architecture and Policy Gates** — enforce package import layers (`gograph boundaries`), complexity/instability/god-object limits (`gograph gate` via `.gograph.yml`), exported API drift (`gograph api --since origin/main`), and machine-verifiable structural predicates (`gograph validate`). See the [CI Architecture Gates guide](https://gograph.identuum.ai/docs/ci-architecture-gates/).
 
@@ -124,11 +125,11 @@ Query and composed-analysis commands support `--json`; `--files-only` emits dedu
 
 | Category | Commands | What it does |
 |---|---|---|
-| **Indexing** | `build . [--precise] [--strict] [--tags=...] [--exclude-dirs=...] [--memory-mode=low] [--max-memory=1GiB]`, `stale`, `stats` | Parse AST, optionally enrich with CHA/SSA, verify freshness and build health. |
+| **Indexing** | `build . [--precise] [--strict] [--force] [--tags=...] [--exclude-dirs=...] [--memory-mode=low] [--max-memory=1GiB]`, `stale`, `stats` | Parse AST, optionally enrich with CHA/SSA, verify freshness and build health. |
 | **Navigation** | `explore`, `query`, `strings`, `callers [--depth N]`, `callees [--depth N]`, `path`, `source`, `node` | Ranked discovery, symbol/string search, call chains, exact AST source extraction. |
 | **Context** | `context`, `explain`, `focus`, `endpoint`, `summary` | Bundled structural evidence in a single call. |
 | **Change Analysis** | `plan`, `review [--uncommitted]`, `risk`, `impact [--uncommitted\|--since]`, `changes [--git]`, `api --since` | Pre-edit impact planning, post-edit review, blast radius, and API drift. |
-| **Testing & Coverage** | `tests [symbol] [--transitive]`, `tests --uncommitted\|--since <ref> --format go-test`, `coverage <TestFunc>`, `untested [--coverprofile]`, `uncovered --uncommitted --coverprofile`, `fixtures`, `mocks` | Direct/transitive test attribution, runnable `go test -run` selection, untested paths, and unexecuted changed lines. |
+| **Testing & Coverage** | `tests [symbol] [--transitive]`, `tests --uncommitted\|--since <ref> --format go-test [--package <pkg>]`, `tests ... --skip-passed --run [--max-time D] [--stop-on-fail]`, `coverage <TestFunc>`, `untested [--coverprofile]`, `uncovered --uncommitted --coverprofile`, `fixtures`, `mocks` | Direct/transitive test attribution, runnable `go test -run` selection, untested paths, and unexecuted changed lines. |
 | **Architecture & CI** | `boundaries [--create]`, `gate [init]`, `check [--since\|--uncommitted]`, `coupling`, `complexity [--no-tests] [--top N]`, `godobj`, `orphans`, `arity`, `snapshot` | Layer import rules (`gograph/boundaries.json`), CI metric gates (`.gograph.yml`), complexity, coupling, and unreachable-symbol sweeps. |
 | **Machine Validation** | `version --json`, `validate --repo PATH --binding-json JSON --json`, `whatsnew [--since vX.Y.Z]` | Closed structural and policy predicates (`imports_only_from`, `callers_only_from`, `call_arg_constant`) with tri-state exit codes (`0` pass, `1` fail, `2` cannot evaluate). |
 | **Types & Infrastructure** | `implementers`, `interfaces`, `fields`, `embeds`, `constructors`, `literals`, `usages`, `mutate`, `schema`, `routes`, `sql`, `envs`, `errors`, `concurrency [--locks <function>]`, `globals`, `httpcalls`, `deps`, `dependents`, `imports` | Interface satisfaction, mutations, HTTP routes, static PostgreSQL queries, env reads, concurrency (with per-function lock scopes), and package dependencies. |

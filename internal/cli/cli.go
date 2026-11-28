@@ -1053,6 +1053,7 @@ type buildOptions struct {
 	Root        string
 	Precise     bool
 	Strict      bool
+	Force       bool // rebuild and rewrite even when the graph is current
 	Tags        []string
 	Memory      memorylimit.Policy
 }
@@ -1093,6 +1094,10 @@ func parseBuildArgs(args []string) (buildOptions, error) {
 			}
 			if argument == "--strict" {
 				options.Strict = true
+				continue
+			}
+			if argument == "--force" {
+				options.Force = true
 				continue
 			}
 			handled, consumedThrough, err := parseExcludeDirsOption(args, index, &options.ExcludeDirs)
@@ -1192,6 +1197,11 @@ func runBuild(args []string) int {
 	if waitedForBuild && configErr == nil && previous != nil &&
 		concurrentBuildFits(previous, options.Precise, search.StaleWithConfig(previous, absRoot, buildConfig).IsStale) {
 		fmt.Printf("  reused the graph the concurrent build just published: %s\n", filepath.Join(absRoot, graphFile))
+		return 0
+	}
+	if !options.Force && configErr == nil && unchangedGraphFits(absRoot, previous, options.Precise) &&
+		!search.StaleWithConfig(previous, absRoot, buildConfig).IsStale {
+		fmt.Printf("  graph is current for this source and build context; nothing written (--force rebuilds): %s\n", filepath.Join(absRoot, graphFile))
 		return 0
 	}
 	g, err := buildGraphWithConfig(absRoot, buildConfig, configErr, previous)
@@ -2227,7 +2237,7 @@ const testsUsage = "usage: gograph tests [symbol] [--transitive [--package name]
 	"       gograph tests <symbol> --format run|go-test [--package name] [--exact-only]\n" +
 	"       gograph tests --uncommitted|--since <ref> [--format run|go-test] [--exact-only]\n" +
 	"       add --skip-passed [--go-flags '<flags>'] [--input <path>] [--trust-env] to leave out tests that passed on identical inputs\n" +
-	"       add --run to run the selection with go test and record its results\n" +
+	"       add --run [--max-time <duration>] [--stop-on-fail] to run the selection with go test and record each package as it finishes\n" +
 	"       gograph tests --record <go-test-json-file|-> [--go-flags '<flags>'] [--input <path>] [--trust-env]"
 
 func runTests(args []string) int {
@@ -2294,7 +2304,7 @@ func runTests(args []string) int {
 			index++
 		case "--package":
 			if index+1 >= len(args) || strings.HasPrefix(args[index+1], "-") {
-				return failCommand("tests", "--package requires an exact Go package name")
+				return failCommand("tests", "--package requires a Go package name or import path")
 			}
 			packageName = args[index+1]
 			index++
@@ -2319,6 +2329,9 @@ func runTests(args []string) int {
 		}
 		return runTestRecord(g, memory)
 	}
+	if (memory.maxTime > 0 || memory.stopOnFail) && !memory.run {
+		return failCommand("tests", "--max-time and --stop-on-fail stop a --run execution: add --run")
+	}
 	if memory.run {
 		if transitive || jsonMode || filesOnlyMode || mermaidMode {
 			return failCommand("tests", "--run executes a selection: use it with a symbol, --uncommitted or --since, without --transitive, --json or --files-only")
@@ -2338,8 +2351,8 @@ func runTests(args []string) int {
 	switch {
 	case uncommitted && sinceRef != "":
 		return failCommand("tests", "use either --uncommitted or --since <ref>, not both")
-	case changeMode && (len(targets) > 0 || packageName != ""):
-		return failCommand("tests", "--uncommitted and --since select symbols from the diff; do not pass a symbol or --package\n"+testsUsage)
+	case changeMode && len(targets) > 0:
+		return failCommand("tests", "--uncommitted and --since select symbols from the diff; do not pass a symbol (--package narrows the selected test packages)\n"+testsUsage)
 	case len(targets) > 1:
 		return failCommand("tests", testsUsage)
 	case format != "" && !changeMode && len(targets) != 1:
@@ -2359,7 +2372,7 @@ func runTests(args []string) int {
 		testMemory.graph = g
 	}
 	if changeMode {
-		return runTestSelectionForChanges(g, uncommitted, sinceRef, format, exactOnly, pageOptions.MaxDepth)
+		return runTestSelectionForChanges(g, uncommitted, sinceRef, packageName, format, exactOnly, pageOptions.MaxDepth)
 	}
 	term := ""
 	if len(targets) > 0 {
@@ -2427,7 +2440,7 @@ func runTests(args []string) int {
 			}
 			return 0
 		}
-		if len(report.Tests) == 0 {
+		if len(report.Tests) == 0 && report.Summary.Total == 0 && report.Summary.BeyondDepth == 0 {
 			fmt.Printf("No test function statically reaches %q.\n", term)
 			return 0
 		}
@@ -2528,7 +2541,7 @@ func runTestSelectionForSymbol(g *graph.Graph, term, packageName, format string,
 	return printTestSelection(selection, format)
 }
 
-func runTestSelectionForChanges(g *graph.Graph, uncommitted bool, sinceRef, format string, exactOnly bool, maxDepth int) int {
+func runTestSelectionForChanges(g *graph.Graph, uncommitted bool, sinceRef, packageName, format string, exactOnly bool, maxDepth int) int {
 	ref, selector := sinceRef, "--since "+sinceRef
 	if uncommitted {
 		ref, selector = "HEAD", "--uncommitted"
@@ -2540,7 +2553,29 @@ func runTestSelectionForChanges(g *graph.Graph, uncommitted bool, sinceRef, form
 	if changes.Evaluation != "complete" {
 		return failCommand("tests", "cannot select tests from incomplete changes: "+strings.Join(changes.Diagnostics, "; "))
 	}
-	selection := search.NewSnapshot(g).SelectTestsWithin(selector, search.SelectionInputsFromChanges(changes), exactOnly, maxDepth)
+	inputs := search.SelectionInputsFromChanges(changes)
+	var base *graph.Graph
+	for _, input := range inputs {
+		if input.Change == string(search.ChangeDeleted) && !strings.HasSuffix(input.File, "_test.go") {
+			// The current graph no longer holds a deleted declaration; read
+			// its former callers from the compared revision's graph.
+			root, err := revisionRoot(graphRoot(g), ref)
+			if err == nil {
+				base, err = loadGraphIgnoringRev(root)
+			}
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "gograph tests: the graph of %s is unavailable (%v); tests of deleted declarations are not selected\n", ref, err)
+				base = nil
+			}
+			break
+		}
+	}
+	selection := search.NewSnapshot(g).SelectTestsWithBase(selector, inputs, exactOnly, maxDepth, base)
+	if packageName != "" {
+		if err := selection.NarrowToPackage(g, packageName); err != nil {
+			return failCommand("tests", "--"+err.Error())
+		}
+	}
 	return printTestSelection(selection, format)
 }
 
@@ -2583,8 +2618,16 @@ func printTestSelection(selection search.TestSelection, format string) int {
 				fmt.Println(command)
 			}
 		}
+		printDistantSelectionHint(selection)
 		for _, unselected := range selection.Unselected {
 			fmt.Fprintf(os.Stderr, "unselected: %s (%s): %s\n", firstNonEmpty(unselected.StableID, unselected.Name), unselected.Change, unselected.Reason)
+		}
+		if len(selection.Packages) == 0 && len(selection.Unselected) == 0 && len(selection.PreviouslyPassed) == 0 {
+			if selection.MaxDepth > 0 {
+				fmt.Fprintf(os.Stderr, "gograph tests: no test reaches %s within --max-depth %d; drop --max-depth to search every caller\n", selection.Selector, selection.MaxDepth)
+			} else {
+				fmt.Fprintf(os.Stderr, "gograph tests: no test reaches %s\n", selection.Selector)
+			}
 		}
 		return 0
 	}
@@ -2615,7 +2658,48 @@ func printTestSelection(selection search.TestSelection, format string) int {
 	if len(selection.Packages) > 0 {
 		fmt.Println("\nnext: add --format go-test to print runnable go test commands")
 	}
+	printDistantSelectionHint(selection)
 	return 0
+}
+
+// nearSelectionDepth is the call depth printDistantSelectionHint suggests.
+const nearSelectionDepth = 3
+
+// printDistantSelectionHint names, on stderr, how much of an unbounded
+// selection reaches the change only through long caller chains (a shared
+// dispatcher can pull in most of the repository's tests) and the --max-depth
+// that keeps the nearest tests.
+func printDistantSelectionHint(selection search.TestSelection) {
+	if selection.MaxDepth > 0 {
+		return
+	}
+	distantTests := 0
+	distantPackages, nearPackages := 0, 0
+	for _, pkg := range selection.Packages {
+		near := false
+		far := false
+		for _, test := range pkg.Tests {
+			if strings.HasPrefix(test.Name, "Benchmark") {
+				continue
+			}
+			if test.Depth > nearSelectionDepth {
+				distantTests++
+				far = true
+			} else {
+				near = true
+			}
+		}
+		if near {
+			nearPackages++
+		} else if far {
+			distantPackages++
+		}
+	}
+	if distantTests == 0 {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "note: %d of %d selected test(s) reach it only through more than %d call levels; %d of %d package(s) are selected only by those; --max-depth %d keeps the %d nearest package(s)\n",
+		distantTests, selection.TestCount, nearSelectionDepth, distantPackages, len(selection.Packages), nearSelectionDepth, nearPackages)
 }
 
 func runCoverage(args []string) int {
@@ -2683,7 +2767,7 @@ func runIdentity(args []string) int {
 		switch args[index] {
 		case "--package":
 			if index+1 >= len(args) || strings.HasPrefix(args[index+1], "-") {
-				return failCommand("identity", "--package requires an exact Go package name")
+				return failCommand("identity", "--package requires a Go package name or import path")
 			}
 			packageName = args[index+1]
 			index++
@@ -3843,7 +3927,7 @@ OUTPUT FLAGS
                              unless the session was created with -i (its default intention).
 
 INDEXING
-  build [path] [--precise] [--strict] [--tags=<tag[,tag...]>] [--exclude-dirs=<dir1,dir2>] [--memory-mode=low] [--max-memory=<size>]
+  build [path] [--precise] [--strict] [--force] [--tags=<tag[,tag...]>] [--exclude-dirs=<dir1,dir2>] [--memory-mode=low] [--max-memory=<size>]
                              Walk and parse a Go repository. Generates graph.json
                              and 9 targeted Markdown reports in .gograph/.
                              Adds .gograph/ to the Git repository root .gitignore
@@ -3852,6 +3936,8 @@ INDEXING
                              Parse failures and selection/security warnings are recorded
                              in graph.json build metadata and make status partial.
                              Run after any major code change. Default path: .
+                             An unchanged graph (same source, build context and
+                             precision) is kept without rewriting; --force rebuilds.
                              Supports --precise to perform type-checked Class
                              Hierarchy/SSA enrichment over selected repository package
                              bodies, without dependency-body call graphs. If enrichment fails, warns,
@@ -4021,9 +4107,14 @@ SEARCH & NAVIGATION
                              fails makes the command fail with its reason.
                              Type.Field prints one struct field. path/file.go prints the
                              file outline with line ranges; path/file.go:START-END a region.
+                             path/file.go:LINE prints the declaration holding that line.
                              --lines START-END limits each declaration (or path/file.go) to
                              those lines. Stale files are refused. An ambiguous name lists
                              each candidate's exact selector.
+                             A name spelled with the exact letter case wins over names that
+                             differ only by case. A method asked on the wrong receiver names
+                             the receivers that declare it. A .go file left out by build
+                             constraints is explained (index it with GOOS=<os> or --tags).
   public <package>           List only the exported (public) API of a package.
   fields <struct>            List all fields and types of a struct.
   embeds <struct>            Find which structs embed the given struct.
@@ -4099,6 +4190,8 @@ INTERFACES & TYPES
                              or composite-literal construction. Use 'literals <type>' when
                              only Foo{...} sites are needed.
                              Run before changing an interface — shows the full consumption blast radius.
+                             A function name (os/exec::Command) has no usage rows; the empty
+                             answer names the gograph callers query that lists its calls.
   usages <Type.Field|Field>  Struct-field uses: declaration plus every read, write, address-of,
                              and keyed-literal site (field_read/field_write/field_address/
                              field_literal), attributed to the declaring struct, so promoted
@@ -4330,7 +4423,7 @@ EXTRACTION
                              its release (unlock lines, deferred until return, or not
                              released) and the calls between lock and release (lexical;
                              a call after an unlock in the same block is not listed).
-  tests [symbol] [--transitive] [--exact-only] [--package name] [--max-depth N] [--limit N] [--cursor T] [--uncommitted|--since <ref>] [--format run|go-test] [--skip-passed] [--run]
+  tests [symbol] [--transitive] [--exact-only] [--package name] [--max-depth N] [--limit N] [--cursor T] [--uncommitted|--since <ref>] [--format run|go-test] [--skip-passed] [--run [--max-time D] [--stop-on-fail]]
   tests --record <go-test-json-file|-> [--go-flags '<flags>'] [--input <path>]... [--trust-env]
                              Which tests to run for a symbol or a change. Direct attributed
                              test calls by default. --transitive requires one product symbol
@@ -4349,13 +4442,20 @@ EXTRACTION
                              field/variable uses; variables and constants need --precise).
                              A change reaching a main package's main adds its tests that
                              start a process (exec.Command), as possible.
-                             --exact-only drops possible paths.
+                             --exact-only drops possible paths. --package takes a Go package
+                             name or import path; with --uncommitted or --since it keeps the
+                             selected tests of that package. A declaration the change deleted
+                             selects the tests that reached it in the compared revision.
+                             Without --max-depth, a note on stderr counts tests reached only
+                             through more than 3 call levels; an empty selection says so.
                              Direct lookup accepts Receiver.Method, including pointer receivers,
-                             as well as a full stable symbol ID.
+                             as well as a full stable symbol ID; pkg::Name also finds the
+                             method Name of that package.
                              Test memory (skip tests that passed on identical inputs, in
                              any worktree): gograph tests --uncommitted --skip-passed --run
                              --skip-passed drops passed tests; --run runs the rest with go
-                             test -json, records results, exits 1 when go test fails.
+                             test -json, records each package as it finishes, exits 1 when
+                             go test fails; --max-time D and --stop-on-fail stop it early.
                              --go-flags '-race' --input <path> --trust-env are part of the
                              key: use the same values every time. --record <file|-> stores
                              a go test -json run gograph did not start. Each refusal line
@@ -5469,7 +5569,7 @@ func runChanges(args []string) int {
 
 // runSource extracts the raw source code of a named symbol.
 func runSource(args []string) int {
-	const usage = "usage: gograph source <name|file.go|file.go:START-END> [...] [--lines START-END]"
+	const usage = "usage: gograph source <name|file.go|file.go:LINE|file.go:START-END> [...] [--lines START-END]"
 	args, lines, err := sourceLineRange(args)
 	if err != nil {
 		return failCommand("source", err.Error()+"\n"+usage)
@@ -5486,6 +5586,12 @@ func runSource(args []string) int {
 	read := func(term string) (string, error) {
 		if file, start, end, ok := search.FileLineSelector(term); ok {
 			return search.SourceLines(g, root, file, start, end)
+		}
+		if file, line, ok := search.FileLineAt(term); ok {
+			return search.SourceAtLine(g, root, file, line)
+		}
+		if err := unindexedGoFile(g, root, term); err != nil {
+			return "", err
 		}
 		if lines != nil {
 			return search.SourceLines(g, root, term, lines[0], lines[1])
@@ -6159,7 +6265,69 @@ func runUsages(args []string) int {
 	if jsonMode {
 		return PrintJSON(okEnvelope("usages", args[0], results, len(results)))
 	}
-	return printResults("usages", args[0], results, fmt.Sprintf("No usage sites found for type %q.", args[0]))
+	empty := fmt.Sprintf("No usage sites found for type %q.", args[0])
+	if len(results) == 0 {
+		if spelled, ok := calledFunctionSpelling(g, args[0]); ok {
+			empty += fmt.Sprintf(" %s is a called function, not a type: gograph callers %s lists its call sites.", args[0], shellQuoteArg(spelled))
+		}
+	}
+	return printResults("usages", args[0], results, empty)
+}
+
+// unindexedGoFile explains a .go file selector (optionally with :LINE or
+// :START-END) that exists in the repository but not in the graph: build
+// constraints for the graph's GOOS/GOARCH and tags, or an exclusion, left it
+// out.
+func unindexedGoFile(g *graph.Graph, root, term string) error {
+	file := term
+	if position := strings.LastIndex(term, ".go:"); position >= 0 {
+		file = term[:position+3]
+	}
+	if !strings.HasSuffix(file, ".go") {
+		return nil
+	}
+	clean := filepath.ToSlash(filepath.Clean(file))
+	for _, f := range g.Files {
+		if f.Path == clean {
+			return nil
+		}
+	}
+	if clean == ".." || strings.HasPrefix(clean, "../") || filepath.IsAbs(file) {
+		return nil
+	}
+	info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(clean)))
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	context := ""
+	if g.Build != nil && g.Build.Selection != nil {
+		selection := g.Build.Selection
+		context = fmt.Sprintf(" (GOOS=%s GOARCH=%s", selection.GOOS, selection.GOARCH)
+		if len(selection.BuildTags) > 0 {
+			context += " tags=" + strings.Join(selection.BuildTags, ",")
+		}
+		context += ")"
+	}
+	return fmt.Errorf("%s exists but is not in the graph: its build constraints exclude it from the graph's build context%s, or it is in an excluded directory; to read it, build a graph for its platform or tags, for example GOOS=windows gograph build . or gograph build . --tags=<tag>", clean, context)
+}
+
+// calledFunctionSpelling reports whether term names a function with recorded
+// call sites ("os/exec::Command", "exec.Command", or a repository stable ID)
+// and returns the spelling callers matches.
+func calledFunctionSpelling(g *graph.Graph, term string) (string, bool) {
+	spelled := term
+	if importPath, name, ok := strings.Cut(term, "::"); ok {
+		spelled = importPath[strings.LastIndex(importPath, "/")+1:] + "." + name
+	}
+	for _, call := range g.Calls {
+		if call.CalleeSymbolID == term {
+			return term, true
+		}
+		if call.CalleeRaw == spelled {
+			return spelled, true
+		}
+	}
+	return "", false
 }
 
 func runReturnUsage(args []string) int {

@@ -1,6 +1,7 @@
 package precise
 
 import (
+	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/types"
@@ -28,14 +29,22 @@ func enrichPackageFacts(loaded []*packages.Package, g *graph.Graph) {
 		uses[u] = true
 	}
 	envs := make(map[graph.EnvRead]bool)
+	namedReads := make(map[string]bool)
 	for _, e := range g.EnvReads {
 		envs[e] = true
+		namedReads[fmt.Sprintf("%s:%d:%s", e.File, e.Line, e.Key)] = true
 	}
+	valueRefs := make(map[string]*valueRefVerdict)
 	for _, pkg := range loaded {
 		if pkg.Fset == nil || pkg.TypesInfo == nil {
 			continue
 		}
 		info := pkg.TypesInfo
+		for _, file := range pkg.Syntax {
+			if rel, selected := files[filepath.Clean(pkg.Fset.Position(file.Pos()).Filename)]; selected {
+				collectValueRefs(pkg.Fset, info, file, rel, symbols, valueRefs)
+			}
+		}
 		// A summary maps a helper's key parameter to an invocation of a
 		// function parameter with an observed os.Getenv fallback assignment.
 		helpers := make(map[types.Object]int)
@@ -125,6 +134,19 @@ func enrichPackageFacts(loaded []*packages.Package, g *graph.Graph) {
 						}
 					}
 					if call, ok := n.(*ast.CallExpr); ok {
+						// A named accessor whose key is a constant expression
+						// (a constant of this or another package) reads a
+						// variable the parser could not name.
+						if accessor := namedEnvAccessor(info, call); accessor != "" && len(call.Args) > 0 {
+							if value := info.Types[call.Args[0]].Value; value != nil && value.Kind() == constant.String {
+								key := constant.StringVal(value)
+								line := pkg.Fset.Position(call.Lparen).Line
+								if !namedReads[fmt.Sprintf("%s:%d:%s", rel, line, key)] {
+									namedReads[fmt.Sprintf("%s:%d:%s", rel, line, key)] = true
+									envs[graph.EnvRead{Precise: true, Key: key, Accessor: accessor, Function: function, File: rel, Line: line}] = true
+								}
+							}
+						}
 						if id, ok := call.Fun.(*ast.Ident); ok {
 							if key, ok := helpers[info.ObjectOf(id)]; ok && key < len(call.Args) {
 								if value := info.Types[call.Args[key]].Value; value != nil && value.Kind() == constant.String {
@@ -138,6 +160,7 @@ func enrichPackageFacts(loaded []*packages.Package, g *graph.Graph) {
 			}
 		}
 	}
+	applyValueRefs(g, valueRefs)
 	g.VariableUses = nil
 	for u := range uses {
 		g.VariableUses = append(g.VariableUses, u)
@@ -174,4 +197,28 @@ func enrichPackageFacts(loaded []*packages.Package, g *graph.Graph) {
 		}
 		return a.Accessor < b.Accessor
 	})
+}
+
+// namedEnvAccessor returns "os.Getenv", "os.LookupEnv" or "syscall.Getenv"
+// when call invokes that function, or "".
+func namedEnvAccessor(info *types.Info, call *ast.CallExpr) string {
+	var id *ast.Ident
+	switch fun := ast.Unparen(call.Fun).(type) {
+	case *ast.SelectorExpr:
+		id = fun.Sel
+	case *ast.Ident:
+		id = fun
+	default:
+		return ""
+	}
+	f, ok := info.Uses[id].(*types.Func)
+	if !ok || f.Pkg() == nil {
+		return ""
+	}
+	name := f.Pkg().Path() + "." + f.Name()
+	switch name {
+	case "os.Getenv", "os.LookupEnv", "syscall.Getenv":
+		return name
+	}
+	return ""
 }
