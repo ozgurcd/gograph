@@ -1,5 +1,5 @@
 // Package testmemory remembers which Go tests passed on exactly the same
-// inputs, across worktrees and clones, so a lane can skip a repeated run.
+// inputs, across worktrees and clones, so a repeated run can be skipped.
 //
 // A test's inputs are keyed conservatively: the bytes of every file in its
 // package directory and in every in-module package that directory imports,
