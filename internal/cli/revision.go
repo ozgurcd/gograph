@@ -44,8 +44,8 @@ func commandTakesRev(args []string) error {
 }
 
 // revisionRoot returns the directory of projectRoot's tree at ref, extracting
-// it with git archive into .gograph/revs/<commit>/ and building its graph the
-// first time. The tree is immutable, so later queries reuse it; the graph is
+// it with git archive into the revision cache (shared by every worktree of the
+// repository; see revisionCacheRoot) and building its graph the first time. The tree is immutable, so later queries reuse it; the graph is
 // rebuilt only when the requested build context changes.
 func revisionRoot(projectRoot, ref string) (string, error) {
 	key := projectRoot + "\x00" + ref
@@ -57,15 +57,23 @@ func revisionRoot(projectRoot, ref string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cacheRoot := filepath.Join(projectRoot, filepath.FromSlash(revisionCacheDir))
+	cacheRoot, shared, err := revisionCacheRoot(ctx, projectRoot)
+	if err != nil {
+		return "", err
+	}
 	treeDir := filepath.Join(cacheRoot, commit)
+	if err := os.MkdirAll(cacheRoot, 0o755); err != nil {
+		return "", fmt.Errorf("create revision cache %s: %w", cacheRoot, err)
+	}
+	// Held until this process exits, so eviction by another process never
+	// removes the tree this command reads.
+	holdRevisionTree(cacheRoot, commit)
 	root := ""
 	if _, statErr := os.Stat(treeDir); statErr != nil {
-		if err := os.MkdirAll(cacheRoot, 0o755); err != nil {
-			return "", fmt.Errorf("create %s: %w", revisionCacheDir, err)
-		}
-		if err := writeGitignore(projectRoot); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: could not update .gitignore: %v\n", err)
+		if !shared {
+			if err := writeGitignore(projectRoot); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: could not update .gitignore: %v\n", err)
+			}
 		}
 		tmp, err := os.MkdirTemp(cacheRoot, commit+".tmp-")
 		if err != nil {

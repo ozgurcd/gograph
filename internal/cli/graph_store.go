@@ -2,8 +2,12 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -104,7 +108,60 @@ func storeToolchain(absRoot string) (string, bool) {
 			}
 		}
 	}
-	return strings.TrimSpace(lines[0]), true
+	identity := strings.TrimSpace(lines[0])
+	// Vendored packages are type-checked from vendor/, whose file contents
+	// the source fingerprint does not cover (only vendor/modules.txt).
+	vendor, err := vendorDigest(absRoot)
+	if err != nil {
+		return "", false
+	}
+	if vendor != "" {
+		identity += " vendor=" + vendor
+	}
+	return identity, true
+}
+
+// vendorDigest hashes every file under absRoot/vendor, or returns "" when the
+// checkout has no vendor directory.
+func vendorDigest(absRoot string) (string, error) {
+	dir := filepath.Join(absRoot, "vendor")
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return "", nil
+	}
+	h := sha256.New()
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		rel, _ := filepath.Rel(dir, path)
+		_, _ = io.WriteString(h, filepath.ToSlash(rel)+"\x00"+entry.Type().String()+"\x00")
+		if entry.Type().IsRegular() {
+			file, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.Copy(h, file)
+			_ = file.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+		} else if entry.Type()&fs.ModeSymlink != 0 {
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			_, _ = io.WriteString(h, target)
+		}
+		_, _ = h.Write([]byte{0})
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // loadStoredGraph loads key and accepts it only when it is a complete, current

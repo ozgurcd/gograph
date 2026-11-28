@@ -39,6 +39,10 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "prepare CLI tests: %v\n", err)
 		os.Exit(1)
 	}
+	if err := os.Setenv("GOGRAPH_REVS_DIR", "off"); err != nil {
+		fmt.Fprintf(os.Stderr, "prepare CLI tests: %v\n", err)
+		os.Exit(1)
+	}
 	if err := os.Setenv(graphstore.DirEnv, "off"); err != nil {
 		fmt.Fprintf(os.Stderr, "prepare CLI tests: %v\n", err)
 		os.Exit(1)

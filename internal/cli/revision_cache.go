@@ -1,15 +1,23 @@
 package cli
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/gofrs/flock"
+	"github.com/ozgurcd/gograph/internal/baseline"
+	"github.com/ozgurcd/gograph/internal/gitenv"
 	"github.com/ozgurcd/gograph/internal/memorylimit"
 )
 
@@ -22,7 +30,75 @@ const (
 	// revisionSizeSuffix names the marker beside each tree that records its
 	// size once, so eviction never walks every extracted tree.
 	revisionSizeSuffix = ".size"
+	// revisionLockSuffix names the lock beside each tree: commands reading the
+	// tree hold it shared, eviction needs it exclusive.
+	revisionLockSuffix = ".lock"
+	// revisionDirEnv overrides where revision trees are kept; "off" keeps
+	// them per checkout in .gograph/revs.
+	revisionDirEnv = "GOGRAPH_REVS_DIR"
 )
+
+// heldRevisionLocks keeps this process's shared tree locks open until exit.
+var (
+	heldRevisionLocksMu sync.Mutex
+	heldRevisionLocks   = map[string]*flock.Flock{}
+)
+
+// revisionCacheRoot returns the directory that holds projectRoot's revision
+// trees, and whether it is shared by every worktree and clone path of the
+// repository: <user cache>/gograph/revs/<key>, where key hashes the Git
+// common directory and the project's path inside the repository, so worktrees
+// of one repository share trees and the size cap. GOGRAPH_REVS_DIR picks the
+// base directory, and "off" keeps the former per-checkout .gograph/revs.
+func revisionCacheRoot(ctx context.Context, projectRoot string) (string, bool, error) {
+	local := filepath.Join(projectRoot, filepath.FromSlash(revisionCacheDir))
+	base := strings.TrimSpace(os.Getenv(revisionDirEnv))
+	if strings.EqualFold(base, "off") {
+		return local, false, nil
+	}
+	if base == "" {
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			return local, false, nil
+		}
+		base = filepath.Join(cache, "gograph", "revs")
+	}
+	cmd := exec.CommandContext(ctx, "git", "-C", projectRoot, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	cmd.Env = gitenv.Clean(os.Environ())
+	out, err := cmd.Output()
+	if err != nil {
+		return local, false, nil
+	}
+	common := strings.TrimSpace(string(out))
+	if resolved, err := filepath.EvalSymlinks(common); err == nil {
+		common = resolved
+	}
+	subdir, err := baseline.ProjectSubdir(ctx, projectRoot)
+	if err != nil {
+		return "", false, err
+	}
+	sum := sha256.Sum256([]byte(common + "\x00" + filepath.ToSlash(subdir)))
+	abs, err := filepath.Abs(base)
+	if err != nil {
+		return "", false, err
+	}
+	return filepath.Join(abs, hex.EncodeToString(sum[:8])), true, nil
+}
+
+// holdRevisionTree takes a shared lock on commit's tree in cacheRoot and keeps
+// it until the process exits, so another process's eviction skips the tree.
+func holdRevisionTree(cacheRoot, commit string) {
+	path := filepath.Join(cacheRoot, commit+revisionLockSuffix)
+	heldRevisionLocksMu.Lock()
+	defer heldRevisionLocksMu.Unlock()
+	if _, ok := heldRevisionLocks[path]; ok {
+		return
+	}
+	lock := flock.New(path, flock.SetPermissions(0o644))
+	if locked, err := lock.TryRLock(); err == nil && locked {
+		heldRevisionLocks[path] = lock
+	}
+}
 
 func revisionCacheMax() int64 {
 	value := strings.TrimSpace(os.Getenv(revisionCacheMaxEnv))
@@ -84,7 +160,15 @@ func capRevisionCache(cacheRoot, keep string) {
 		if total <= limit {
 			break
 		}
-		if err := os.RemoveAll(filepath.Join(cacheRoot, t.name)); err != nil {
+		// A tree another command reads holds a shared lock; skip it.
+		lock := flock.New(filepath.Join(cacheRoot, t.name+revisionLockSuffix), flock.SetPermissions(0o644))
+		locked, err := lock.TryLock()
+		if err != nil || !locked {
+			continue
+		}
+		removeErr := os.RemoveAll(filepath.Join(cacheRoot, t.name))
+		_ = lock.Unlock()
+		if removeErr != nil {
 			continue
 		}
 		_ = os.Remove(filepath.Join(cacheRoot, t.name+revisionSizeSuffix))

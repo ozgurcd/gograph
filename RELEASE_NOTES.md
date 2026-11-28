@@ -11,7 +11,8 @@ New:
   in `<user cache>/gograph/graphs`, keyed by the exact selected source and
   build selection, not the checkout path. Another worktree or clone with the
   same content, tags and Go toolchain version reuses it after checking it
-  against its own files (not with an active `go.work` or a local `replace`);
+  against its own files (not with an active `go.work` or a local `replace`;
+  vendored source content is part of the key);
   checkouts building the same content at the same time analyze it once.
   `GOGRAPH_CACHE_DIR` picks the directory (`off` disables it) and
   `GOGRAPH_CACHE_MAX` caps it (default 4GiB, least recently used entries are
@@ -29,8 +30,12 @@ New:
   refused for a stale graph, `go.work`, a local `replace`, an import of an
   in-module package the graph does not hold, and (without `--trust-env`)
   environment reads the key cannot name (`os.Environ`, `os.ExpandEnv`, a
-  computed `os.Getenv` name). Record only runs of the printed commands with
-  whole top-level tests.
+  computed `os.Getenv` name). `--run` runs the selection itself (go test
+  -json with the selection's `-tags` and `--go-flags`, whole top-level tests,
+  all packages in one invocation), records the results and fails when go test
+  fails; `--skip-passed --run` is the safe way to use memory. `--record` is for
+  runs gograph did not start, and must use the printed commands with whole
+  top-level tests.
 - `gograph source path/file.go` prints the file's outline: every declaration
   with its line range. `path/file.go:START-END` reads a region, several
   regions and selectors may be mixed, and `--lines` applies to several
@@ -42,9 +47,15 @@ Behavior changes:
 - One build runs per checkout. A second `gograph build` waits for it and
   reuses its graph when it fits; a query that finds no graph waits for a
   running build instead of failing. `GOGRAPH_BUILD_WAIT` bounds the wait (Go
-  duration, default 10m; `0` fails at once).
-- `.gograph/revs` is kept under `GOGRAPH_REVS_MAX` (default 2GiB; `0` = no cap)
-  by removing the least recently used revision trees.
+  duration, default 10m; `0` fails at once). Waits under 200ms print
+  nothing; an MCP server never waits.
+- `--rev` trees move from each checkout's `.gograph/revs` to
+  `<user cache>/gograph/revs/<repository>/`, shared by every worktree of the
+  repository (`GOGRAPH_REVS_DIR` picks the base; `off` keeps the per-checkout
+  directory). They are kept under `GOGRAPH_REVS_MAX` per repository (default
+  2GiB; `0` = no cap) by removing the least recently used trees that no
+  command is reading. On this repository a second worktree's first `--rev`
+  query went from 3.5 s to 1.2 s of CPU.
 - Ambiguity errors from `identity`, `explain`, `tests`, `coverage` and
   `source` print each candidate's exact file selector. `callers`, `callees`
   and `impact` name every merged exact match, with its selector, on stderr.

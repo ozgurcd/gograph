@@ -164,3 +164,34 @@ func TestGraphStoreEvictsLeastRecentlyUsedEntriesAndStaysUnderItsCap(t *testing.
 		t.Fatal("an entry larger than the cap must be refused")
 	}
 }
+
+func TestStoreKeyCoversVendoredSourceContent(t *testing.T) {
+	root := t.TempDir()
+	writeStoreFixture(t, root)
+	identity := func() string {
+		t.Helper()
+		id, ok := storeToolchain(root)
+		if !ok {
+			t.Fatal("checkout must be shareable")
+		}
+		return id
+	}
+	plain := identity()
+	if strings.Contains(plain, "vendor=") {
+		t.Fatalf("no vendor directory, no vendor digest: %s", plain)
+	}
+	vendored := filepath.Join(root, "vendor", "example.com", "dep", "dep.go")
+	if err := os.MkdirAll(filepath.Dir(vendored), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(vendored, []byte("package dep\n\nfunc F() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	first := identity()
+	if err := os.WriteFile(vendored, []byte("package dep\n\nfunc F() string { return \"\" }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if second := identity(); second == first || !strings.Contains(second, "vendor=") {
+		t.Fatalf("an edited vendored file must change the key: %s vs %s", first, second)
+	}
+}

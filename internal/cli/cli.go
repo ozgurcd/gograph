@@ -2221,6 +2221,7 @@ const testsUsage = "usage: gograph tests [symbol] [--transitive [--package name]
 	"       gograph tests <symbol> --format run|go-test [--package name] [--exact-only]\n" +
 	"       gograph tests --uncommitted|--since <ref> [--format run|go-test] [--exact-only]\n" +
 	"       add --skip-passed [--go-flags '<flags>'] [--input <path>] [--trust-env] to leave out tests that passed on identical inputs\n" +
+	"       add --run to run the selection with go test and record its results\n" +
 	"       gograph tests --record <go-test-json-file|-> [--go-flags '<flags>'] [--input <path>] [--trust-env]"
 
 func runTests(args []string) int {
@@ -2300,8 +2301,8 @@ func runTests(args []string) int {
 	}
 	changeMode := uncommitted || sinceRef != ""
 	if memory.record != "" {
-		if changeMode || transitive || format != "" || len(targets) > 0 || packageName != "" || memory.skipPassed {
-			return failCommand("tests", "--record takes only --go-flags and --input: gograph tests --record <go-test-json-file|->")
+		if changeMode || transitive || format != "" || len(targets) > 0 || packageName != "" || memory.skipPassed || memory.run {
+			return failCommand("tests", "--record takes only --go-flags, --input and --trust-env: gograph tests --record <go-test-json-file|->")
 		}
 		g, err := loadGraph(".")
 		if err != nil {
@@ -2309,13 +2310,21 @@ func runTests(args []string) int {
 		}
 		return runTestRecord(g, memory)
 	}
-	if memory.skipPassed {
+	if memory.run {
+		if transitive || jsonMode || filesOnlyMode || mermaidMode {
+			return failCommand("tests", "--run executes a selection: use it with a symbol, --uncommitted or --since, without --transitive, --json or --files-only")
+		}
+		if format == "" {
+			format = "go-test"
+		}
+	}
+	if memory.skipPassed || memory.run {
 		if format == "" || filesOnlyMode {
 			return failCommand("tests", "--skip-passed filters a selection: add --format go-test (or run), or --json")
 		}
 		testMemory = &memory
 	} else if memory.goFlags != "" || len(memory.inputs) > 0 || memory.trustEnv {
-		return failCommand("tests", "--go-flags, --input and --trust-env key test memory: use them with --skip-passed or --record")
+		return failCommand("tests", "--go-flags, --input and --trust-env key test memory: use them with --skip-passed, --run or --record")
 	}
 	switch {
 	case uncommitted && sinceRef != "":
@@ -2530,8 +2539,13 @@ func runTestSelectionForChanges(g *graph.Graph, uncommitted bool, sinceRef, form
 // commands so the output can be executed line by line.
 func printTestSelection(selection search.TestSelection, format string) int {
 	if testMemory != nil {
-		if code := skipPassedTests(&selection, *testMemory); code != 0 {
-			return code
+		if testMemory.skipPassed {
+			if code := skipPassedTests(&selection, testMemory); code != 0 {
+				return code
+			}
+		}
+		if testMemory.run {
+			return runSelectedTests(selection, testMemory)
 		}
 	}
 	if filesOnlyMode {
@@ -3182,6 +3196,8 @@ func runMCP(args []string) int {
 		fmt.Fprintf(os.Stderr, "invalid mcp arguments: %v\n", err)
 		return 1
 	}
+	mcpServing.Store(true)
+	defer mcpServing.Store(false)
 	controller, err := memorylimit.Apply(options.Memory)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "invalid MCP memory policy: %v\n", err)
@@ -3803,11 +3819,14 @@ OUTPUT FLAGS
                              are used, so a --tags=integration build stays current.
   --rev <ref>                Read the tree of a Git commit, branch or tag instead of the
                              working tree. The first query extracts it with git archive
-                             into .gograph/revs/<commit>/ and builds an AST graph there
-                             (working graph's recorded tags unless --tags/GOFLAGS);
+                             into <user cache>/gograph/revs/<repository>/<commit>/, shared
+                             by every worktree of the repository, and builds an AST graph
+                             there (working graph's recorded tags unless --tags/GOFLAGS);
                              later queries reuse it. Not with --uncommitted or --since.
-                             CLI only. The least recently used trees are removed to keep
-                             .gograph/revs under GOGRAPH_REVS_MAX (default 2GiB; 0 = no cap).
+                             CLI only. GOGRAPH_REVS_DIR picks the base directory (off keeps
+                             trees per checkout in .gograph/revs). The least recently used
+                             trees not being read are removed to keep each repository's
+                             trees under GOGRAPH_REVS_MAX (default 2GiB; 0 = no cap).
   --no-refresh              Answer from a stale graph (with a warning) instead of
                              rebuilding it first. By default a graph query rebuilds a
                              stale graph (changed packages; recorded precision, tags and
@@ -4325,7 +4344,7 @@ EXTRACTION
                              its release (unlock lines, deferred until return, or not
                              released) and the calls between lock and release (lexical;
                              a call after an unlock in the same block is not listed).
-  tests [symbol] [--transitive] [--exact-only] [--package name] [--max-depth N] [--limit N] [--cursor T] [--uncommitted|--since <ref>] [--format run|go-test] [--skip-passed]
+  tests [symbol] [--transitive] [--exact-only] [--package name] [--max-depth N] [--limit N] [--cursor T] [--uncommitted|--since <ref>] [--format run|go-test] [--skip-passed] [--run]
   tests --record <go-test-json-file|-> [--go-flags '<flags>'] [--input <path>]... [--trust-env]
                              Which tests to run for a symbol or a change. Direct attributed
                              test calls by default. --transitive requires one product symbol
@@ -4352,6 +4371,11 @@ EXTRACTION
                              that failed); a selection with --skip-passed leaves out tests
                              that already passed on identical inputs, in any worktree or
                              clone, and lists them on stderr (JSON: previously_passed).
+                             --run runs the selection itself (go test -json with the
+                             selection's -tags and --go-flags, whole top-level tests, no
+                             benchmarks; packages in one invocation), prints the output,
+                             records the results, and exits non-zero when go test fails.
+                             Prefer --skip-passed --run: it records exactly what ran.
                              Inputs: every file in the test package's directory and in each
                              in-module package it imports, transitively (testdata and other
                              non-Go files included), go.mod/go.sum/vendor, Go version, build

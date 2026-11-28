@@ -217,3 +217,43 @@ func TestTestMemoryRefusesInputsTheKeyCannotSee(t *testing.T) {
 		t.Fatalf("an import of an excluded in-module package refuses memory: %s", stderr)
 	}
 }
+
+func TestTestsRunExecutesTheSelectionAndRecordsItsResults(t *testing.T) {
+	t.Setenv(testmemory.DirEnv, t.TempDir())
+	t.Setenv("TM_MODE", "")
+	root := t.TempDir()
+	writeTestMemoryFixture(t, root)
+	// TestA2 fails until FIXED exists in testdata.
+	failing := "package a\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestA(t *testing.T) { _ = A() }\n\nfunc TestA2(t *testing.T) {\n\t_ = A()\n\tif _, err := os.Stat(\"testdata/FIXED\"); err != nil {\n\t\tt.Fatal(\"not fixed\")\n\t}\n}\n"
+	if err := os.WriteFile(filepath.Join(root, "a", "a_test.go"), []byte(failing), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, string, int) {
+		return runCLIParityInDir(t, root, func() int { return Run(args) })
+	}
+	out, stderr, code := run("tests", "b.B", "--skip-passed", "--run", "--go-flags", "-count=1")
+	if code == 0 || !strings.Contains(out, "--- FAIL: TestA2") || !strings.Contains(out, "recorded 1 passed and forgot 1 failed test(s)") {
+		t.Fatalf("a failing run fails and records TestA only: code=%d out=%s err=%s", code, out, stderr)
+	}
+	if !strings.Contains(stderr, "go test -json -count=1") && !strings.Contains(stderr, "go test -count=1 -json") {
+		t.Fatalf("the run uses --go-flags: %s", stderr)
+	}
+	out, stderr, code = run("tests", "b.B", "--skip-passed", "--run", "--go-flags", "-count=1")
+	if code == 0 || strings.Contains(out, "=== RUN   TestA\n") || !strings.Contains(stderr, "example.com/tm/a.TestA") {
+		t.Fatalf("TestA is skipped, TestA2 runs and fails again: code=%d out=%s err=%s", code, out, stderr)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a", "testdata", "FIXED"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The testdata change is an input change: both tests run again.
+	out, stderr, code = run("tests", "b.B", "--skip-passed", "--run", "--go-flags", "-count=1")
+	if code != 0 || !strings.Contains(out, "--- PASS: TestA ") || !strings.Contains(out, "--- PASS: TestA2") {
+		t.Fatalf("after the fix both run and pass: code=%d out=%s err=%s", code, out, stderr)
+	}
+	if out, stderr, code = run("tests", "b.B", "--skip-passed", "--run", "--go-flags", "-count=1"); code != 0 || !strings.Contains(stderr, "no test to run") {
+		t.Fatalf("everything passed on identical inputs: code=%d out=%s err=%s", code, out, stderr)
+	}
+	if _, _, code = run("tests", "b.B", "--run", "--transitive"); code == 0 {
+		t.Fatal("--run with --transitive must be refused")
+	}
+}

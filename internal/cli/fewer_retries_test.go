@@ -188,3 +188,31 @@ func TestDoctorJudgesTheGraphWithItsRecordedBuildTags(t *testing.T) {
 		t.Fatalf("GOFLAGS -tags wins over recorded tags: %v", viaFlags.Tags)
 	}
 }
+
+func TestLockWaitsStayQuietWhenShortAndMCPNeverWaits(t *testing.T) {
+	root := writeFewerRetriesFixture(t)
+	t.Setenv(buildWaitEnv, "20s")
+	lock := flock.New(buildLockPath(root))
+	if locked, err := lock.TryLock(); err != nil || !locked {
+		t.Fatalf("lock: %v %v", locked, err)
+	}
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		_ = lock.Unlock()
+	}()
+	out, stderr, code := runCLIParityInDir(t, root, func() int { return Run([]string{"build", "."}) })
+	if code != 0 || strings.Contains(stderr, "waiting") {
+		t.Fatalf("a lock held for 50ms must not print a wait: code=%d out=%s err=%s", code, out, stderr)
+	}
+
+	if locked, err := lock.TryLock(); err != nil || !locked {
+		t.Fatalf("relock: %v %v", locked, err)
+	}
+	defer func() { _ = lock.Unlock() }()
+	mcpServing.Store(true)
+	defer mcpServing.Store(false)
+	start := time.Now()
+	if waitForRunningBuild(root) || time.Since(start) > time.Second {
+		t.Fatal("an MCP server must not wait for another process's build")
+	}
+}

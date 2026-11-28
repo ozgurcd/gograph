@@ -2,11 +2,13 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -90,10 +92,7 @@ func acquireBuildLock(absRoot string) (unlock func(), waited bool, err error) {
 		if limit == 0 {
 			return nil, false, fmt.Errorf("another gograph build is running in %s (%s=0 disables waiting)", absRoot, buildWaitEnv)
 		}
-		fmt.Fprintf(os.Stderr, "gograph build: waiting up to %s for the build already running in %s\n", limit, absRoot)
-		ctx, cancel := context.WithTimeout(context.Background(), limit)
-		defer cancel()
-		locked, err = lock.TryLockContext(ctx, buildWaitPoll)
+		locked, err = waitForLock(limit, fmt.Sprintf("gograph build: waiting up to %s for the build already running in %s", limit, absRoot), lock.TryLockContext)
 		if err != nil || !locked {
 			return nil, true, fmt.Errorf("another gograph build in %s did not finish within %s (set %s to wait longer)", absRoot, limit, buildWaitEnv)
 		}
@@ -110,7 +109,9 @@ func acquireBuildLock(absRoot string) (unlock func(), waited bool, err error) {
 // absRoot that another process is running. It reports whether one was
 // running and has finished, so the caller should read the graph again.
 func waitForRunningBuild(absRoot string) bool {
-	if holdsBuildLock(absRoot) {
+	// An MCP server answers at once (its refresher builds a missing graph
+	// itself); only CLI commands wait for another process's build.
+	if mcpServing.Load() || holdsBuildLock(absRoot) {
 		return false
 	}
 	path := buildLockPath(absRoot)
@@ -131,15 +132,37 @@ func waitForRunningBuild(absRoot string) bool {
 	if limit == 0 {
 		return false
 	}
-	fmt.Fprintf(os.Stderr, "gograph: waiting up to %s for the graph build running in %s\n", limit, absRoot)
-	ctx, cancel := context.WithTimeout(context.Background(), limit)
-	defer cancel()
-	locked, err = lock.TryRLockContext(ctx, buildWaitPoll)
+	locked, err = waitForLock(limit, fmt.Sprintf("gograph: waiting up to %s for the graph build running in %s", limit, absRoot), lock.TryRLockContext)
 	if err != nil || !locked {
 		return false
 	}
 	_ = lock.Unlock()
 	return true
+}
+
+// quietLockWait is how long a lock wait stays silent: another command holds
+// the lock only for a moment while it checks for a running build.
+const quietLockWait = 200 * time.Millisecond
+
+// mcpServing is set while this process serves MCP.
+var mcpServing atomic.Bool
+
+// waitForLock waits up to limit for try to take a lock, printing message on
+// stderr only once the wait outlasts quietLockWait.
+func waitForLock(limit time.Duration, message string, try func(context.Context, time.Duration) (bool, error)) (bool, error) {
+	quiet, cancelQuiet := context.WithTimeout(context.Background(), min(quietLockWait, limit))
+	locked, err := try(quiet, buildWaitPoll/4)
+	cancelQuiet()
+	if locked || limit <= quietLockWait {
+		return locked, nil
+	}
+	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		return false, err
+	}
+	fmt.Fprintln(os.Stderr, message)
+	ctx, cancel := context.WithTimeout(context.Background(), limit-quietLockWait)
+	defer cancel()
+	return try(ctx, buildWaitPoll)
 }
 
 // concurrentBuildFits reports whether the graph another build just published
