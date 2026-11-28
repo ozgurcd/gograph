@@ -56,6 +56,15 @@ Fixed:
   `GOFLAGS -tags`, else the graph's recorded tags, and reports `build_tags`.
 - An MCP server started without `--tags` adopts the persisted graph's tags
   instead of rebuilding a tagged graph without its tagged files.
+- `gograph impact` on an AST graph (no `--precise`) found no callers for a
+  function whose name another package also declares, even though
+  `gograph callers` listed them. Such calls now bind by Go scoping, as for
+  `callers`: a bare name to the caller's package, `pkg.Name` through that
+  import, a method through its known receiver type, and count as possible
+  evidence (`--exact-only` leaves them out). Precise graphs are unchanged.
+- `gograph impact` returned same-named results (several `main` functions) in
+  random order, so `--cursor` intermittently failed with "snapshot or filters
+  changed". The order is now fixed.
 
 ## v1.7.26 — 2026-11-26
 

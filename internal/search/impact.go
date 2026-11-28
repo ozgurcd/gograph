@@ -1,6 +1,7 @@
 package search
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/ozgurcd/gograph/internal/graph"
@@ -40,6 +41,8 @@ func buildImpactIndex(g *graph.Graph) impactIndex {
 	}
 	fallbacks := make(map[string]fallbackResolution)
 	var resolver *symbolResolver
+	var binder *impactBinder
+	bindByScope := g.Build == nil || g.Build.EffectivePrecision() != graph.PrecisionPrecise
 	for _, call := range g.Calls {
 		if call.CalleeSymbolID == "" {
 			// Unique raw-spelling fallback is possible evidence only. An edge
@@ -55,6 +58,23 @@ func buildImpactIndex(g *graph.Graph) impactIndex {
 			}
 			if !resolved.unique {
 				unresolved = append(unresolved, call)
+				// A spelling shared by several declarations (a bare name
+				// declared in two packages) still binds by Go scoping, as
+				// callers binds it: a bare name to the caller's package or a
+				// dot import, pkg.Name only through an import of that package,
+				// a method through its known receiver type. Each declaration
+				// the call may target gets it as possible evidence. Only AST
+				// graphs: a precise graph's remaining unresolved calls are ones
+				// type checking could not bind, and its answers stay as built.
+				if bindByScope && binder == nil {
+					binder = newImpactBinder(g)
+				}
+				for _, id := range binder.candidates(call) {
+					bound := call
+					bound.CalleeSymbolID = id
+					bound.Resolution = ""
+					incoming[id] = append(incoming[id], bound)
+				}
 				continue
 			}
 			call.CalleeSymbolID = resolved.id
@@ -143,6 +163,19 @@ func (snapshot *Snapshot) Impact(names []string, reason string, options ImpactOp
 		}
 		results = append(results, Result{Kind: "impact", Name: symbol.Name, StableID: symbol.ID, File: symbol.File, Line: symbol.Line, Detail: reason, Score: 8, ResolutionStatus: status})
 	}
+	// selected is a map, and sortResults orders only by score and name, so
+	// same-named symbols (two main functions) would come out in random order
+	// and break result cursors, which hash the whole ordered list. Fix the
+	// input order first; sortResults is stable.
+	sort.Slice(results, func(i, j int) bool {
+		if results[i].StableID != results[j].StableID {
+			return results[i].StableID < results[j].StableID
+		}
+		if results[i].File != results[j].File {
+			return results[i].File < results[j].File
+		}
+		return results[i].Line < results[j].Line
+	})
 	sortResults(results)
 	return results
 }
