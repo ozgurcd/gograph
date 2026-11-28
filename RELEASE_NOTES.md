@@ -1,5 +1,52 @@
 # Release Notes
 
+## v1.7.29 — 2026-11-28
+
+Fewer false test-memory refusals, faster no-op builds, and clearer test
+selection, callers and source answers.
+
+New:
+
+- `gograph source path/file.go` prints a `.go` file that the graph's build
+  context leaves out (build constraints, such as another `GOOS`), whole or as
+  `file.go:START-END` / `--lines`, from disk with a header saying its
+  declarations are not indexed. A name inside such a file still explains why
+  it cannot be resolved, and the hint names the file's platform
+  (`GOOS=linux gograph build .` for `x_linux.go`).
+- A test selection that rests on possible paths only (interface dispatch, or
+  a signature or literal naming a type) says so on stderr:
+  `note: P of N selected test(s) in K package(s) are possible matches only
+  ...; --exact-only keeps E test(s) in J package(s)`. A type whose method
+  satisfies a common interface (`Error`, `String`) is a possible target of
+  every call through that interface, which can select most packages.
+
+Behavior changes:
+
+- Test memory no longer treats a function literal stored in a package
+  variable (`var open = func(...) { exec.Command(...) }`, or one held in a
+  map or struct literal) as a package initializer: only the tests that reach
+  the variable are refused. A literal the initializer calls still refuses the
+  whole package. Methods that use a package variable are now linked to it
+  for test refusal.
+- `gograph build` of an unchanged checkout decides from a small sidecar,
+  `.gograph/graph.meta.json` (build metadata and file digests of the
+  published `graph.json`), instead of decoding the whole graph: on this
+  repository 0.10 s instead of 0.55 s. The sidecar is used only for the
+  `graph.json` whose size and modification time it records.
+- MCP `gograph_tests` with `uncommitted` or `since` selects, for a declaration
+  the change deleted, the tests that reached it in the graph of the compared
+  revision, as the CLI does.
+- The stale-graph warning for a graph built for another build context
+  (`GOOS`, `GOARCH`, tags, Go version) says so and that it is not refreshed
+  automatically, instead of listing every file as changed.
+
+Fixed:
+
+- `gograph callers Memory.key` also listed the callers of `Memory.Key` (and
+  `store` those of `Store`). A spelling that matches some declarations with
+  the exact letter case now selects only those; a spelling that matches none
+  exactly still covers every case variant and lists them.
+
 ## v1.7.28 — 2026-11-28
 
 Test memory that skips more tests, no-op rebuilds, and more exact test
