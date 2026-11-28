@@ -131,23 +131,28 @@ func skipPassedTests(selection *search.TestSelection, request *testMemoryRequest
 		return 0
 	}
 	keys := map[string]string{}
+	without := 0
 	selection.SkipPassed(func(importPath, dir, name string) bool {
 		key, ok := keys[importPath]
 		if !ok {
 			var err error
 			if key, err = memory.Key(importPath, dir); err != nil {
+				without++
 				fmt.Fprintf(os.Stderr, "gograph tests: test memory unavailable for %s (%v); its tests run\n", importPath, err)
 			}
 			keys[importPath] = key
 		}
 		return key != "" && memory.Passed(key, name)
 	})
-	if !jsonMode && len(selection.PreviouslyPassed) > 0 {
-		names := make([]string, 0, len(selection.PreviouslyPassed))
-		for _, test := range selection.PreviouslyPassed {
-			names = append(names, test.Package+"."+test.Name)
+	if !jsonMode {
+		if len(selection.PreviouslyPassed) > 0 {
+			names := make([]string, 0, len(selection.PreviouslyPassed))
+			for _, test := range selection.PreviouslyPassed {
+				names = append(names, test.Package+"."+test.Name)
+			}
+			fmt.Fprintf(os.Stderr, "gograph tests: skipped %d test(s) that already passed on identical inputs: %s\n", len(names), strings.Join(names, " "))
 		}
-		fmt.Fprintf(os.Stderr, "gograph tests: skipped %d test(s) that already passed on identical inputs: %s\n", len(names), strings.Join(names, " "))
+		fmt.Fprintf(os.Stderr, "gograph tests: test memory: %d skipped, %d to run, %d package(s) without memory\n", len(selection.PreviouslyPassed), selection.TestCount, without)
 	}
 	return 0
 }

@@ -476,6 +476,12 @@ func dispatch(args []string) int {
 	case "httpcalls":
 		return runHTTPCalls(args[1:])
 	case "help", "--help", "-h":
+		if len(args) > 1 {
+			if topic, ok := helpTopics[args[1]]; ok {
+				fmt.Print(topic)
+				return 0
+			}
+		}
 		printHelp()
 		return 0
 	case "version", "--version", "-v":
@@ -3822,16 +3828,10 @@ OUTPUT FLAGS
                              are used, so a --tags=integration build stays current.
   --rev <ref>                Read the tree of a Git commit, branch or tag instead of the
                              working tree. The first query extracts it with git archive
-                             into <user cache>/gograph/revs/<repository>/<commit>/, shared
-                             by every worktree of the repository, and builds an AST graph
-                             there (working graph's recorded tags unless --tags/GOFLAGS);
-                             later queries reuse it. Not with --uncommitted or --since.
-                             CLI only. GOGRAPH_REVS_DIR picks the base directory (off keeps
-                             trees per checkout in .gograph/revs). The least recently used
-                             trees not being read are removed to keep each repository's
-                             trees under GOGRAPH_REVS_MAX (default 2GiB; 0 = no cap). In
-                             shared mode the per-checkout .gograph/revs trees of earlier
-                             versions are removed.
+                             into a cache shared by every worktree of the repository and
+                             builds an AST graph there (working graph's recorded tags unless
+                             --tags/GOFLAGS); later queries reuse it. Not with --uncommitted
+                             or --since. CLI only. Details: gograph help caches
   --no-refresh              Answer from a stale graph (with a warning) instead of
                              rebuilding it first. By default a graph query rebuilds a
                              stale graph (changed packages; recorded precision, tags and
@@ -3877,20 +3877,9 @@ INDEXING
                              sources, go.mod ignore paths, AI worktrees, and Git-ignored
                              paths are automatically skipped. The path resolves to its
                              project root (nearest .git or go.mod).
-                             Shared precise graphs: a complete --precise graph is kept in
-                             <user cache>/gograph/graphs keyed by the exact selected source
-                             and build selection (not the checkout path), so any worktree
-                             or clone with the same content and tags reuses it after
-                             verifying it against its own files. Concurrent builds of the
-                             same content analyze once. The exact Go toolchain version is
-                             part of the key; with an active go.work or a local replace
-                             directive the graph is not shared. GOGRAPH_CACHE_DIR picks the
-                             directory (off disables); GOGRAPH_CACHE_MAX caps its size
-                             (default 4GiB, least recently used entries are removed).
-                             One build runs per checkout: a second build waits for it and
-                             reuses its graph when it fits; a query that finds no graph
-                             waits for a running build. GOGRAPH_BUILD_WAIT bounds the wait
-                             (Go duration, default 10m; 0 fails at once).
+                             A --precise graph is shared by every worktree or clone with
+                             the same source and tags; one build runs per checkout and
+                             others wait. Details: gograph help caches
   stale [--tags=<tag[,tag...]>] [--exclude-dirs=<dir1,dir2>]
                              Check selected files, build context, and content digests.
                              Exit 0 when current, 2 when stale, and 1 on error;
@@ -4030,19 +4019,11 @@ SEARCH & NAVIGATION
                              structs, interfaces, types, variables, and constants.
                              Several selectors print each block; any selector that
                              fails makes the command fail with its reason.
-                             Type.Field (any struct selector plus .Field) prints that
-                             field's declaration with its comments.
-                             path/file.go alone prints the file's outline: every
-                             declaration with its line range.
-                             path/file.go:START-END prints that region of the file;
-                             several regions and selectors may be mixed.
-                             --lines START-END prints only those file lines of each
-                             declaration (clamped to it; for bodies over the 64 KiB
-                             budget), or of an indexed file given as path/file.go
-                             (imports, any region). Stale files are refused.
-                             An ambiguous name fails with each candidate's exact
-                             selector; callers, callees and impact answer for every
-                             exact match and name each selector on stderr.
+                             Type.Field prints one struct field. path/file.go prints the
+                             file outline with line ranges; path/file.go:START-END a region.
+                             --lines START-END limits each declaration (or path/file.go) to
+                             those lines. Stale files are refused. An ambiguous name lists
+                             each candidate's exact selector.
   public <package>           List only the exported (public) API of a package.
   fields <struct>            List all fields and types of a struct.
   embeds <struct>            Find which structs embed the given struct.
@@ -4371,37 +4352,14 @@ EXTRACTION
                              --exact-only drops possible paths.
                              Direct lookup accepts Receiver.Method, including pointer receivers,
                              as well as a full stable symbol ID.
-                             Test memory: go test -json ... | gograph tests --record -
-                             remembers each top-level test that passed (and forgets each
-                             that failed); a selection with --skip-passed leaves out tests
-                             that already passed on identical inputs, in any worktree or
-                             clone, and lists them on stderr (JSON: previously_passed).
-                             --run runs the selection itself (go test -json with the
-                             selection's -tags and --go-flags, whole top-level tests, no
-                             benchmarks; packages in one invocation), prints the output,
-                             records the results, and exits non-zero when go test fails.
-                             Prefer --skip-passed --run: it records exactly what ran.
-                             Inputs: every file in the test package's directory and in each
-                             in-module package it imports, transitively (testdata and other
-                             non-Go files included), go.mod/go.sum/vendor, Go version, build
-                             tags and environment, env vars the closure reads by name,
-                             repository paths its Go files name in string literals
-                             ("../fixtures/x.json" or filepath.Join of literals, resolved
-                             from the package directory),
-                             --go-flags '<go test flags>' and --input <path> (repeatable;
-                             files the tests read through computed paths). Both commands
-                             must pass the same --go-flags, --input, --trust-env and --tags.
-                             --go-flags may not hold -run, -skip, -list, -bench, -fuzz,
-                             -json, -tags, -c or -o. Record only runs of the printed
-                             commands (the graph's -tags, or --tags) with whole top-level
-                             tests. A package that fails without a failing test (TestMain,
-                             a leak check) records no passes. Refused for a stale graph,
-                             go.work, local replace directives, an import of an in-module
-                             package the graph does not hold, or (without --trust-env)
-                             inputs the key cannot see: os.Environ, os.ExpandEnv, a
-                             computed os.Getenv name, or starting a process (exec.Command,
-                             os.StartProcess). Network services are not inputs.
-                             GOGRAPH_TEST_MEMORY_DIR picks the store (off disables).
+                             Test memory (skip tests that passed on identical inputs, in
+                             any worktree): gograph tests --uncommitted --skip-passed --run
+                             --skip-passed drops passed tests; --run runs the rest with go
+                             test -json, records results, exits 1 when go test fails.
+                             --go-flags '-race' --input <path> --trust-env are part of the
+                             key: use the same values every time. --record <file|-> stores
+                             a go test -json run gograph did not start. Each refusal line
+                             names its fix. Full reference: gograph help test-memory
   coverage <test> [--exact-only] [--package name]
                              Reverse test attribution with exact/possible transitive paths.
   uncovered --uncommitted|--since <ref> --coverprofile <file>

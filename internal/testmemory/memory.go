@@ -84,6 +84,24 @@ var namedEnvAccessors = map[string]bool{
 	"os.Getenv": true, "os.LookupEnv": true, "syscall.Getenv": true,
 }
 
+// externalServiceAccessors open connections to databases and network
+// services, whose state can change a test's result with no code change. Plain
+// HTTP clients and httptest servers are deliberately absent: they are mostly
+// local and repeatable, and refusing them would rerun many tests for little
+// safety. Calls are matched by the package name as written (an aliased import
+// or a method on a dialer value is not matched).
+var externalServiceAccessors = map[string]bool{
+	"sql.Open": true, "sql.OpenDB": true, "sqlx.Open": true, "sqlx.Connect": true, "sqlx.MustConnect": true,
+	"gorm.Open": true, "pgx.Connect": true, "pgx.ConnectConfig": true,
+	"pgxpool.New": true, "pgxpool.NewWithConfig": true, "pgxpool.Connect": true,
+	"net.Dial": true, "net.DialTimeout": true, "net.DialTCP": true, "net.DialUDP": true, "net.DialIP": true, "net.DialUnix": true,
+	"grpc.Dial": true, "grpc.DialContext": true, "grpc.NewClient": true,
+	"redis.NewClient": true, "redis.NewClusterClient": true, "redis.NewFailoverClient": true, "redis.NewUniversalClient": true,
+	"mongo.Connect": true, "mongo.NewClient": true,
+	"amqp.Dial": true, "amqp.DialConfig": true, "amqp.DialTLS": true,
+	"nats.Connect": true, "kafka.Dial": true, "kafka.DialContext": true, "sarama.NewClient": true,
+}
+
 // Memory computes keys over one graph and reads and writes the shared store.
 type Memory struct {
 	root       string
@@ -164,7 +182,7 @@ func Open(root string, g *graph.Graph, options Options) (*Memory, bool, error) {
 
 func (m *Memory) prepareBase() error {
 	if _, err := os.Lstat(filepath.Join(m.root, "go.work")); err == nil {
-		return errors.New("go.work selects modules outside this graph, so test inputs cannot be bounded")
+		return errors.New("go.work selects modules outside this graph, so test inputs cannot be bounded; no workaround, every selected test runs")
 	}
 	modData, err := os.ReadFile(filepath.Join(m.root, "go.mod"))
 	if err != nil {
@@ -174,7 +192,7 @@ func (m *Memory) prepareBase() error {
 		if _, target, ok := strings.Cut(line, "=>"); ok {
 			target = strings.TrimSpace(target)
 			if strings.HasPrefix(target, ".") || strings.HasPrefix(target, "/") {
-				return errors.New("go.mod replaces a module with a local directory, so test inputs cannot be bounded")
+				return errors.New("go.mod replaces a module with a local directory, so test inputs cannot be bounded; no workaround, every selected test runs")
 			}
 		}
 	}
@@ -288,7 +306,7 @@ func (m *Memory) Key(importPath, dir string) (string, error) {
 			continue
 		}
 		if _, ok := m.byImport[edge.ImportPath]; !ok {
-			return "", fmt.Errorf("%s imports %s, which is not in the graph", edge.FromFile, edge.ImportPath)
+			return "", fmt.Errorf("%s imports %s, which is not in the graph (ignored, generated or excluded); build the graph without excluding it", edge.FromFile, edge.ImportPath)
 		}
 	}
 	if !m.options.TrustEnv {
@@ -302,6 +320,9 @@ func (m *Memory) Key(importPath, dir string) (string, error) {
 			}
 			if unnamedEnvAccessors[call.CalleeRaw] || (namedEnvAccessors[call.CalleeRaw] && !named[fmt.Sprintf("%s:%d", call.File, call.Line)]) {
 				return "", fmt.Errorf("%s:%d calls %s, whose environment (and, for a process, files) the key cannot see (--trust-env accepts it)", call.File, call.Line, call.CalleeRaw)
+			}
+			if externalServiceAccessors[call.CalleeRaw] {
+				return "", fmt.Errorf("%s:%d calls %s, which connects to a database or network service whose state the key cannot see (--trust-env accepts it)", call.File, call.Line, call.CalleeRaw)
 			}
 		}
 	}

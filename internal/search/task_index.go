@@ -45,6 +45,8 @@ func TaskIndexText() string {
 	for _, entry := range TaskIndex {
 		fmt.Fprintf(&sb, "  %-40s %s\n", entry.Task, entry.CLI)
 	}
-	sb.WriteString("Full reference below; `gograph <command> --help` shows one command.\n\n")
+	sb.WriteString("Full reference below; `gograph <command> --help` shows one command.\n")
+	sb.WriteString("Skip tests that already passed: gograph tests --uncommitted --skip-passed --run\n")
+	sb.WriteString("Topics: gograph help test-memory (skipping passed tests), gograph help caches (shared graphs).\n\n")
 	return sb.String()
 }

@@ -356,3 +356,31 @@ func TestTestMemoryResolvesLiteralFilepathJoin(t *testing.T) {
 		t.Fatalf("a fixture named by filepath.Join of literals must invalidate the pass: %s", out)
 	}
 }
+
+func TestTestMemoryRefusesExternalServicesButNotHTTPTest(t *testing.T) {
+	t.Setenv(testmemory.DirEnv, t.TempDir())
+	t.Setenv("TM_MODE", "")
+	root := t.TempDir()
+	writeTestMemoryFixture(t, root)
+	// b (in a's closure) opens a database; c only uses a local httptest server.
+	if err := os.WriteFile(filepath.Join(root, "b", "db.go"), []byte("package b\n\nimport \"database/sql\"\n\nfunc DB() (*sql.DB, error) { return sql.Open(\"postgres\", \"\") }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "c", "http_test.go"), []byte("package c\n\nimport (\n\t\"net/http\"\n\t\"net/http/httptest\"\n\t\"testing\"\n)\n\nfunc TestHTTP(t *testing.T) {\n\tsrv := httptest.NewServer(http.NotFoundHandler())\n\tdefer srv.Close()\n\tresp, err := http.Get(srv.URL)\n\tif err == nil {\n\t\tresp.Body.Close()\n\t}\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	events := filepath.Join(t.TempDir(), "events.json")
+	if err := os.WriteFile(events, []byte(testMemoryEvents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, string, int) {
+		return runCLIParityInDir(t, root, func() int { return Run(args) })
+	}
+	out, stderr, code := run("tests", "--record", events)
+	if code != 0 || !strings.Contains(stderr, "not recorded: example.com/tm/a") || !strings.Contains(stderr, "sql.Open") || strings.Contains(stderr, "example.com/tm/c") || !strings.Contains(out, "in 1 package(s)") {
+		t.Fatalf("a (imports a database client) is refused, c (httptest) is recorded: code=%d out=%s err=%s", code, out, stderr)
+	}
+	if out, _, code = run("tests", "--record", events, "--trust-env"); code != 0 || !strings.Contains(out, "in 2 package(s)") {
+		t.Fatalf("--trust-env accepts external services: code=%d out=%s", code, out)
+	}
+}

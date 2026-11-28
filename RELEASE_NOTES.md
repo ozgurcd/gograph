@@ -33,7 +33,9 @@ New:
   refused for a stale graph, `go.work`, a local `replace`, an import of an
   in-module package the graph does not hold, and (without `--trust-env`)
   inputs the key cannot see (`os.Environ`, `os.ExpandEnv`, a computed
-  `os.Getenv` name, starting a process). On this repository 15 of 33
+  `os.Getenv` name, starting a process, or opening a database or service
+  connection: `sql.Open`, sqlx/gorm/pgx, `net.Dial*`, gRPC, Redis, Mongo, AMQP,
+  NATS, Kafka clients; plain HTTP and `httptest` stay allowed). On this repository 15 of 33
   packages qualify without `--trust-env`, all 33 with it. `--run` runs the selection itself (go test
   -json with the selection's `-tags` and `--go-flags`, whole top-level tests,
   all packages in one invocation), records the results and fails when go test
@@ -45,6 +47,11 @@ New:
   regions and selectors may be mixed, and `--lines` applies to several
   selectors.
 - `gograph source Type.Field` prints one struct field with its comments.
+- Help topics: `gograph help test-memory` (the full test memory reference:
+  commands, flags, what a pass is keyed on, every refusal with its fix, every
+  output line) and `gograph help caches` (shared precise graphs, build lock,
+  shared `--rev` trees, their environment variables). `gograph tests --help`
+  and the first screen of `gograph help` name them; command help stays short.
 
 Behavior changes:
 
