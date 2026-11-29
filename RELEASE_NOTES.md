@@ -51,6 +51,13 @@ Fixed:
   the key cannot see: test signatures naming `testing.T` matched it. Only
   unqualified names and names qualified by a repository package (or an
   import alias of one) now match repository types.
+- `gograph stale --help` printed the stale-graph warning note instead of the
+  `stale` command, and `gograph tests --help` showed an empty description
+  between its two usage forms. A command's forms now share one USAGE block.
+- Help now covers the changes above: `source` prints build-excluded files,
+  `callers` prefers exact case, `tests` notes possible-only selections, and
+  the stale-graph note describes automatic refresh and build-context
+  changes.
 
 ## v1.7.28 — 2026-11-28
 

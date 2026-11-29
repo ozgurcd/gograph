@@ -3937,10 +3937,10 @@ OUTPUT FLAGS
                              path, impact, and endpoint.
                              Bare form (no subcommand): gograph --mermaid → architecture
                              overview diagram (shorthand for 'diagram').
-  stale graph warning        CLI commands answer from the last build. When selected files
-                             or the build context changed since then, they print a WARNING
-                             on stderr naming the files (JSON: warning plus
-                             graph_state.freshness "stale"). Run gograph build . to refresh.
+  Stale-graph warning        A query rebuilds a stale graph first unless --no-refresh or
+                             GOGRAPH_NO_REFRESH=1; then, or when the graph was built for another
+                             build context (never refreshed automatically), it prints a WARNING
+                             on stderr (JSON: warning, graph_state.freshness "stale").
   --tags <a,b>               Build tags for a query command's freshness check. Without it
                              (and without GOFLAGS -tags) the graph's recorded build tags
                              are used, so a --tags=integration build stays current.
@@ -4148,7 +4148,8 @@ SEARCH & NAVIGATION
                              A name spelled with the exact letter case wins over names that
                              differ only by case. A method asked on the wrong receiver names
                              the receivers that declare it. A .go file left out by build
-                             constraints is explained (index it with GOOS=<os> or --tags).
+                             constraints is printed from disk (whole, START-END, --lines),
+                             unindexed; a name in it is explained (GOOS=<os> or --tags).
   public <package>           List only the exported (public) API of a package.
   fields <struct>            List all fields and types of a struct.
   embeds <struct>            Find which structs embed the given struct.
@@ -4174,6 +4175,8 @@ CALL GRAPH
                              implementation and return a shared source site once.
                              Matches whole identifiers (Validate never selects
                              ValidateAll); file selectors and IDs work on AST graphs.
+                             An exact-case spelling selects only those declarations
+                             (Memory.key never selects Memory.Key).
                              --depth 2-10 expands N hops up (callers-of-callers).
   callees <function> [--no-tests] [--depth N]    find functions that a target function calls; --depth 2-10 expands N hops down
   impact <name> [--exact-only] Full upstream blast radius (all transitive callers).
@@ -4482,6 +4485,9 @@ EXTRACTION
                              selects the tests that reached it in the compared revision.
                              Without --max-depth, a note on stderr counts tests reached only
                              through more than 3 call levels; an empty selection says so.
+                             Another note counts tests selected only through possible paths
+                             (interface dispatch, a signature naming a type) and what
+                             --exact-only keeps.
                              Direct lookup accepts Receiver.Method, including pointer receivers,
                              as well as a full stable symbol ID; pkg::Name also finds the
                              method Name of that package.
@@ -4667,12 +4673,22 @@ func printCommandHelp(cmd string) {
 	entry := func(line string) bool {
 		return strings.HasPrefix(line, "  "+cmd) && (len(line) == len("  "+cmd) || line[len("  "+cmd)] == ' ' || line[len("  "+cmd)] == '[')
 	}
+	// usageOpen: a usage line was printed and its description has not
+	// started, so a following form of the command joins the same USAGE.
+	usageOpen := false
 	for _, line := range lines {
 		if found && entry(line) {
+			if usageOpen && !strings.Contains(strings.TrimSpace(line), "   ") {
+				fmt.Printf("  gograph %s\n", strings.TrimSpace(line))
+				continue
+			}
 			// A second form of the same command, such as
 			// "concurrency --locks <function>", gets its own usage block.
+			if usageOpen {
+				fmt.Println("\nDESCRIPTION")
+			}
 			fmt.Println()
-			found = false
+			found, usageOpen = false, false
 		}
 		if !found && entry(line) {
 			found = true
@@ -4687,9 +4703,14 @@ func printCommandHelp(cmd string) {
 				descPart := strings.TrimSpace(line[2+descStart:])
 				fmt.Printf("  gograph %s\n\nDESCRIPTION\n  %s\n", strings.TrimSpace(usagePart), descPart)
 			} else {
-				fmt.Printf("  gograph %s\n\nDESCRIPTION\n", strings.TrimSpace(line))
+				fmt.Printf("  gograph %s\n", strings.TrimSpace(line))
+				usageOpen = true
 			}
 		} else if found {
+			if usageOpen {
+				fmt.Println("\nDESCRIPTION")
+				usageOpen = false
+			}
 			if strings.HasPrefix(line, strings.Repeat(" ", helpDescColumn)) {
 				// Keep nested option lists indented relative to the description.
 				fmt.Printf("  %s\n", strings.TrimRight(line[helpDescColumn:], " "))
