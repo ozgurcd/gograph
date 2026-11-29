@@ -46,6 +46,11 @@ Fixed:
   `store` those of `Store`). A spelling that matches some declarations with
   the exact letter case now selects only those; a spelling that matches none
   exactly still covers every case variant and lists them.
+- Test memory refused every test of a package when a repository type named
+  like a library type (`T`, as in `testing.T`; `Context`) reached an input
+  the key cannot see: test signatures naming `testing.T` matched it. Only
+  unqualified names and names qualified by a repository package (or an
+  import alias of one) now match repository types.
 
 ## v1.7.28 — 2026-11-28
 

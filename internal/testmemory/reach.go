@@ -186,10 +186,50 @@ func receiverType(receiver string) string {
 	return t
 }
 
-func identifiers(text string) []string {
-	return strings.FieldsFunc(text, func(r rune) bool {
-		return r != '_' && (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && r < 0x80
+// localQualifiers returns the names a type expression may qualify a
+// repository type with: every repository package name and every import
+// alias of a repository package.
+func localQualifiers(g *graph.Graph) map[string]bool {
+	local := map[string]bool{}
+	paths := map[string]bool{}
+	for _, s := range g.Symbols {
+		if s.PackageName != "" {
+			local[s.PackageName] = true
+		}
+		if pkg, _, ok := strings.Cut(s.ID, "::"); ok {
+			paths[pkg] = true
+		}
+	}
+	for _, imp := range g.Imports {
+		if imp.Alias != "" && paths[imp.ImportPath] {
+			local[imp.Alias] = true
+		}
+	}
+	return local
+}
+
+// typeTokens returns the identifiers of a type expression that may name a
+// repository type: unqualified names, and names qualified by a repository
+// package. testing.T or context.Context name no repository type, so a
+// repository type T or Context does not match them.
+func typeTokens(text string, local map[string]bool) []string {
+	fields := strings.FieldsFunc(text, func(r rune) bool {
+		return r != '_' && r != '.' && (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && r < 0x80
 	})
+	var out []string
+	for _, field := range fields {
+		qualifier, name, qualified := strings.Cut(strings.Trim(field, "."), ".")
+		if !qualified {
+			if qualifier != "" {
+				out = append(out, qualifier)
+			}
+			continue
+		}
+		if local[qualifier] {
+			out = append(out, name[strings.LastIndex(name, ".")+1:])
+		}
+	}
+	return out
 }
 
 func (m *Memory) reach() *reachIndex {
@@ -203,6 +243,7 @@ func (m *Memory) reach() *reachIndex {
 		varUses: map[string][]string{}, initCalls: map[string][]initCall{},
 		methodsByName: map[string][]string{},
 	}
+	local := localQualifiers(m.g)
 	for i := range m.g.Symbols {
 		s := &m.g.Symbols[i]
 		x.symbols[s.ID] = s
@@ -216,17 +257,17 @@ func (m *Memory) reach() *reachIndex {
 			t := receiverType(s.Receiver)
 			x.methods[t] = append(x.methods[t], s.ID)
 			x.methodsByName[dir+"\x00"+s.Name] = append(x.methodsByName[dir+"\x00"+s.Name], s.ID)
-			x.tokens[s.ID] = identifiers(s.Signature)
+			x.tokens[s.ID] = typeTokens(s.Signature, local)
 		case graph.KindFunction:
-			x.tokens[s.ID] = identifiers(s.Signature)
+			x.tokens[s.ID] = typeTokens(s.Signature, local)
 		case graph.KindStruct:
 			for _, embedded := range s.EmbeddedStructs {
-				for _, name := range identifiers(embedded) {
+				for _, name := range typeTokens(embedded, local) {
 					x.containers[name] = append(x.containers[name], s.Name)
 				}
 			}
 			for _, field := range s.StructFields {
-				for _, name := range identifiers(field.Type) {
+				for _, name := range typeTokens(field.Type, local) {
 					x.containers[name] = append(x.containers[name], s.Name)
 				}
 			}

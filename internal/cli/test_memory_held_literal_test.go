@@ -123,3 +123,58 @@ func TestI(t *testing.T) { _ = I() }
 		t.Fatalf("an invoked literal refuses the whole package: %s", stderr)
 	}
 }
+
+// A repository type named like a standard library type (T, as in
+// testing.T) is not matched by test signatures that name the library type.
+func TestTestMemoryLibraryQualifiedTypeIsNotARepositoryType(t *testing.T) {
+	t.Setenv(testmemory.DirEnv, t.TempDir())
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module example.com/qt\n\ngo 1.22\n",
+		"t/t.go": `package t
+
+import "os/exec"
+
+type T struct{}
+
+func (T) Run() error { return exec.Command("true").Run() }
+
+func Pure() int { return 1 }
+`,
+		"t/t_test.go": `package t
+
+import "testing"
+
+func TestPure(t *testing.T) { _ = Pure() }
+
+func TestRun(t *testing.T) { _ = T{}.Run() }
+`,
+	}
+	for name, body := range files {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(args ...string) (string, string, int) {
+		return runCLIParityInDir(t, root, func() int { return Run(args) })
+	}
+	if _, stderr, code := run("build", ".", "--precise"); code != 0 {
+		t.Fatalf("build: %s", stderr)
+	}
+	events := filepath.Join(t.TempDir(), "events.json")
+	body := `{"Action":"pass","Package":"example.com/qt/t","Test":"TestPure"}
+{"Action":"pass","Package":"example.com/qt/t","Test":"TestRun"}
+{"Action":"pass","Package":"example.com/qt/t"}
+`
+	if err := os.WriteFile(events, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, code := run("tests", "--record", events)
+	if code != 0 || !strings.Contains(out, "recorded 1 passed") || !strings.Contains(stderr, "1 passed test(s) reach") {
+		t.Fatalf("TestPure is remembered, TestRun is refused: out=%s err=%s", out, stderr)
+	}
+}
