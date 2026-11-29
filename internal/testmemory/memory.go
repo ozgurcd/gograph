@@ -121,6 +121,7 @@ type Memory struct {
 	base       string // digest of module files, environment, flags, inputs
 	index      *reachIndex
 	vars       map[string]map[string][]string // package dir -> package variable references (memoized)
+	held       map[string][]heldLiteral       // package dir -> function literals package variables hold (memoized with vars)
 }
 
 // Open prepares test memory for g rooted at root, or ok=false when it is
@@ -149,6 +150,7 @@ func Open(root string, g *graph.Graph, options Options) (*Memory, bool, error) {
 	m.filesByDir = map[string][]string{}
 	m.literals = map[string][]string{}
 	m.vars = map[string]map[string][]string{}
+	m.held = map[string][]heldLiteral{}
 	for _, file := range g.Files {
 		dir := path.Dir(filepath.ToSlash(file.Path))
 		m.filesByDir[dir] = append(m.filesByDir[dir], file.Path)

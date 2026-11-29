@@ -2322,7 +2322,20 @@ func initNewTools(
 			if changes.Evaluation != "complete" {
 				return mcp.NewToolResultError("cannot select tests from incomplete changes: " + strings.Join(changes.Diagnostics, "; ")), nil
 			}
-			selection := queriesForRequest(ctx).SelectTestsWithin(selector, search.SelectionInputsFromChanges(changes), exactOnly, pageOptions.MaxDepth)
+			inputs := search.SelectionInputsFromChanges(changes)
+			var base *graph.Graph
+			for _, input := range inputs {
+				if input.Change == string(search.ChangeDeleted) && !strings.HasSuffix(input.File, "_test.go") && buildBaseline != nil {
+					// The current graph no longer holds a deleted declaration;
+					// read its former callers from the compared revision's
+					// graph. Without it the declaration is reported unselected.
+					if built, err := buildBaseline(ctx, ref); err == nil {
+						base = built
+					}
+					break
+				}
+			}
+			selection := queriesForRequest(ctx).SelectTestsWithBase(selector, inputs, exactOnly, pageOptions.MaxDepth, base)
 			if packageName != "" {
 				if err := selection.NarrowToPackage(g, packageName); err != nil {
 					return mcp.NewToolResultError(err.Error()), nil

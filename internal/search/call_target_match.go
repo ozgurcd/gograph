@@ -86,6 +86,9 @@ func callTargets(g *graph.Graph, query string, resolved map[string]bool, interfa
 	if len(exact) == 0 {
 		return resolved, FindSymbols(g, query)
 	}
+	// Memory.key and Memory.Key are different methods: a spelling that
+	// matches some declarations case-sensitively selects only those.
+	exact = preferExactCase(exact, query)
 	seeds := make(map[string]bool, len(exact))
 	for _, symbol := range exact {
 		seeds[symbol.ID] = true

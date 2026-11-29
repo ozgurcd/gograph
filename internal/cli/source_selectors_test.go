@@ -48,8 +48,15 @@ func TestSourceSelectorRequests(t *testing.T) {
 	if out, _, _ := run("usages", "os/exec::Command"); !strings.Contains(out, "is a called function, not a type: gograph callers") {
 		t.Fatalf("usages of a function: %s", out)
 	}
-	// A file left out by build constraints is explained.
-	if _, stderr, code := run("source", "s/run_stub.go"); code == 0 || !strings.Contains(stderr, "exists but is not in the graph") {
-		t.Fatalf("an excluded file is explained: %s", stderr)
+	// A file left out by build constraints is printed from disk, whole or
+	// by range; a name inside it cannot be resolved and is explained.
+	if out, stderr, code := run("source", "s/run_stub.go"); code != 0 || !strings.Contains(out, "s/run_stub.go:1-5: not in the graph") || !strings.Contains(out, "func stub() {}") {
+		t.Fatalf("an excluded file is printed: code=%d out=%s err=%s", code, out, stderr)
+	}
+	if out, stderr, code := run("source", "s/run_stub.go:5-5"); code != 0 || !strings.Contains(out, "s/run_stub.go:5-5") || strings.Contains(out, "package s") {
+		t.Fatalf("a range of an excluded file is printed: code=%d out=%s err=%s", code, out, stderr)
+	}
+	if _, stderr, code := run("source", "s/run_stub.go:stub"); code == 0 || !strings.Contains(stderr, "exists but is not in the graph") || !strings.Contains(stderr, "gograph source s/run_stub.go prints it") {
+		t.Fatalf("a name in an excluded file is explained: %s", stderr)
 	}
 }

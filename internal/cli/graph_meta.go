@@ -1,0 +1,87 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/ozgurcd/gograph/internal/graph"
+	"github.com/ozgurcd/gograph/internal/sourcefs"
+)
+
+// graphMetaFile holds the part of graph.json a no-op build needs (build
+// metadata and file digests), so `gograph build` can tell that the graph is
+// current without decoding the whole graph.
+const graphMetaFile = ".gograph/graph.meta.json"
+
+// maxGraphMetaBytes bounds the sidecar read; it holds one entry per file.
+const maxGraphMetaBytes = 64 << 20
+
+// graphMeta is valid only for the graph.json whose size and modification
+// time it records; any other graph.json (a later publication, a crash between
+// the two writes, an older gograph) makes it unusable.
+type graphMeta struct {
+	GraphSize    int64                `json:"graph_size"`
+	GraphModTime int64                `json:"graph_mod_time_unix_nano"`
+	GeneratedAt  time.Time            `json:"generated_at"`
+	Files        []graph.FileNode     `json:"files"`
+	Build        *graph.BuildMetadata `json:"build"`
+}
+
+// writeGraphMeta records the sidecar of the graph.json just published under
+// absRoot. Failure only costs speed: the sidecar is removed and the next
+// no-op check decodes graph.json.
+func writeGraphMeta(absRoot string, g *graph.Graph) {
+	metaPath := filepath.Join(absRoot, graphMetaFile)
+	info, err := os.Lstat(filepath.Join(absRoot, graphFile))
+	if err != nil || !info.Mode().IsRegular() {
+		_ = os.Remove(metaPath)
+		return
+	}
+	data, err := json.Marshal(graphMeta{
+		GraphSize: info.Size(), GraphModTime: info.ModTime().UnixNano(),
+		GeneratedAt: g.GeneratedAt, Files: g.Files, Build: g.Build,
+	})
+	if err != nil {
+		_ = os.Remove(metaPath)
+		return
+	}
+	temp, err := stageBytes(metaPath, data, 0o640)
+	if err != nil {
+		_ = os.Remove(metaPath)
+		return
+	}
+	if err := os.Rename(temp, metaPath); err != nil {
+		_ = os.Remove(temp)
+		_ = os.Remove(metaPath)
+	}
+}
+
+// loadGraphMeta returns a graph holding only the build metadata and files of
+// absRoot's graph.json, read from the sidecar, or nil when the sidecar does
+// not describe the current graph.json.
+func loadGraphMeta(absRoot string) *graph.Graph {
+	reader, err := sourcefs.Open(absRoot)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = reader.Close() }()
+	data, err := reader.ReadRegularFileLimit(graphMetaFile, maxGraphMetaBytes)
+	if err != nil {
+		return nil
+	}
+	var meta graphMeta
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return nil
+	}
+	info, err := os.Lstat(filepath.Join(absRoot, graphFile))
+	if err != nil || !info.Mode().IsRegular() || info.Size() != meta.GraphSize || info.ModTime().UnixNano() != meta.GraphModTime {
+		return nil
+	}
+	g := &graph.Graph{Root: absRoot, GeneratedAt: meta.GeneratedAt, Files: meta.Files, Build: meta.Build}
+	if !g.UsesCurrentSourcePolicy() {
+		return nil
+	}
+	return g
+}

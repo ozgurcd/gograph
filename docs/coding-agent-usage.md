@@ -391,6 +391,15 @@ an in-package test from an external `foo_test` package when their graph IDs
 collide. These remain static graph claims, not proof that a test or branch
 executed.
 
+To run only what a change needs, `gograph tests --uncommitted --format go-test
+--max-depth 3` prints the commands; stderr notes when part of the selection is
+possible only (interface dispatch, or a signature naming a type) and what
+`--exact-only` keeps. `gograph tests --uncommitted --skip-passed --run` also
+skips tests that already passed on identical inputs in any worktree; on a
+`--precise` graph only the tests that may reach a process start, unnamed
+environment read or service connection are refused (`gograph help
+test-memory`).
+
 ### 8. Ranked call-chain pathfinding
 
 `gograph path CreateUser sql` selects the best indexed path between two symbols.
@@ -444,7 +453,11 @@ excluded directories) and prints `gograph: rebuilt the stale graph ...` on
 stderr, or adds it to `warning` under `--json`. `--no-refresh` or
 `GOGRAPH_NO_REFRESH=1` keeps the old behavior (answer from the stale graph
 with a warning). A different build context or another caller's active session
-also leaves the graph as it is, with the warning.
+also leaves the graph as it is, with the warning; for a graph built for another
+`GOOS`, `GOARCH`, tag set or Go version the warning says so, and `gograph
+source` still prints a file that context leaves out, from disk. An unchanged
+`gograph build .` writes nothing and decides from `.gograph/graph.meta.json`
+without decoding the graph.
 
 ### 10. Reading Internal Implementations (Mock Stubs, Algorithms)
 When you need to read an indexed method body (for example, to check whether a

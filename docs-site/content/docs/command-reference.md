@@ -116,6 +116,13 @@ filesystem transaction; a crash can leave reports ahead of the previous
 `build --precise` retry keeps an existing fresh precise artifact for the same
 selected sources instead of publishing a downgrade.
 
+A build of an unchanged checkout writes nothing (`--force` rebuilds and
+rewrites): it reads `.gograph/graph.meta.json`, a sidecar holding the build
+metadata and file digests of the published `graph.json`, and stops when the
+source, build context and requested precision match and every report exists.
+The sidecar is used only for the `graph.json` whose size and modification time
+it records; otherwise the decision decodes `graph.json`.
+
 Every successfully parsed file stores a SHA-256 digest. A later build reparses
 all selected files in each changed package directory and reuses parser-owned
 records for unchanged packages. This package boundary avoids mixing old and
@@ -346,7 +353,12 @@ are still printed and the command fails naming each failed selector.
 declaration, clamped to it, so a region of a body larger than the 64 KiB budget
 can be read; given an indexed file path (`gograph source internal/app/manager.go
 --lines 1-20`) it prints that region of the file, including the package clause,
-imports and comments. A file changed since the build is refused. MCP:
+imports and comments. A file changed since the build is refused. A `.go` file the
+graph's build context leaves out (build constraints such as another `GOOS`, or
+an excluded directory) is printed from disk, whole, as `file.go:START-END` or
+with `--lines`, under a header saying its declarations are not indexed; a name
+inside it is refused with the platform to build for (`GOOS=linux gograph build
+.` for `x_linux.go`). MCP:
 `gograph_source` with `lines`.
 - **Note**: This is the preferred way for AI agents to view symbol declarations and bodies, avoiding reading entire files.
 
@@ -358,7 +370,10 @@ imports and comments. A file changed since the build is refused. MCP:
 ```bash
 gograph callers <function> [--no-tests] [--depth N] [--exact] [--mermaid]
 ```
-Finds all callers of a target function or method.
+Finds all callers of a target function or method. Names that differ only by
+letter case are different declarations: a spelling that matches some
+declarations with the exact case (`Memory.key`) selects only those; one that
+matches none exactly (`memory.KEY`) covers every case variant and lists them.
 - On AST graphs, a method call whose receiver type is spelled in the calling function (the receiver, a typed parameter or `var`, a composite literal or `new(T)`, then struct fields such as `c.clock.now()`), or that is called directly on `T{}`, `&T{}`, `new(T)` or `x.(T)`, is not matched to a same-name method of another type, and a receiver of a package outside the graph (such as `bytes.Buffer`) matches no repository method; `tests`, `plan`, `review` and `coverage` apply the same rule. Interface values, call results, shadowed names and structs with embedded types stay candidates. Graphs built before this need `gograph build .` (incremental builds re-parse automatically).
 - Interface-qualified names such as `Repository.Delete`, including methods inherited from embedded interfaces, resolve through every recorded precise implementer. If several targets correspond to one invocation, the source expression is returned once. Records with a known column report it as well as the line; records without a column remain line-only.
 - **Flags**:
@@ -802,7 +817,11 @@ the `main` function of a package, that package's tests that start a process
 (`exec.Command`/`exec.CommandContext`, directly or through a helper) are
 added as possible: they usually run the built binary. Tests in other packages
 that run a binary are not linked. New functions missing from a stale graph are
-reported under `unselected` (status `partial`). `--max-depth N` keeps tests whose shortest call path is at
+reported under `unselected` (status `partial`). When every path to some selected
+tests is possible (interface dispatch, or a signature or literal naming a
+type), stderr notes how many and what `--exact-only` keeps; a type whose method
+satisfies a common interface (`Error`, `String`) is a possible target of every
+call through that interface. `--max-depth N` keeps tests whose shortest call path is at
 most N, `--exact-only` drops paths through dynamic dispatch. `--json` returns
 `gograph.test_selection.v1`.
 
@@ -818,7 +837,20 @@ pass `--cursor` to continue. `--exact-only` removes paths containing parser/CHA
 uncertainty, and `--package` disambiguates a same-named product symbol. The MCP
 equivalent uses `transitive`, `exact_only`, `package`, `max_depth`, `limit`,
 `cursor`, plus `uncommitted`, `since` and `select` for selections. Static
-attribution is not runtime or branch coverage proof.
+attribution is not runtime or branch coverage proof. MCP `since`/`uncommitted`
+selections, like the CLI, read the tests of a deleted declaration from the
+compared revision's graph.
+
+Test memory skips tests that already passed on identical inputs:
+`gograph tests --uncommitted --skip-passed --run` selects, drops remembered
+passes, runs the rest with `go test -json` and records the results
+(`--record F` for a run gograph did not start, `--max-time D`,
+`--stop-on-fail`, `--go-flags`, `--input`, `--trust-env`). On a `--precise`
+graph a process start, unnamed environment read or service connection refuses
+only the tests that may reach it; a function literal stored in a package
+variable refuses only the tests that reach the variable, while a call run by a
+package initializer or `TestMain` refuses the whole package. `gograph help
+test-memory` is the full contract.
 
 ### coverage
 ```bash

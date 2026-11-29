@@ -163,6 +163,7 @@ func publishGraphArtifactsWithFreshnessContext(parent context.Context, root stri
 		}
 		artifact.tempPath = ""
 	}
+	writeGraphMeta(absRoot, candidate)
 	if err := syncDirectory(outDir); err != nil {
 		return graphPublication{}, fmt.Errorf("syncing artifact directory: %w", err)
 	}

@@ -59,9 +59,10 @@ REFUSALS: refused tests always run
   Every refusing call is counted and the first 5 are named with file:line.
   With a --precise graph a call refuses only the tests that may reach it: a
   recorded call path, a method of a type the test constructs, holds or calls,
-  or a package variable naming it. A call reached from a package initializer
-  or TestMain, or any call in a graph built without --precise, refuses the
-  whole package. Not seen: state one test leaves for another in globals.
+  or a package variable naming it. A function literal a package variable
+  stores runs only when called and refuses only the tests that reach the
+  variable. A call reached from a package initializer or TestMain, or any
+  call in a graph built without --precise, refuses the whole package. Not seen: state one test leaves for another in globals.
   REASON                                         FIX
   the graph is stale                             gograph build . first
   go.work / go.mod replace to a local directory  none (inputs outside the repo)

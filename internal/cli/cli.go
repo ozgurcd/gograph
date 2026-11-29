@@ -1193,6 +1193,14 @@ func runBuild(args []string) int {
 	if len(options.ExcludeDirs) > 0 {
 		fmt.Printf("  excluded directories: %s\n", strings.Join(options.ExcludeDirs, ","))
 	}
+	// The sidecar answers "nothing changed" without decoding graph.json.
+	if !options.Force && !waitedForBuild && configErr == nil {
+		if meta := loadGraphMeta(absRoot); meta != nil && unchangedGraphFits(absRoot, meta, options.Precise) &&
+			!search.StaleWithConfig(meta, absRoot, buildConfig).IsStale {
+			fmt.Printf("  graph is current for this source and build context; nothing written (--force rebuilds): %s\n", filepath.Join(absRoot, graphFile))
+			return 0
+		}
+	}
 	previous, _ := loadGraph(absRoot)
 	if waitedForBuild && configErr == nil && previous != nil &&
 		concurrentBuildFits(previous, options.Precise, search.StaleWithConfig(previous, absRoot, buildConfig).IsStale) {
@@ -2619,6 +2627,7 @@ func printTestSelection(selection search.TestSelection, format string) int {
 			}
 		}
 		printDistantSelectionHint(selection)
+		printPossibleSelectionHint(selection)
 		for _, unselected := range selection.Unselected {
 			fmt.Fprintf(os.Stderr, "unselected: %s (%s): %s\n", firstNonEmpty(unselected.StableID, unselected.Name), unselected.Change, unselected.Reason)
 		}
@@ -2659,7 +2668,32 @@ func printTestSelection(selection search.TestSelection, format string) int {
 		fmt.Println("\nnext: add --format go-test to print runnable go test commands")
 	}
 	printDistantSelectionHint(selection)
+	printPossibleSelectionHint(selection)
 	return 0
+}
+
+// printPossibleSelectionHint tells how much of a selection rests only on
+// possible paths (interface dispatch, a signature or literal naming a type)
+// and what --exact-only would keep.
+func printPossibleSelectionHint(selection search.TestSelection) {
+	if selection.ExactOnly || selection.PossibleCount == 0 {
+		return
+	}
+	exactPackages := 0
+	for _, pkg := range selection.Packages {
+		for _, test := range pkg.Tests {
+			if test.Resolution == "exact" {
+				exactPackages++
+				break
+			}
+		}
+	}
+	keeps := fmt.Sprintf("--exact-only keeps %d test(s) in %d package(s)", selection.ExactCount, exactPackages)
+	if selection.ExactCount == 0 {
+		keeps = "--exact-only keeps none"
+	}
+	fmt.Fprintf(os.Stderr, "note: %d of %d selected test(s) in %d package(s) are possible matches only (interface dispatch, or a signature or literal naming a type); %s\n",
+		selection.PossibleCount, selection.TestCount, len(selection.Packages), keeps)
 }
 
 // nearSelectionDepth is the call depth printDistantSelectionHint suggests.
@@ -3903,10 +3937,10 @@ OUTPUT FLAGS
                              path, impact, and endpoint.
                              Bare form (no subcommand): gograph --mermaid → architecture
                              overview diagram (shorthand for 'diagram').
-  stale graph warning        CLI commands answer from the last build. When selected files
-                             or the build context changed since then, they print a WARNING
-                             on stderr naming the files (JSON: warning plus
-                             graph_state.freshness "stale"). Run gograph build . to refresh.
+  Stale-graph warning        A query rebuilds a stale graph first unless --no-refresh or
+                             GOGRAPH_NO_REFRESH=1; then, or when the graph was built for another
+                             build context (never refreshed automatically), it prints a WARNING
+                             on stderr (JSON: warning, graph_state.freshness "stale").
   --tags <a,b>               Build tags for a query command's freshness check. Without it
                              (and without GOFLAGS -tags) the graph's recorded build tags
                              are used, so a --tags=integration build stays current.
@@ -4114,7 +4148,8 @@ SEARCH & NAVIGATION
                              A name spelled with the exact letter case wins over names that
                              differ only by case. A method asked on the wrong receiver names
                              the receivers that declare it. A .go file left out by build
-                             constraints is explained (index it with GOOS=<os> or --tags).
+                             constraints is printed from disk (whole, START-END, --lines),
+                             unindexed; a name in it is explained (GOOS=<os> or --tags).
   public <package>           List only the exported (public) API of a package.
   fields <struct>            List all fields and types of a struct.
   embeds <struct>            Find which structs embed the given struct.
@@ -4140,6 +4175,8 @@ CALL GRAPH
                              implementation and return a shared source site once.
                              Matches whole identifiers (Validate never selects
                              ValidateAll); file selectors and IDs work on AST graphs.
+                             An exact-case spelling selects only those declarations
+                             (Memory.key never selects Memory.Key).
                              --depth 2-10 expands N hops up (callers-of-callers).
   callees <function> [--no-tests] [--depth N]    find functions that a target function calls; --depth 2-10 expands N hops down
   impact <name> [--exact-only] Full upstream blast radius (all transitive callers).
@@ -4448,6 +4485,9 @@ EXTRACTION
                              selects the tests that reached it in the compared revision.
                              Without --max-depth, a note on stderr counts tests reached only
                              through more than 3 call levels; an empty selection says so.
+                             Another note counts tests selected only through possible paths
+                             (interface dispatch, a signature naming a type) and what
+                             --exact-only keeps.
                              Direct lookup accepts Receiver.Method, including pointer receivers,
                              as well as a full stable symbol ID; pkg::Name also finds the
                              method Name of that package.
@@ -4633,12 +4673,22 @@ func printCommandHelp(cmd string) {
 	entry := func(line string) bool {
 		return strings.HasPrefix(line, "  "+cmd) && (len(line) == len("  "+cmd) || line[len("  "+cmd)] == ' ' || line[len("  "+cmd)] == '[')
 	}
+	// usageOpen: a usage line was printed and its description has not
+	// started, so a following form of the command joins the same USAGE.
+	usageOpen := false
 	for _, line := range lines {
 		if found && entry(line) {
+			if usageOpen && !strings.Contains(strings.TrimSpace(line), "   ") {
+				fmt.Printf("  gograph %s\n", strings.TrimSpace(line))
+				continue
+			}
 			// A second form of the same command, such as
 			// "concurrency --locks <function>", gets its own usage block.
+			if usageOpen {
+				fmt.Println("\nDESCRIPTION")
+			}
 			fmt.Println()
-			found = false
+			found, usageOpen = false, false
 		}
 		if !found && entry(line) {
 			found = true
@@ -4653,9 +4703,14 @@ func printCommandHelp(cmd string) {
 				descPart := strings.TrimSpace(line[2+descStart:])
 				fmt.Printf("  gograph %s\n\nDESCRIPTION\n  %s\n", strings.TrimSpace(usagePart), descPart)
 			} else {
-				fmt.Printf("  gograph %s\n\nDESCRIPTION\n", strings.TrimSpace(line))
+				fmt.Printf("  gograph %s\n", strings.TrimSpace(line))
+				usageOpen = true
 			}
 		} else if found {
+			if usageOpen {
+				fmt.Println("\nDESCRIPTION")
+				usageOpen = false
+			}
 			if strings.HasPrefix(line, strings.Repeat(" ", helpDescColumn)) {
 				// Keep nested option lists indented relative to the description.
 				fmt.Printf("  %s\n", strings.TrimRight(line[helpDescColumn:], " "))
@@ -5584,6 +5639,9 @@ func runSource(args []string) int {
 	}
 	root := graphRoot(g)
 	read := func(term string) (string, error) {
+		if src, ok, err := excludedGoFileSource(g, root, term, lines); ok {
+			return src, err
+		}
 		if file, start, end, ok := search.FileLineSelector(term); ok {
 			return search.SourceLines(g, root, file, start, end)
 		}
@@ -6308,7 +6366,79 @@ func unindexedGoFile(g *graph.Graph, root, term string) error {
 		}
 		context += ")"
 	}
-	return fmt.Errorf("%s exists but is not in the graph: its build constraints exclude it from the graph's build context%s, or it is in an excluded directory; to read it, build a graph for its platform or tags, for example GOOS=windows gograph build . or gograph build . --tags=<tag>", clean, context)
+	example := "GOOS=windows gograph build . or gograph build . --tags=<tag>"
+	if goos := fileNameGOOS(clean); goos != "" {
+		example = "GOOS=" + goos + " gograph build ."
+	}
+	return fmt.Errorf("%s exists but is not in the graph: its build constraints exclude it from the graph's build context%s, or it is in an excluded directory; gograph source %s prints it from disk; to index it, build a graph for its platform or tags, for example %s", clean, context, clean, example)
+}
+
+// knownGOOS lists the GOOS values a file name suffix can name.
+var knownGOOS = map[string]bool{
+	"aix": true, "android": true, "darwin": true, "dragonfly": true, "freebsd": true, "hurd": true,
+	"illumos": true, "ios": true, "js": true, "linux": true, "netbsd": true, "openbsd": true,
+	"plan9": true, "solaris": true, "wasip1": true, "windows": true, "zos": true,
+}
+
+// fileNameGOOS returns the GOOS a Go file name restricts the file to
+// (name_GOOS.go, name_GOOS_GOARCH.go, with an optional _test), or "".
+func fileNameGOOS(file string) string {
+	name := strings.TrimSuffix(filepath.Base(filepath.FromSlash(file)), ".go")
+	name = strings.TrimSuffix(name, "_test")
+	parts := strings.Split(name, "_")
+	for i := len(parts) - 1; i >= 1 && i >= len(parts)-2; i-- {
+		if knownGOOS[parts[i]] {
+			return parts[i]
+		}
+	}
+	return ""
+}
+
+// excludedGoFileSource prints a repository Go file the graph does not hold
+// (its build constraints exclude it from the graph's build context) from
+// disk: the whole file, file.go:START-END, or the file with --lines. ok is
+// false when term is not such a file; a name inside it cannot be resolved
+// and reports why.
+func excludedGoFileSource(g *graph.Graph, root, term string, lines *[2]int) (string, bool, error) {
+	reason := unindexedGoFile(g, root, term)
+	if reason == nil {
+		return "", false, nil
+	}
+	file, start, end := term, 0, 0
+	if f, s, e, ok := search.FileLineSelector(term); ok {
+		file, start, end = f, s, e
+	} else if strings.Contains(term, ".go:") {
+		return "", true, reason
+	} else if lines != nil {
+		start, end = lines[0], lines[1]
+	}
+	clean := filepath.ToSlash(filepath.Clean(file))
+	files, err := sourcefs.Open(root)
+	if err != nil {
+		return "", true, err
+	}
+	defer func() { _ = files.Close() }()
+	data, err := files.ReadRegularFile(clean)
+	if err != nil {
+		return "", true, err
+	}
+	text := strings.TrimSuffix(string(data), "\n")
+	all := strings.Split(text, "\n")
+	if start == 0 {
+		start, end = 1, len(all)
+	}
+	if start < 1 || start > len(all) || end < start {
+		return "", true, fmt.Errorf("%s has %d lines; the range %d-%d lies outside it", clean, len(all), start, end)
+	}
+	if end > len(all) {
+		end = len(all)
+	}
+	context := "the graph's build context"
+	if g.Build != nil && g.Build.Selection != nil {
+		context += fmt.Sprintf(" (GOOS=%s GOARCH=%s)", g.Build.Selection.GOOS, g.Build.Selection.GOARCH)
+	}
+	header := fmt.Sprintf("// %s:%d-%d: not in the graph (build constraints exclude it from %s, or its directory is excluded). Printed from disk: its declarations are not indexed, so callers, tests and selectors do not see them.", clean, start, end, context)
+	return header + "\n" + strings.Join(all[start-1:end], "\n"), true, nil
 }
 
 // calledFunctionSpelling reports whether term names a function with recorded

@@ -54,7 +54,7 @@ Common build flags:
 - `--tags=integration` — include build-tagged files and tests in the fingerprinted graph context.
 - `--exclude-dirs=legacy,examples/broken` — omit unrelated non-compiling subtrees ([details](docs/build-selection.md)).
 - `--memory-mode=low --max-memory=1GiB` — reduce Go heap pressure on constrained CI hosts without reducing precision.
-- `--force` — rebuild and rewrite even when the graph is current; without it, a build of an unchanged checkout writes nothing.
+- `--force` — rebuild and rewrite even when the graph is current; without it, a build of an unchanged checkout writes nothing (decided from the small `.gograph/graph.meta.json` sidecar, so it takes a fraction of a second).
 - `--rev origin/main` (global query flag) — query another commit, branch, or tag without a checkout (cached under `<user cache>/gograph/revs/`, shared by worktrees; precise when the working graph is precise).
 
 ### 2. Repository-Wide and Symbol Queries
@@ -101,7 +101,7 @@ of evidence):*
 
 **Call-Graph and Blast-Radius Analysis** — trace direct and transitive callers, callees, paths, interface implementations (CHA/SSA), struct field mutations, HTTP routes, static PostgreSQL queries, and error origins. Export graph slices as text, `--json`, `--files-only`, or `--mermaid`.
 
-**Change-Scoped Test Selection and Coverage Gaps** — run `gograph tests --uncommitted --format go-test --max-depth 3` to print runnable `go test -run` commands for local changes (`--package <pkg>` narrows them to one package), `gograph tests --uncommitted --skip-passed --run` to run only the tests that have not already passed on identical inputs in any checkout (each package is recorded as it finishes; `--max-time` and `--stop-on-fail` stop early; see `gograph help test-memory`), `gograph untested --exclude-interface-methods` to list untested production paths, and `gograph uncovered --uncommitted --coverprofile cover.out` to report unexecuted changed lines.
+**Change-Scoped Test Selection and Coverage Gaps** — run `gograph tests --uncommitted --format go-test --max-depth 3` to print runnable `go test -run` commands for local changes (`--package <pkg>` narrows them to one package; stderr notes how much of a selection rests only on possible interface-dispatch paths and what `--exact-only` keeps), `gograph tests --uncommitted --skip-passed --run` to run only the tests that have not already passed on identical inputs in any checkout (each package is recorded as it finishes; `--max-time` and `--stop-on-fail` stop early; on a `--precise` graph a process start, unnamed environment read or service connection refuses only the tests that may reach it; see `gograph help test-memory`), `gograph untested --exclude-interface-methods` to list untested production paths, and `gograph uncovered --uncommitted --coverprofile cover.out` to report unexecuted changed lines.
 
 **CI Architecture and Policy Gates** — enforce package import layers (`gograph boundaries`), complexity/instability/god-object limits (`gograph gate` via `.gograph.yml`), exported API drift (`gograph api --since origin/main`), and machine-verifiable structural predicates (`gograph validate`). See the [CI Architecture Gates guide](https://gograph.identuum.ai/docs/ci-architecture-gates/).
 
@@ -111,7 +111,7 @@ of evidence):*
 
 **Built-In Native MCP Server** — all 66 repository query, analysis, and workflow capabilities have project-MCP equivalents (`gograph_<command>`) plus 4 session lifecycle tools (70 project tools total), and a separate 4-tool workspace MCP server (`gograph workspace mcp`). CLI-only process/host/artifact operations are `build`, `validate`, `doctor`, `gate`, `snapshot`, plugin/hook installation, MCP startup, workspace build/member refresh, `version`, and `help`. [Complete CLI/MCP matrix →](https://gograph.identuum.ai/docs/command-reference/#cli--mcp-transport-matrix)
 
-**Explicit Freshness and Query Contracts** — CLI `--json` envelopes include `gograph.graph-state.v1` (source, freshness, completeness, precision, refresh/persistence outcome); MCP attaches the same state in `_meta.gograph_graph_state`. File-qualified selectors (`path/to/file.go:Name`, `file.go:Receiver.Method`), bounded pagination (`--limit`/`--cursor`), and constant/field resolution are specified in [docs/query-contracts.md](docs/query-contracts.md).
+**Explicit Freshness and Query Contracts** — CLI `--json` envelopes include `gograph.graph-state.v1` (source, freshness, completeness, precision, refresh/persistence outcome); MCP attaches the same state in `_meta.gograph_graph_state`. File-qualified selectors (`path/to/file.go:Name`, `file.go:Receiver.Method`; an exact-case spelling wins over names differing only by case; `gograph source` prints a `.go` file the build context leaves out, unindexed), bounded pagination (`--limit`/`--cursor`), and constant/field resolution are specified in [docs/query-contracts.md](docs/query-contracts.md).
 
 **Agent Compliance Auditing** — optional local session tracking (`gograph session create|end|audit|cleanup`) records whether agents run `plan` before edits and `review` after, grading sessions A–F without logging raw query results. See [llm-wiki/session-scope.md](llm-wiki/session-scope.md).
 

@@ -1,10 +1,15 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	mcpprotocol "github.com/mark3labs/mcp-go/mcp"
+	"github.com/ozgurcd/gograph/internal/graph"
+	mcpserver "github.com/ozgurcd/gograph/internal/mcp"
 )
 
 func writeSelectionFixture(t *testing.T, root string) {
@@ -124,5 +129,31 @@ func TestSinceSelectsFormerTestsOfDeletedDeclarationsFromTheBaseGraph(t *testing
 	}
 	if strings.Contains(out, "former callers are unknown") || !strings.Contains(out, `"stable_id": "example.com/del/lib::Old"`) || !strings.Contains(out, `"name": "TestU"`) {
 		t.Fatalf("the deleted Old selects TestU from the base graph: %s %s", out, stderr)
+	}
+
+	// MCP gograph_tests reads the same base graph.
+	g, err := loadGraph(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := mcpserver.ExposeToolsForTesting
+	handlers := make(map[string]func(context.Context, mcpprotocol.CallToolRequest) (*mcpprotocol.CallToolResult, error))
+	mcpserver.ExposeToolsForTesting = handlers
+	t.Cleanup(func() { mcpserver.ExposeToolsForTesting = previous })
+	mcpserver.NewServer(g, func() (*graph.Graph, error) { return g, nil },
+		func(string) (*graph.Graph, error) { t.Fatal("unexpected directory graph build"); return nil, nil },
+		func(_ context.Context, ref string) (*graph.Graph, error) {
+			return BuildBaselineGraphFromGitRefAtRoot(root, ref, func(dir string) (*graph.Graph, error) { return buildGraphWithTags(dir, nil) })
+		},
+		"test")
+	request := mcpprotocol.CallToolRequest{}
+	request.Params.Arguments = map[string]any{"since": "HEAD~1"}
+	result, err := handlers["gograph_tests"](context.Background(), request)
+	if err != nil || result == nil || result.IsError {
+		t.Fatalf("MCP tests since: %+v %v", result, err)
+	}
+	text := mcpResultText(t, result)
+	if strings.Contains(text, "former callers are unknown") || !strings.Contains(text, "example.com/del/lib::Old") || !strings.Contains(text, "TestU") {
+		t.Fatalf("MCP selects TestU for the deleted Old from the base graph: %s", text)
 	}
 }

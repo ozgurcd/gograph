@@ -25,6 +25,11 @@ func staleGraphWarning(stale search.StaleResult) string {
 	if !stale.IsStale {
 		return ""
 	}
+	if stale.BuildContextChanged {
+		// A graph built for another GOOS, GOARCH or tag set is deliberate,
+		// so it is never rebuilt automatically for this command's context.
+		return "WARNING: the graph is stale for this command: it was built for a different Go build context (GOOS, GOARCH, build tags or Go version), so its files and symbols follow that context; it is not refreshed automatically. Run `gograph build .` in this context, or rerun with the build's GOOS/GOARCH/--tags."
+	}
 	reason := "the Go build context changed since the last build"
 	if count := len(stale.ChangedFiles); count > 0 {
 		shown := stale.ChangedFiles
