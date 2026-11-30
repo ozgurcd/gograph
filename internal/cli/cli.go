@@ -2496,9 +2496,27 @@ func runTests(args []string) int {
 
 // printDeclarationTestsHint points a call-based tests answer for a type,
 // variable or constant at the selection that follows its uses.
+// unselectedLabel names an unselected root, with its change kind (new,
+// modified, deleted) when it has one; a symbol selection has none.
+func unselectedLabel(unselected search.UnselectedRoot) string {
+	label := firstNonEmpty(unselected.StableID, unselected.Name)
+	if unselected.Change != "" {
+		label += " (" + unselected.Change + ")"
+	}
+	return label
+}
+
 func printDeclarationTestsHint(g *graph.Graph, term, packageName string) {
 	declarations := search.ResolveDeclarations(g, term, packageName)
 	if len(declarations) == 0 {
+		return
+	}
+	// AST graphs record no variable or constant uses, so "no uses" is only
+	// known for those on a precise graph; the hint below covers AST graphs.
+	symbol := declarations[0]
+	usesRecorded := (g.Build != nil && g.Build.PreciseRequested()) || (symbol.Kind != graph.KindVar && symbol.Kind != graph.KindConst)
+	if len(declarations) == 1 && usesRecorded && search.NewSnapshot(g).DeclarationUseCount(symbol) == 0 {
+		fmt.Printf("%s is a %s with no recorded uses yet, so no test reaches it.\n", term, symbol.Kind)
 		return
 	}
 	fmt.Printf("%s is a %s: direct and --transitive answers follow calls; gograph tests %s --format go-test selects the tests of the functions that use it.\n", term, declarations[0].Kind, shellQuoteArg(term))
@@ -2529,6 +2547,9 @@ func runTestSelectionForSymbol(g *graph.Graph, term, packageName, format string,
 				}
 				sort.Strings(candidates)
 				return failCommandf("tests", "%q is ambiguous; retry with a stable ID, a file selector or --package: %s", term, strings.Join(candidates, "; "))
+			}
+			if hint := search.FileSelectorHint(g, term); hint != "" {
+				return failCommandf("tests", "product symbol %q was not found; %s", term, hint)
 			}
 			return failCommandf("tests", "product symbol %q was not found; use gograph identity <name> to resolve its stable ID", term)
 		case 1:
@@ -2635,7 +2656,7 @@ func printTestSelection(selection search.TestSelection, format string) int {
 		printDistantSelectionHint(selection)
 		printPossibleSelectionHint(selection)
 		for _, unselected := range selection.Unselected {
-			fmt.Fprintf(os.Stderr, "unselected: %s (%s): %s\n", firstNonEmpty(unselected.StableID, unselected.Name), unselected.Change, unselected.Reason)
+			fmt.Fprintf(os.Stderr, "unselected: %s: %s\n", unselectedLabel(unselected), unselected.Reason)
 		}
 		if len(selection.Packages) == 0 && len(selection.Unselected) == 0 && len(selection.PreviouslyPassed) == 0 {
 			if selection.MaxDepth > 0 {
@@ -2667,7 +2688,7 @@ func printTestSelection(selection search.TestSelection, format string) int {
 	if len(selection.Unselected) > 0 {
 		fmt.Printf("\nUnselected (%d):\n", len(selection.Unselected))
 		for _, unselected := range selection.Unselected {
-			fmt.Printf("  %s (%s): %s\n", firstNonEmpty(unselected.StableID, unselected.Name), unselected.Change, unselected.Reason)
+			fmt.Printf("  %s: %s\n", unselectedLabel(unselected), unselected.Reason)
 		}
 	}
 	if len(selection.Packages) > 0 {
@@ -4146,9 +4167,9 @@ SEARCH & NAVIGATION
                              structs, interfaces, types, variables, and constants.
                              Several selectors print each block; any selector that
                              fails makes the command fail with its reason.
-                             Type.Field prints one struct field. path/file.go prints the
-                             file outline with line ranges; path/file.go:START-END a region.
-                             path/file.go:LINE prints the declaration holding that line.
+                             Type.Field prints one struct field. path/file.go (or a bare
+                             file.go one indexed file has) prints its outline with line
+                             ranges; path/file.go:START-END a region, :LINE its declaration.
                              --lines START-END limits each declaration (or path/file.go) to
                              those lines. Stale files are refused. An ambiguous name lists
                              each candidate's exact selector.
@@ -5367,6 +5388,9 @@ func runContext(args []string) int {
 	term := strings.Join(termParts, " ")
 	result := search.Context(g, root, term, exactMatch)
 	if result == nil {
+		if hint := search.FileSelectorHint(g, term); hint != "" {
+			return failCommandf("context", "symbol '%s' not found; %s", term, hint)
+		}
 		return failCommandf("context", "symbol '%s' not found", term)
 	}
 	if jsonMode {
@@ -5646,6 +5670,10 @@ func runSource(args []string) int {
 	}
 	root := graphRoot(g)
 	read := func(term string) (string, error) {
+		term, err := search.ResolveFileBasename(g, term)
+		if err != nil {
+			return "", err
+		}
 		if src, ok, err := excludedGoFileSource(g, root, term, lines); ok {
 			return src, err
 		}
@@ -6984,6 +7012,9 @@ func runExplain(args []string) int {
 			return PrintJSON(okEnvelope("explain", term, nil, 0))
 		}
 		fmt.Printf("No symbol found matching %q.\n", term)
+		if hint := search.FileSelectorHint(g, term); hint != "" {
+			fmt.Printf("hint: %s\n", hint)
+		}
 		return 0
 	}
 	if jsonMode {

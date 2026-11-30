@@ -271,6 +271,9 @@ func TestTestMemoryRefusesPartialRunsAndUntrustedPackageFailures(t *testing.T) {
 			t.Errorf("--go-flags %q must be refused: code=%d err=%s", flags, code, stderr)
 		}
 	}
+	if _, stderr, _ := run("tests", "b.B", "--skip-passed", "--run", "--go-flags", "-run TestA"); !strings.Contains(stderr, "gograph tests <TestName> --run") {
+		t.Errorf("a refused -run must point at the selector form: %s", stderr)
+	}
 	// The package fails although every test passed (TestMain exits 1).
 	events := filepath.Join(t.TempDir(), "events.json")
 	body := `{"Action":"pass","Package":"example.com/tm/a","Test":"TestA"}

@@ -17,8 +17,10 @@ The receiver may also be written `(*Receiver).Method` or `(Receiver).Method`.
 A selector without a directory (`provider_hooks.go:Manager.Run`) matches by
 file name alone; when several packages have that file name, the answer is the
 usual ambiguity list of full selectors. A file selector that matches nothing
-prints the selectors that exist for that name, or says that no indexed file
-matches. Any other selector that matches nothing in `source` (CLI and MCP) gets
+prints the selectors that exist for that name (a method written without its
+receiver gets `file.go:Receiver.Method`), or says that no indexed file matches;
+`plan`, `review`, `explain`, `context`, `tests`, `source`, `callers`, `callees`
+and `impact` all print that hint. Any other selector that matches nothing in `source` (CLI and MCP) gets
 up to five "did you mean" selectors: the same
 name under another receiver or package, another letter case, then close
 spellings. An empty `callers`/`callees` answer says when no indexed declaration

@@ -1097,8 +1097,8 @@ func NewServer(
 
 	// Tool: gograph_source
 	sourceTool := mcp.NewTool("gograph_source",
-		mcp.WithDescription("Retrieve verbatim Go source for a named function, method, struct, interface, type, variable, or constant, including complete bodies or declarations. Source reads are confined to regular .go files beneath the analyzed repository and reject symlink path components. WHEN TO USE: When you need a specific implementation or declaration in full without loading a large file — a targeted alternative to reading the whole file. NOT TO USE: For call hierarchy information (use gograph_callers/gograph_callees); for AST metadata without the full source (use gograph_node). RETURNS: Raw Go source blocks with file paths and line numbers. The text carries the source or a named refusal: absent symbol, ambiguity with candidates, unsafe/unreadable source, invalid indexed range, or source exceeding 65536 bytes (with its size). With `lines` (START-END, file line numbers) it returns only that part of the declaration, so a region of a body over the budget can be read; `symbol` may then also be an indexed .go file path (e.g. 'internal/app/manager.go') to read any region of that file, including its import block."),
-		mcp.WithString("symbol", mcp.Required(), mcp.Description("The name of the symbol to retrieve source for (supports short name 'ValidateToken', dot-notation 'graph.Graph', full ID, or Type.Field); a .go path gives its outline, with lines a region")),
+		mcp.WithDescription("Retrieve verbatim Go source for a named function, method, struct, interface, type, variable, or constant, including complete bodies or declarations. Source reads are confined to regular .go files beneath the analyzed repository and reject symlink path components. WHEN TO USE: When you need a specific implementation or declaration in full without loading a large file. NOT TO USE: For call hierarchy information (use gograph_callers/gograph_callees); for AST metadata without the full source (use gograph_node). RETURNS: Raw Go source blocks with file paths and line numbers. The text carries the source or a named refusal: absent symbol, ambiguity with candidates, unsafe/unreadable source, invalid indexed range, or source exceeding 65536 bytes (with its size). With `lines` (START-END, file line numbers) it returns only that part of the declaration, so a region of a body over the budget can be read; `symbol` may then also be an indexed .go file path (e.g. 'internal/app/manager.go') to read any region of that file, including its import block."),
+		mcp.WithString("symbol", mcp.Required(), mcp.Description("The name of the symbol to retrieve source for (supports short name 'ValidateToken', dot-notation 'graph.Graph', full ID, or Type.Field); a .go path or unique file name: its outline, with lines a region")),
 		mcp.WithString("lines", mcp.Description("Optional file line range START-END (1-based, inclusive). Limits the answer to those lines of the declaration, or of the file when symbol is a .go path")),
 	)
 	addTool(sourceTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -1111,8 +1111,11 @@ func NewServer(
 		if !ok {
 			return mcp.NewToolResultError("symbol must be a string"), nil
 		}
+		sym, err := search.ResolveFileBasename(g, sym)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		var code string
-		var err error
 		if lines, _ := args["lines"].(string); strings.TrimSpace(lines) != "" {
 			start, end, rangeErr := search.ParseLineRange(lines)
 			if rangeErr != nil {
@@ -1499,6 +1502,9 @@ func NewServer(
 		}
 		result := search.Context(g, root, symbol, boolArg(args, "exact"))
 		if result == nil {
+			if hint := search.FileSelectorHint(g, symbol); hint != "" {
+				return mcp.NewToolResultError(fmt.Sprintf("symbol '%s' not found; %s", symbol, hint)), nil
+			}
 			return mcp.NewToolResultError(fmt.Sprintf("symbol '%s' not found", symbol)), nil
 		}
 		resp := struct {
@@ -1570,6 +1576,9 @@ func NewServer(
 				"touches_routes": len(planRes.Routes) > 0,
 				"touches_env":    len(planRes.Envs) > 0,
 			},
+		}
+		if planRes.Hint != "" {
+			resp["hint"] = planRes.Hint
 		}
 
 		if withContext {

@@ -356,7 +356,10 @@ are still printed and the command fails naming each failed selector.
 declaration, clamped to it, so a region of a body larger than the 64 KiB budget
 can be read; given an indexed file path (`gograph source internal/app/manager.go
 --lines 1-20`) it prints that region of the file, including the package clause,
-imports and comments. A file changed since the build is refused. A `.go` file the
+imports and comments. A bare file name (`gograph source journal.go`, also
+`journal.go:LINE` and `journal.go:START-END`) resolves to the one indexed file
+with that name; a name several files share lists their paths, and a `.go` name
+no indexed file has is reported as such. A file changed since the build is refused. A `.go` file the
 graph's build context leaves out (build constraints such as another `GOOS`, or
 an excluded directory) is printed from disk, whole, as `file.go:START-END` or
 with `--lines`, under a header saying its declarations are not indexed; a name
@@ -854,7 +857,10 @@ graph a process start, unnamed environment read or service connection refuses
 only the tests that may reach it; a function literal stored in a package
 variable refuses only the tests that reach the variable, while a call run by a
 package initializer or `TestMain` refuses the whole package. `gograph help
-test-memory` is the full contract. A package that fails to build prints the
+test-memory` is the full contract. `--go-flags` refuses `-run`, `-skip`, `-list`,
+`-bench`, `-fuzz`, `-json`, `-tags`, `-c` and `-o`, and each refusal names the
+alternative: to run chosen tests, name them as the selector (`gograph tests
+<TestName> --run`). A package that fails to build prints the
 compiler and cgo diagnostics that `go test -json` reports as `build-output`.
 
 ### coverage
@@ -970,6 +976,7 @@ Generates a comprehensive change-impact plan prior to editing.
 - **Flags**:
   - `--with-context`: Inlines the complete `context` for every symbol listed in the plan, avoiding sequential lookup calls.
   - `--uncommitted`: Generates a joint change plan for all currently modified uncommitted symbols.
+- **Empty plans**: a file-qualified selector that matches nothing prints a hint, as `source`, `callers`, `explain`, `context` and `tests` do: a method needs its receiver (`store.go:Store.Load`, not `store.go:Load`), or the file or name is wrong. `review` of a selector that matches nothing says so above the empty review. JSON and MCP carry the plan hint as `hint`.
 - **Next commands**: the plan ends with the exact follow-ups to run (`next: gograph tests <symbol> --format go-test --max-depth 3`, `--transitive`, and `impact`); JSON carries them as `next_commands` and MCP `gograph_plan` as `next` tool calls.
 
 ### review

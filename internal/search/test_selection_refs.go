@@ -8,6 +8,13 @@ import (
 	"github.com/ozgurcd/gograph/internal/graph"
 )
 
+// DeclarationUseCount counts the functions and methods that use a
+// non-function declaration (see declarationUsers); 0 means test selection
+// has nothing to follow from it.
+func (snapshot *Snapshot) DeclarationUseCount(symbol graph.SymbolNode) int {
+	return len(snapshot.declarationUsers(symbol))
+}
+
 // declarationUsers returns the functions and methods that use a changed
 // non-function declaration, with the certainty of each use:
 //

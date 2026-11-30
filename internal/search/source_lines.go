@@ -3,6 +3,7 @@ package search
 import (
 	"fmt"
 	"path"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -84,6 +85,43 @@ func indexedGoFile(g *graph.Graph, term string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// ResolveFileBasename rewrites a bare file name ("journal.go", also
+// "journal.go:LINE" and "journal.go:START-END") to the repository-relative
+// path of the one indexed file with that name. A term that already names an
+// indexed file, has a directory, or is not a .go file is returned unchanged;
+// a name shared by several indexed files is an error listing them.
+func ResolveFileBasename(g *graph.Graph, term string) (string, error) {
+	file, rest := term, ""
+	if position := strings.LastIndex(term, ".go:"); position >= 0 {
+		file, rest = term[:position+3], term[position+3:]
+		// file.go:Name selectors already match a file-name suffix; only
+		// line forms (file.go:LINE, file.go:START-END) are rewritten.
+		if strings.Trim(rest, ":0123456789-") != "" {
+			return term, nil
+		}
+	}
+	if g == nil || !strings.HasSuffix(file, ".go") || strings.ContainsAny(file, `/\`) {
+		return term, nil
+	}
+	if _, ok := indexedGoFile(g, file); ok {
+		return term, nil
+	}
+	var matches []string
+	for _, f := range g.Files {
+		if path.Base(f.Path) == file {
+			matches = append(matches, f.Path)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return term, nil
+	case 1:
+		return matches[0] + rest, nil
+	}
+	sort.Strings(matches)
+	return "", fmt.Errorf("%s matches %d indexed files; use the repository-relative path: %s", file, len(matches), strings.Join(matches, ", "))
 }
 
 // ParseLineRange parses START-END, 1-based and inclusive.

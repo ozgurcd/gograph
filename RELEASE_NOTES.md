@@ -18,6 +18,10 @@ Fixed:
 - `gograph tests --run` prints the compiler and cgo diagnostics of a package that fails to build. `go test -json` reports them as `build-output` events, which were dropped, so only `[build failed]` was shown.
 - An explicit `gograph build` without `--tags` (or `GOFLAGS -tags`) that replaces a graph built with tags now prints a note naming the dropped tags and the flag that keeps them. Automatic refreshes already repeat the recorded tags.
 - The `testmemory` package comment no longer uses downstream-specific wording.
+- A file-qualified selector that matches nothing now explains itself in `plan`, `review`, `explain`, `context` (CLI and MCP) and `tests`, as `source`, `callers` and `impact` already did: `plan store.go:Load` printed "(No source or callers found)" with no hint and now names `store.go:Store.Load` (methods need their receiver). `review` of a name that matches nothing used to print an empty review silently; it now says so above it. Plan JSON and MCP `gograph_plan` carry the hint as `hint`.
+- `gograph source journal.go` (CLI and MCP `gograph_source`) resolves a bare file name to the one indexed file with that name, also as `journal.go:LINE` and `journal.go:START-END`; a name several files share lists their paths. A `.go` name no indexed file has is reported as a missing file instead of a symbol fuzzy match that suggested unrelated declarations.
+- `gograph tests --go-flags` refusals name the alternative: a refused `-run`/`-skip` points at `gograph tests <TestName> --run`; `-bench`, `-fuzz` and `-list` at running `go test` directly.
+- `gograph tests <unused constant, variable or type>` says it has no recorded uses yet, so no test reaches it (variables and constants on a `--precise` index, where their uses are recorded), instead of suggesting the `--format go-test` form; the go-test form no longer prints an empty `()` change kind for a symbol selection.
 ## v1.7.30 — 2026-11-30
 
 Behavior changes:
