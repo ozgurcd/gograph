@@ -1827,6 +1827,9 @@ func printResults(cmd, query string, results []search.Result, emptyMsg string) i
 		page = &value
 		results = results[value.Offset : value.Offset+value.Returned]
 	}
+	if len(results) == 0 {
+		printRevisionGraphNote()
+	}
 	if jsonMode {
 		envelope := okEnvelope(cmd, query, results, len(results))
 		if page != nil {
@@ -6371,6 +6374,22 @@ func unindexedGoFile(g *graph.Graph, root, term string) error {
 		example = "GOOS=" + goos + " gograph build ."
 	}
 	return fmt.Errorf("%s exists but is not in the graph: its build constraints exclude it from the graph's build context%s, or it is in an excluded directory; gograph source %s prints it from disk; to index it, build a graph for its platform or tags, for example %s", clean, context, clean, example)
+}
+
+// printRevisionGraphNote names, on stderr, the graph an empty --rev answer
+// came from, so a missing result can be told apart from a missing tree.
+func printRevisionGraphNote() {
+	if queryRev == "" {
+		return
+	}
+	outputGraph.RLock()
+	loaded := outputGraph.graph
+	outputGraph.RUnlock()
+	if loaded == nil {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "gograph: --rev %s answered from the graph of %s (%d files, %d symbols, built %s)\n",
+		queryRev, loaded.Root, len(loaded.Files), len(loaded.Symbols), loaded.GeneratedAt.UTC().Format("2006-01-02 15:04:05 UTC"))
 }
 
 // knownGOOS lists the GOOS values a file name suffix can name.
