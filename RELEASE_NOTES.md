@@ -1,5 +1,33 @@
 # Release Notes
 
+## Unreleased
+
+Behavior changes:
+
+- An empty answer under `--rev <ref>` names, on stderr, the graph it came
+  from: `gograph: --rev <ref> answered from the graph of <tree> (N files,
+  M symbols, built <time>)`. A query that finds nothing at a revision where
+  the symbol exists then shows whether the revision's graph is the one
+  expected.
+
+  If a `--rev` query misses a symbol or file that `git show <ref>:<path>`
+  shows:
+
+  1. Read that stderr line: the tree should end in the full commit of
+     `<ref>` and the project directory, and the file count should match the
+     project.
+  2. Run `gograph --rev <ref> stats` and `gograph --rev <ref> source
+     <path/file.go>`; the second says whether the file is in that graph, or
+     why not (build constraints, excluded directory).
+  3. Run `git check-attr export-ignore <path/file.go>`: the revision tree is
+     extracted with `git archive`, which leaves out paths marked
+     `export-ignore` in `.gitattributes`.
+  4. Revision trees and their graphs are shared by every worktree of the
+     repository and kept under a size cap (`GOGRAPH_REVS_MAX`, default
+     2 GiB; the least recently used tree is evicted, never one in use).
+     Removing the tree directory named in step 1 makes the next `--rev`
+     query extract and build it again.
+
 ## v1.7.29 — 2026-11-28
 
 Fewer false test-memory refusals, faster no-op builds, and clearer test
