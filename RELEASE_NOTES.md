@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v1.7.30 — 2026-11-30
 
 Behavior changes:
 
