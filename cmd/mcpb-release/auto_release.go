@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ozgurcd/gograph/internal/mcpbundle"
 )
@@ -25,10 +26,14 @@ const (
 	releaseConfigFile = ".bumpversion.cfg"
 	releasePluginFile = "plugin.json"
 	releaseServerFile = "server.json"
+	releaseNotesFile  = "RELEASE_NOTES.md"
 	releaseRepository = "ozgurcd/gograph"
 )
 
-var stableVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+var (
+	stableVersionPattern  = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+	prNumberSuffixPattern = regexp.MustCompile(` \(#[0-9]+\)$`)
+)
 
 type autoReleaseOptions struct {
 	repositoryRoot string
@@ -101,6 +106,7 @@ func defaultAutoReleaseDependencies() autoReleaseDependencies {
 				"MCPB_VERSION="+version,
 				"MCPB_OUTPUT="+bundles,
 				"MCPB_SERVER="+server,
+				"MCPB_PREBUILT=1",
 			)
 		},
 		githubState: func(ctx context.Context, serverPath, version string) (string, error) {
@@ -246,7 +252,7 @@ func runAutoReleaseWithDependencies(ctx context.Context, options autoReleaseOpti
 		return fmt.Errorf("remote tag %s already exists at %s; refusing to reuse a release version", nextTag, remoteNextTag.commit)
 	}
 
-	owned, err := prepareVersionFiles(root, current, next)
+	owned, err := prepareVersionFiles(root, current, next, time.Now().UTC().Format(releaseDateLayout))
 	if err != nil {
 		return err
 	}
@@ -292,7 +298,10 @@ func runAutoReleaseWithDependencies(ctx context.Context, options autoReleaseOpti
 	}
 
 	message := releaseCommitMessage(current, next)
-	paths := releaseOwnedPaths()
+	paths, err := expectedModifiedOwnedPaths(owned, root)
+	if err != nil {
+		return err
+	}
 	commitArgs := []string{"commit", "-m", message, "--only", "--"}
 	commitArgs = append(commitArgs, paths...)
 	if err := dependencies.runner.Run(ctx, root, "git", commitArgs...); err != nil {
@@ -325,6 +334,9 @@ func resumeAutoRelease(ctx context.Context, root, version, head, sourceBranch st
 	tag := "v" + version
 	if localTag != "" && localTag != head {
 		return fmt.Errorf("local tag %s resolves to %s, not release commit %s", tag, localTag, head)
+	}
+	if err := requireReleaseNotesForVersion(root, version); err != nil {
+		return err
 	}
 	remoteRef := "refs/remotes/" + options.remote + "/" + options.branch
 	remoteCommit, err := gitOutput(ctx, dependencies.runner, root, "rev-parse", remoteRef)
@@ -640,7 +652,10 @@ func verifyCreatedReleaseCommit(ctx context.Context, runner releaseCommandRunner
 		return err
 	}
 	actual := nonemptyLines(changed)
-	expected := releaseOwnedPaths()
+	expected, err := expectedModifiedOwnedPaths(owned, root)
+	if err != nil {
+		return err
+	}
 	sort.Strings(actual)
 	sort.Strings(expected)
 	if !equalStrings(actual, expected) {
@@ -746,7 +761,7 @@ type ownedReleaseFile struct {
 	mode     os.FileMode
 }
 
-func prepareVersionFiles(root, current, next string) ([]ownedReleaseFile, error) {
+func prepareVersionFiles(root, current, next, date string) ([]ownedReleaseFile, error) {
 	paths := releaseOwnedPaths()
 	owned := make([]ownedReleaseFile, 0, len(paths))
 	for _, relative := range paths {
@@ -769,15 +784,26 @@ func prepareVersionFiles(root, current, next string) ([]ownedReleaseFile, error)
 	if err != nil {
 		return nil, err
 	}
+	notes, err := prepareReleaseNotes(owned[3].original, next, date)
+	if err != nil {
+		return nil, err
+	}
 	owned[0].updated = config
 	owned[1].updated = plugin
 	owned[2].updated = nil // server.json is rendered from the new bundle hashes.
+	owned[3].updated = notes
 	if err := atomicWriteFile(owned[0].path, config, owned[0].mode); err != nil {
 		return nil, fmt.Errorf("update %s: %w", releaseConfigFile, err)
 	}
 	if err := atomicWriteFile(owned[1].path, plugin, owned[1].mode); err != nil {
 		rollbackErr := restoreOwnedFiles(owned[:2])
 		return nil, errors.Join(fmt.Errorf("update %s: %w", releasePluginFile, err), rollbackErr)
+	}
+	if !bytes.Equal(notes, owned[3].original) {
+		if err := atomicWriteFile(owned[3].path, notes, owned[3].mode); err != nil {
+			rollbackErr := restoreOwnedFiles(owned)
+			return nil, errors.Join(fmt.Errorf("update %s: %w", releaseNotesFile, err), rollbackErr)
+		}
 	}
 	return owned, nil
 }
@@ -854,7 +880,10 @@ func requireOnlyOwnedReleaseChanges(ctx context.Context, runner releaseCommandRu
 		return fmt.Errorf("inspect release changes: %w", err)
 	}
 	actual := nonemptyLines(changed)
-	expected := releaseOwnedPaths()
+	expected, err := expectedModifiedOwnedPaths(owned, root)
+	if err != nil {
+		return err
+	}
 	sort.Strings(actual)
 	sort.Strings(expected)
 	if !equalStrings(actual, expected) {
@@ -864,7 +893,35 @@ func requireOnlyOwnedReleaseChanges(ctx context.Context, runner releaseCommandRu
 }
 
 func releaseOwnedPaths() []string {
-	return []string{releaseConfigFile, releasePluginFile, releaseServerFile}
+	return []string{releaseConfigFile, releasePluginFile, releaseServerFile, releaseNotesFile}
+}
+
+func expectedModifiedOwnedPaths(owned []ownedReleaseFile, root string) ([]string, error) {
+	paths := make([]string, 0, len(owned))
+	for _, file := range owned {
+		if bytes.Equal(file.original, file.updated) {
+			continue
+		}
+		relative, err := filepath.Rel(root, file.path)
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, filepath.ToSlash(relative))
+	}
+	return paths, nil
+}
+
+func isAllowedReleaseCommitPaths(actual []string) bool {
+	sorted := append([]string(nil), actual...)
+	sort.Strings(sorted)
+	threeFiles := []string{releaseConfigFile, releasePluginFile, releaseServerFile}
+	sort.Strings(threeFiles)
+	if equalStrings(sorted, threeFiles) {
+		return true
+	}
+	fourFiles := releaseOwnedPaths()
+	sort.Strings(fourFiles)
+	return equalStrings(sorted, fourFiles)
 }
 
 func nonemptyLines(value string) []string {
@@ -947,52 +1004,126 @@ func configCurrentVersion(contents []byte) (string, error) {
 }
 
 func nextPatchVersion(current string) (string, error) {
+	return nextVersion(current, "patch")
+}
+
+func nextVersion(current, bump string) (string, error) {
 	parts := stableVersionPattern.FindStringSubmatch(current)
 	if parts == nil {
 		return "", fmt.Errorf("version %q is not a stable semantic version X.Y.Z", current)
 	}
-	patch, err := strconv.ParseUint(parts[3], 10, 64)
-	if err != nil || patch == math.MaxUint64 {
-		return "", fmt.Errorf("patch component in %q cannot be incremented", current)
+	major, err := strconv.ParseUint(parts[1], 10, 64)
+	if err != nil {
+		return "", fmt.Errorf("major component in %q is invalid", current)
 	}
-	return parts[1] + "." + parts[2] + "." + strconv.FormatUint(patch+1, 10), nil
+	minor, err := strconv.ParseUint(parts[2], 10, 64)
+	if err != nil {
+		return "", fmt.Errorf("minor component in %q is invalid", current)
+	}
+	patch, err := strconv.ParseUint(parts[3], 10, 64)
+	if err != nil {
+		return "", fmt.Errorf("patch component in %q is invalid", current)
+	}
+	switch bump {
+	case "patch":
+		if patch == math.MaxUint64 {
+			return "", fmt.Errorf("patch component in %q cannot be incremented", current)
+		}
+		return parts[1] + "." + parts[2] + "." + strconv.FormatUint(patch+1, 10), nil
+	case "minor":
+		if minor == math.MaxUint64 {
+			return "", fmt.Errorf("minor component in %q cannot be incremented", current)
+		}
+		return parts[1] + "." + strconv.FormatUint(minor+1, 10) + ".0", nil
+	case "major":
+		if major == math.MaxUint64 {
+			return "", fmt.Errorf("major component in %q cannot be incremented", current)
+		}
+		return strconv.FormatUint(major+1, 10) + ".0.0", nil
+	default:
+		return "", fmt.Errorf("unsupported bump %q (want patch, minor, or major)", bump)
+	}
+}
+
+func isValidVersionAdvance(old, current string) bool {
+	for _, bump := range []string{"patch", "minor", "major"} {
+		next, err := nextVersion(old, bump)
+		if err == nil && next == current {
+			return true
+		}
+	}
+	return false
 }
 
 func releaseCommitMessage(old, next string) string {
 	return "Bump version: " + old + " → " + next
 }
 
+func stripPRNumberSuffix(subject string) string {
+	return prNumberSuffixPattern.ReplaceAllString(subject, "")
+}
+
 func isPreparedReleaseCommit(ctx context.Context, runner releaseCommandRunner, root, current string) (bool, error) {
-	subject, err := gitOutput(ctx, runner, root, "log", "-1", "--format=%s")
+	_, prepared, err := resolvePreparedReleaseCommit(ctx, runner, root, current)
+	return prepared, err
+}
+
+func resolvePreparedReleaseCommit(ctx context.Context, runner releaseCommandRunner, root, current string) (string, bool, error) {
+	parentsLine, err := gitOutput(ctx, runner, root, "rev-list", "--parents", "-n", "1", "HEAD")
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	if !strings.HasPrefix(subject, "Bump version: ") {
-		return false, nil
+	fields := strings.Fields(parentsLine)
+	switch len(fields) {
+	case 2:
+		return validatePreparedBumpCommit(ctx, runner, root, "HEAD", current)
+	case 3:
+		return validatePreparedBumpCommit(ctx, runner, root, "HEAD^2", current)
+	default:
+		return "", false, nil
 	}
-	old, err := previousVersionFromReleaseCommit(ctx, runner, root, current)
+}
+
+func validatePreparedBumpCommit(ctx context.Context, runner releaseCommandRunner, root, commitRef, current string) (string, bool, error) {
+	subject, err := gitOutput(ctx, runner, root, "log", "-1", "--format=%s", commitRef)
 	if err != nil {
-		return false, fmt.Errorf("validate release-looking commit: %w", err)
+		return "", false, err
 	}
-	if subject != releaseCommitMessage(old, current) {
-		return false, fmt.Errorf("release-looking commit subject %q does not match %q", subject, releaseCommitMessage(old, current))
+	normalized := stripPRNumberSuffix(subject)
+	if !strings.HasPrefix(normalized, "Bump version: ") {
+		return "", false, nil
 	}
-	changed, err := gitOutput(ctx, runner, root, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD")
+	old, err := previousVersionFromCommit(ctx, runner, root, commitRef, current)
 	if err != nil {
-		return false, err
+		return "", false, fmt.Errorf("validate release-looking commit: %w", err)
+	}
+	if normalized != releaseCommitMessage(old, current) {
+		return "", false, fmt.Errorf("release-looking commit subject %q does not match %q", subject, releaseCommitMessage(old, current))
+	}
+	changed, err := gitOutput(ctx, runner, root, "diff-tree", "--no-commit-id", "--name-only", "-r", commitRef)
+	if err != nil {
+		return "", false, err
 	}
 	actual := nonemptyLines(changed)
-	expected := releaseOwnedPaths()
-	sort.Strings(actual)
-	sort.Strings(expected)
-	if !equalStrings(actual, expected) {
-		return false, fmt.Errorf("release-looking commit changes %v, want exactly %v", actual, expected)
+	if !isAllowedReleaseCommitPaths(actual) {
+		return "", false, fmt.Errorf("release-looking commit changes %v, want only release-owned paths", actual)
 	}
-	return true, nil
+	return old, true, nil
 }
 
 func previousVersionFromReleaseCommit(ctx context.Context, runner releaseCommandRunner, root, current string) (string, error) {
-	previousConfig, err := runner.Output(ctx, root, "git", "show", "HEAD^:"+releaseConfigFile)
+	old, prepared, err := resolvePreparedReleaseCommit(ctx, runner, root, current)
+	if err != nil {
+		return "", err
+	}
+	if prepared {
+		return old, nil
+	}
+	return previousVersionFromCommit(ctx, runner, root, "HEAD", current)
+}
+
+func previousVersionFromCommit(ctx context.Context, runner releaseCommandRunner, root, commitRef, current string) (string, error) {
+	previousConfig, err := runner.Output(ctx, root, "git", "show", commitRef+"^1:"+releaseConfigFile)
 	if err != nil {
 		return "", fmt.Errorf("read previous release version: %w", err)
 	}
@@ -1000,12 +1131,8 @@ func previousVersionFromReleaseCommit(ctx context.Context, runner releaseCommand
 	if err != nil {
 		return "", err
 	}
-	next, err := nextPatchVersion(old)
-	if err != nil {
-		return "", err
-	}
-	if next != current {
-		return "", fmt.Errorf("release commit advances %s to %s, not current version %s", old, next, current)
+	if !isValidVersionAdvance(old, current) {
+		return "", fmt.Errorf("release commit advances %s to %s, which is not a valid patch, minor, or major increment", old, current)
 	}
 	return old, nil
 }

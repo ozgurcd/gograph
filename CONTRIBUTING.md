@@ -33,8 +33,8 @@ must use `make build` rather than a raw `go build` command.
 
 1. **Create a branch:** Create a new branch for your feature or bugfix (`git checkout -b feature/my-new-feature`).
 2. **Write code:** Implement your changes. Ensure you add tests if you are adding new functionality.
-3. **Format and verify:** Run `make test` before committing. It disables the Go
-   test cache for both the normal and race suites, runs formatting, vet, lint,
+3. **Format and verify:** Run `make test` before committing (or `make test-quick` for fast local iteration without `-race`). `make test` disables the Go
+   test cache (`go test -count=1 -race ./...`), runs formatting, lint,
    static analysis, and `govulncheck`, and applies Grype's high-severity gate
    to `go.mod` plus the freshly rebuilt native binary. CLI executable tests
    compile the current checkout into an ephemeral directory and use isolated
@@ -122,8 +122,13 @@ remote's `main` together with the tag. The tag starts the immutable GitHub
 release, Homebrew reconciliation, and official MCP Registry publication
 workflow.
 
-The `make bump-*` targets need a tool change before their next use; see
-"Maintainer note: version bump tool" in `docs/mcp-registry.md`.
+For PR-protected release branches (or minor/major releases), prepare the release metadata on a branch with:
+
+```bash
+make bump-patch   # or make bump-minor / make bump-major
+```
+
+Each `make bump-*` target runs `go run ./cmd/mcpb-release prepare --repository-root . --bump <kind>`, which updates `.bumpversion.cfg` and `plugin.json`, promotes `## Unreleased` in `RELEASE_NOTES.md` to `## vNEXT — YYYY-MM-DD`, builds and smoke-tests all four deterministic `.mcpb` bundles once, writes `server.json`, and prints the exact `git add ... && git commit -m "Bump version: OLD → NEXT"` command. After the release PR merges into `main` (whether via merge commit or squash merge), pull `main` and run `make release` to verify and push the annotated `vNEXT` tag.
 
 The command fails closed before publishing unless HEAD is attached to a branch,
 the worktree is clean, the selected remote's `main` is an ancestor of HEAD, the

@@ -1,5 +1,17 @@
 # Release Notes
 
+## Unreleased
+
+New:
+
+- Added a root composite GitHub Action (`action.yml`, usable as `uses: ozgurcd/gograph@v1.7.30`) and path-filtered smoke workflow (`.github/workflows/action.yml`) so Go repositories can enforce `gograph` architecture gates (`gate`, `boundaries`, `check`, `flow --no-tests`, `api`) in CI with SHA-256-verified release downloads, inline PR annotations, collapsible `GITHUB_STEP_SUMMARY` review/impact reports, and opt-in `go-test-pattern` output (`detect-tests: 'true'`).
+- Added `mcpb-release prepare` (wired into `make bump-patch`, `make bump-minor`, and `make bump-major`) to atomically bump `.bumpversion.cfg` and `plugin.json`, promote `## Unreleased` in `RELEASE_NOTES.md` to `## vNEXT — YYYY-MM-DD`, build and smoke-test deterministic `.mcpb` bundles once, and update `server.json` with rollback on failure.
+- Added `make test-quick` (`go test -count=1 ./...`) for fast local non-race iteration, and an automated unit test verifying embedded `RELEASE_NOTES.md` covers `current_version` in `.bumpversion.cfg`.
+
+Fixed:
+
+- `mcpb-release auto-release` now promotes and validates `RELEASE_NOTES.md`, detects prepared release commits merged via PR merge commits (`HEAD^2`) or squash merges (` (#123)` suffix) so tagging after PR merges on protected `main` resumes cleanly, and passes `MCPB_PREBUILT=1` to `make release-verify` to avoid rebuilding all four `.mcpb` bundles twice.
+- `make test` now runs `go test -count=1 -race ./...` once instead of running the full test suite twice back-to-back.
 ## v1.7.30 — 2026-11-30
 
 Behavior changes:

@@ -2,7 +2,7 @@
 title: "CI Architecture Gates for Go Repositories"
 weight: 3
 date: 2026-11-25
-lastmod: 2026-11-25
+lastmod: 2026-11-30
 description: "Enforce Go package boundaries, instability limits, cyclomatic complexity ceilings, and API drift checks in GitHub Actions with gograph."
 ---
 
@@ -124,9 +124,9 @@ Exit codes are strictly tri-state: `0` (pass), `1` (conclusive violation with ex
 
 ---
 
-## 4. GitHub Actions Workflow Example
+## 4. GitHub Action (`ozgurcd/gograph@v1.7.30`)
 
-Add an architecture-gate job in `.github/workflows/architecture.yml`:
+Add an architecture-gate job in `.github/workflows/architecture.yml` using the root composite GitHub Action:
 
 ```yaml
 name: Go Architecture Gates
@@ -136,6 +136,9 @@ on:
     branches: [main]
   push:
     branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   architecture:
@@ -149,28 +152,50 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Install gograph
-        run: go install github.com/ozgurcd/gograph/cmd/gograph@latest
-
-      - name: Build strict precise graph
-        run: gograph build . --precise --strict
-
-      - name: Enforce package boundaries
-        run: gograph boundaries
-
-      - name: Enforce quality gate thresholds
-        run: gograph gate
-
-      - name: Check exported API drift on pull requests
-        if: github.event_name == 'pull_request'
-        run: gograph api --since origin/main
+      - name: Run gograph architecture gates
+        id: gograph
+        uses: ozgurcd/gograph@v1.7.30
+        with:
+          gates: 'auto,api'
+          detect-tests: 'true'
+          summary: 'true'
 ```
+
+The action downloads the matching `Linux` or `Darwin` (`x86_64`/`arm64`) release archive, verifies its SHA-256 digest against `checksums.txt`, caches the binary in the runner tool cache, builds the repository graph, emits inline PR annotations (`::error` / `::warning`) from `boundaries`, `check`, `flow --no-tests`, and `api` findings, and appends collapsible `review` + `impact` (or `summary`) blocks to `GITHUB_STEP_SUMMARY`.
+
+### Action Inputs
+
+| Input | Default | Description |
+|---|---|---|
+| `version` | `''` | Release tag (`v1.7.30` or `1.7.30`). Defaults to a semver `github.action_ref` or the latest GitHub release. |
+| `binary-path` | `''` | Path to a prebuilt `gograph` executable; skips release download when set. |
+| `working-directory` | `'.'` | Go repository or module directory to analyze. |
+| `precise` | `'true'` | Run type-checked `--precise` call-graph analysis. |
+| `strict` | `'true'` | Pass `--strict` with `--precise` so type-check fallback fails closed. |
+| `tags` | `''` | Comma-separated Go build tags passed to `--tags`. |
+| `exclude-dirs` | `''` | Comma-separated repository-relative directories passed to `--exclude-dirs`. |
+| `base-ref` | `''` | Git base ref for `--since` delta checks. Auto-detected from `github.base_ref` on `pull_request` events. |
+| `gates` | `'auto'` | Comma-separated list of `auto`, `none`, `gate`, `boundaries`, `check`, `flow`, `api`. `auto` discovers only committed configs (`.gograph.yml`, `gograph/boundaries.json`, `gograph/checks.json`, `gograph/flow.json`) or explicit `*-config` inputs and ignores `.gograph/`. |
+| `boundaries-config` | `''` | Explicit config path for `gograph boundaries --config`. |
+| `check-config` | `''` | Explicit config path for `gograph check --config`. |
+| `flow-config` | `''` | Explicit config path for `gograph flow --config`. |
+| `fail-on-flow` | `'true'` | Fail the action when `gograph flow --no-tests` reports untrusted-data flows or incomplete analysis. |
+| `detect-tests` | `'false'` | Opt-in: compute runnable `go test` lines since `base-ref` into `go-test-pattern`. |
+| `summary` | `'true'` | Append collapsible PR review and blast-radius Markdown to `GITHUB_STEP_SUMMARY`. |
+
+### Action Outputs
+
+| Output | Values | Description |
+|---|---|---|
+| `gate-status` | `passed` \| `failed` | Overall result across all enabled gates. |
+| `api-breaking` | `true` \| `false` \| `skipped` | Whether `gograph api --since <base-ref>` detected breaking Go API changes. |
+| `go-test-pattern` | Multi-line string | Runnable `go test` lines from `gograph tests --since <base-ref> --format go-test` when `detect-tests: 'true'`. |
 
 ### Why `--precise --strict` in CI
 
-By default, `gograph build . --precise` falls back to AST-only mode (`precision: precise_fallback`) and exits `0` when a package fails to compile. Passing `--strict` ensures CI fails loudly instead of evaluating gates on a degraded graph.
+By default, `gograph build . --precise` falls back to AST-only mode (`precision: precise_fallback`) and exits `0` when a package fails to compile. Keeping `precise: 'true'` and `strict: 'true'` (the action defaults) ensures CI fails loudly instead of evaluating gates on a degraded graph.
 
----
+If you prefer running `gograph` directly without the composite action, install the binary and invoke `gograph build . --precise --strict`, `gograph boundaries`, `gograph gate`, and `gograph api --since origin/main` in shell steps.
 
 ## Related Documentation
 

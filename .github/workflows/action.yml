@@ -1,0 +1,58 @@
+name: Verify GitHub Action
+
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - 'action.yml'
+      - '.github/workflows/action.yml'
+  pull_request:
+    branches: [ "main" ]
+    paths:
+      - 'action.yml'
+      - '.github/workflows/action.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: action-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ozgurcd/lictor/.github/actions/go-toolchain@fda0c2afaa765f190b7e331113a71570db802199
+
+      - name: Build native gograph binary
+        run: make build
+
+      - name: Run local action against repository
+        id: gate
+        uses: ./
+        with:
+          binary-path: ./bin/gograph
+          precise: 'false'
+          base-ref: 'HEAD~1'
+          gates: 'auto,api'
+          detect-tests: 'true'
+          summary: 'true'
+
+      - name: Verify action outputs
+        env:
+          GATE_STATUS: ${{ steps.gate.outputs.gate-status }}
+          API_BREAKING: ${{ steps.gate.outputs.api-breaking }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GATE_STATUS" = "passed"
+          test "$API_BREAKING" = "false"

@@ -1,9 +1,11 @@
 package releasenotes
 
 import (
+	"os"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ozgurcd/gograph"
 )
@@ -71,5 +73,63 @@ func TestEmbeddedReleaseNotesParse(t *testing.T) {
 	sections := Parse(gograph.ReleaseNotes)
 	if len(sections) < 10 || canonical(sections[len(sections)-1].Version) == "" {
 		t.Fatalf("embedded release notes parsed into %d sections", len(sections))
+	}
+}
+
+func TestEmbeddedReleaseNotesCoverCurrentVersion(t *testing.T) {
+	rawConfig, err := os.ReadFile("../../.bumpversion.cfg")
+	if err != nil {
+		t.Fatalf("read .bumpversion.cfg: %v", err)
+	}
+	var currentVersion string
+	for line := range strings.SplitSeq(string(rawConfig), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if key, value, found := strings.Cut(trimmed, "="); found && strings.TrimSpace(key) == "current_version" {
+			currentVersion = strings.TrimSpace(value)
+			break
+		}
+	}
+	if currentVersion == "" {
+		t.Fatal(".bumpversion.cfg is missing current_version")
+	}
+
+	sections := Parse(gograph.ReleaseNotes)
+	if len(sections) == 0 {
+		t.Fatal("embedded RELEASE_NOTES.md parsed into 0 sections")
+	}
+
+	unreleasedIndices := []int{}
+	var currentSection *Section
+	wantVersion := "v" + currentVersion
+	for index := range sections {
+		if sections[index].Version == "Unreleased" {
+			unreleasedIndices = append(unreleasedIndices, index)
+		}
+		if sections[index].Version == wantVersion && currentSection == nil {
+			currentSection = &sections[index]
+		}
+	}
+
+	if len(unreleasedIndices) > 1 {
+		t.Fatalf("RELEASE_NOTES.md has multiple ## Unreleased sections at indices %v", unreleasedIndices)
+	}
+	if len(unreleasedIndices) == 1 {
+		if unreleasedIndices[0] != 0 {
+			t.Fatalf("## Unreleased must appear at index 0, found at index %d", unreleasedIndices[0])
+		}
+		if strings.TrimSpace(sections[0].Body) == "" {
+			t.Fatal("## Unreleased section has an empty body")
+		}
+	}
+
+	if currentSection == nil {
+		t.Fatalf("RELEASE_NOTES.md is missing section %s for current_version=%s", wantVersion, currentVersion)
+	}
+	parsedDate, err := time.Parse("2006-01-02", currentSection.Date)
+	if len(currentSection.Date) != len("2006-01-02") || err != nil || parsedDate.Format("2006-01-02") != currentSection.Date {
+		t.Fatalf("RELEASE_NOTES.md section %s has invalid date %q (want YYYY-MM-DD)", wantVersion, currentSection.Date)
+	}
+	if strings.TrimSpace(currentSection.Body) == "" {
+		t.Fatalf("RELEASE_NOTES.md section %s has an empty body", wantVersion)
 	}
 }

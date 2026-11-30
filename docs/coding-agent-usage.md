@@ -1213,6 +1213,20 @@ its CLI operation:
    comments, generated/non-indexed files, and verification fallbacks.
 
 4. **Optional — refresh on demand.** Have the agent run `gograph build .` after creating/renaming/removing symbols, or wire it into a `pre-commit` / `Makefile` target.
+5. **Enforce architecture gates in GitHub Actions (`ozgurcd/gograph@v1.7.30`):** Add the root composite action (`action.yml`) to a workflow so pull requests run the same gates agents check locally:
+   ```yaml
+   - uses: ozgurcd/gograph@v1.7.30
+     id: gograph
+     with:
+       gates: 'auto,api'
+       detect-tests: 'true'
+       summary: 'true'
+   ```
+   - **Inputs:** `version`, `binary-path`, `working-directory` (`.`), `precise` (`true`), `strict` (`true`), `tags`, `exclude-dirs`, `base-ref` (auto-detected on `pull_request` events), `gates` (`auto`, `none`, `gate`, `boundaries`, `check`, `flow`, `api`), `boundaries-config`, `check-config`, `flow-config`, `fail-on-flow` (`true`), `detect-tests` (`false`), and `summary` (`true`).
+   - **Outputs:** `gate-status` (`passed`|`failed`), `api-breaking` (`true`|`false`|`skipped`), and `go-test-pattern` (runnable `go test` selection lines from `gograph tests --since <base-ref> --format go-test` when `detect-tests: 'true'`).
+   - **Annotations & summary:** Emits inline `::error` / `::warning` workflow annotations for `boundaries`, `check`, `flow --no-tests`, and `api` findings and writes collapsible `review` + `impact` (or `summary`) blocks to `GITHUB_STEP_SUMMARY`. `auto` mode only reads committed configs (`.gograph.yml`, `gograph/boundaries.json`, `gograph/checks.json`, `gograph/flow.json`) or explicit `*-config` inputs and never falls back to untracked `.gograph/` files.
+
+6. **Maintainer release preparation (`gograph` repo):** Prepare a PR-friendly version bump with `make bump-patch` (`bump-minor`, `bump-major`), which runs `go run ./cmd/mcpb-release prepare --repository-root . --bump <kind>` to update `.bumpversion.cfg` and `plugin.json`, promote `## Unreleased` in `RELEASE_NOTES.md` to `## vNEXT — YYYY-MM-DD`, build and smoke-test deterministic `.mcpb` bundles once, rewrite `server.json`, and print the exact `git add ... && git commit -m "Bump version: OLD → NEXT"` command. After the release PR merges into `main`, `make release` recognizes the merged release commit and pushes the annotated `vNEXT` tag. For fast local test iteration without `-race`, run `make test-quick`; `make test` runs a single `-count=1 -race` pass plus lint, staticcheck, and vulnerability scans.
 
 ## Workflow Telemetry & Audit Sessions
 
