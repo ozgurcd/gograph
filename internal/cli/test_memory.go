@@ -250,7 +250,9 @@ func collectTestOutcomes(input io.Reader, echo io.Writer, done func(string, *tes
 		if json.Unmarshal([]byte(line), &event) != nil {
 			continue
 		}
-		if echo != nil && event.Action == "output" {
+		// go test -json reports compiler and cgo diagnostics as build-output
+		// events, not on stderr; echo them so a build failure names its cause.
+		if echo != nil && (event.Action == "output" || event.Action == "build-output") {
 			_, _ = io.WriteString(echo, event.Output)
 		}
 		if event.Action != "pass" && event.Action != "fail" {

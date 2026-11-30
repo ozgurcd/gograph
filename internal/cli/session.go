@@ -30,6 +30,12 @@ func runSession(args []string) int {
 			return 1
 		}
 		fmt.Printf("Session %q successfully created and activated.\n", sessionID)
+		if cleaned := session.CleanSessionWord(customWord); cleaned != customWord {
+			if cleaned == "" {
+				cleaned = "session"
+			}
+			fmt.Printf("Note: the word %q was stored as %q (%s).\n", customWord, cleaned, session.SessionWordRule)
+		}
 		if commandIntention != "" {
 			fmt.Printf("Calls in this session without --intention use its default: %q\n", commandIntention)
 		}
@@ -89,6 +95,7 @@ func printSessionHelp() {
 	fmt.Println("  gograph session end [session_id]                 - Ends the selected (or named) audit session")
 	fmt.Println("  gograph session audit [session_id]               - Audits and scores agent compliance & success")
 	fmt.Println("  gograph session cleanup                          - Ends stale sessions, then moves inactive logs into .gograph/_to_delete/")
+	fmt.Println("  Session words: " + session.SessionWordRule + ".")
 	fmt.Println("  Abandoned sessions expire automatically: every command first ends other callers' CLI sessions idle")
 	fmt.Println("  past GOGRAPH_SESSION_IDLE_LIMIT (default 2h; 0 or off disables) and sessions of exited MCP servers.")
 }
@@ -98,13 +105,13 @@ func printSessionVerbHelp(verb string) bool {
 	switch verb {
 	case "create":
 		usage = "create [unique_identifier_word] [-i \"<task>\"]"
-		description = "Start an independent caller audit session. Returns an ID to pass as --session-id or GOGRAPH_SESSION. Other callers may create concurrently. With -i, the text becomes the session's default intention: calls in the session that omit --intention use it."
+		description = "Start an independent caller audit session. Returns an ID to pass as --session-id or GOGRAPH_SESSION. Other callers may create concurrently. With -i, the text becomes the session's default intention: calls in the session that omit --intention use it. Note: " + session.SessionWordRule + "; create prints the stored word when it differs."
 	case "end":
 		usage = "end"
 		description = "End only the selected caller's session; refuses unselected callers while another session is active."
 	case "audit":
 		usage = "audit [session_id] [--json]"
-		description = "Audit and score the selected session, or the latest session when omitted."
+		description = "Audit and score the selected session, or the latest session when omitted. A creation word (as typed to create, hyphens included) grades all sessions created with it."
 		options = "  --json        Print the native structured audit result.\n"
 	case "cleanup":
 		usage = "cleanup"

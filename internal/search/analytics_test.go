@@ -591,6 +591,20 @@ func TestUsages_CaseInsensitive(t *testing.T) {
 	}
 }
 
+func TestWithoutTestFilesDropsTestRows(t *testing.T) {
+	rows := []search.Result{
+		{Name: "prod", File: "internal/app/server.go"},
+		{Name: "test", File: "internal/app/server_test.go"},
+	}
+	kept := search.WithoutTestFiles(rows)
+	if len(kept) != 1 || kept[0].Name != "prod" {
+		t.Fatalf("WithoutTestFiles = %+v, want only the production row", kept)
+	}
+	if len(rows) != 2 || rows[1].Name != "test" {
+		t.Fatalf("WithoutTestFiles changed its input: %+v", rows)
+	}
+}
+
 func TestUsages_NotFound(t *testing.T) {
 	g := buildUsagesGraph()
 	results := search.Usages(g, "NonExistentType")

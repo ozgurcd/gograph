@@ -2070,8 +2070,9 @@ func initNewTools(
 
 	// Tool: gograph_usages
 	usagesTool := mcp.NewTool("gograph_usages",
-		mcp.WithDescription("Find every place a named Go type appears in function parameter lists, return type signatures, struct field or interface method declarations, and composite-literal construction. WHEN TO USE: Before changing an interface or type definition — see the consumption and construction blast radius. NOT TO USE: For call sites of a function (use gograph_callers); use gograph_literals when only struct Foo{...} initialization sites are needed; for all transitive callers use gograph_impact. Also answers struct fields: 'Type.Field', 'pkg.Type.Field', or a bare field name returns the declaration plus every field_read, field_write, field_address, and field_literal site, attributed to the declaring struct so promoted fields resolve; typed rows come from precise builds of production packages, while AST graphs return labelled name-only possible_field_use rows. RETURNS: File paths and line locations where the type or field appears; empty when the type is not referenced."),
+		mcp.WithDescription("Find every place a named Go type appears in function parameter lists, return type signatures, struct field or interface method declarations, and composite-literal construction. WHEN TO USE: Before changing an interface or type definition. NOT TO USE: For call sites of a function (use gograph_callers); use gograph_literals when only struct Foo{...} initialization sites are needed; for all transitive callers use gograph_impact. Also answers struct fields: 'Type.Field', 'pkg.Type.Field', or a bare field name returns the declaration plus every field_read, field_write, field_address, and field_literal site, attributed to the declaring struct so promoted fields resolve; typed rows come from precise builds of production packages, while AST graphs return labelled name-only possible_field_use rows. RETURNS: File and line of each place the type or field appears."),
 		mcp.WithString("type", mcp.Required(), mcp.Description("The type name (e.g., 'AuthService') or struct field ('Config.Limit', or a bare field name) to search for")),
+		mcp.WithBoolean("no_tests", mcp.Description("Drop test-file rows (CLI --no-tests)")),
 	)
 	addTool(usagesTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		g := graphForRequest(ctx)
@@ -2084,6 +2085,9 @@ func initNewTools(
 			return mcp.NewToolResultError("type must be a non-empty string"), nil
 		}
 		results := search.Usages(g, typeName)
+		if noTests, _ := args["no_tests"].(bool); noTests {
+			results = search.WithoutTestFiles(results)
+		}
 		return formatResults(g, results), nil
 	})
 
@@ -2999,7 +3003,7 @@ func initNewTools(
 	// Tool: gograph_session_create
 	sessionCreateTool := mcp.NewTool("gograph_session_create",
 		mcp.WithDescription("Start a telemetry audit session for tracking agent compliance and tool success metrics. Writes only regular, repository-confined session state under .gograph/sessions and refuses linked storage; MCP annotations mark it mutating and non-idempotent. No prerequisites once the MCP server is running. WHEN TO USE: Call once at the start of a multi-step coding task to track your work. Pass the returned ID as session_id on this caller's later requests. An intention given here becomes the session's default: later calls that omit intention use it. Independent callers may create alongside other active sessions. RETURNS: Message with the caller session ID."),
-		mcp.WithString("custom_word", mcp.Description("Optional custom word prefix to incorporate in the timestamped session ID (e.g. 'implement_feature')")),
+		mcp.WithString("custom_word", mcp.Description("Optional word prefix for the session ID; only letters, digits and underscores are kept ('fix-parser' becomes 'fixparser')")),
 	)
 	addTool(sessionCreateTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		args, _ := request.Params.Arguments.(map[string]any)
@@ -3015,7 +3019,14 @@ func initNewTools(
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		return mcp.NewToolResultText(fmt.Sprintf("Session %q successfully created and activated.", sessionID)), nil
+		message := fmt.Sprintf("Session %q successfully created and activated.", sessionID)
+		if cleaned := session.CleanSessionWord(customWord); cleaned != customWord {
+			if cleaned == "" {
+				cleaned = "session"
+			}
+			message += fmt.Sprintf(" Note: the word %q was stored as %q (%s).", customWord, cleaned, session.SessionWordRule)
+		}
+		return mcp.NewToolResultText(message), nil
 	})
 
 	// Tool: gograph_session_end

@@ -1212,6 +1212,9 @@ func runBuild(args []string) int {
 		fmt.Printf("  graph is current for this source and build context; nothing written (--force rebuilds): %s\n", filepath.Join(absRoot, graphFile))
 		return 0
 	}
+	if note := droppedTagsNote(previous, options.Tags); note != "" {
+		fmt.Fprintln(os.Stderr, note)
+	}
 	g, err := buildGraphWithConfig(absRoot, buildConfig, configErr, previous)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error building graph: %v\n", err)
@@ -3987,7 +3990,8 @@ INDEXING
                              enrichment fails, after safely publishing or retaining
                              the diagnostic artifact for inspection.
                              --tags selects a comma-separated tagged build context,
-                             replacing GOFLAGS -tags; omission preserves GOFLAGS.
+                             replacing GOFLAGS -tags; omission preserves GOFLAGS
+                             and notes tags the replaced graph had.
                              --memory-mode=low prioritizes lower heap use through aggressive GC and
                              phase-boundary reclamation without changing precision.
                              --max-memory=<size> (for example 1GiB) adds a
@@ -4225,7 +4229,7 @@ INTERFACES & TYPES
                              Labels: discarded, assigned, partially_ignored, returned, passed.
                              Run before changing a return signature — finds callers that silently
                              discard a value that will carry different semantics after the change.
-  usages <type>              Find every place a type is referenced in a function signature
+  usages <type> [--no-tests] Find every place a type is referenced in a function signature
                              (param or return type), struct field, interface method signature,
                              or composite-literal construction. Use 'literals <type>' when
                              only Foo{...} sites are needed.
@@ -4556,7 +4560,7 @@ AGENT INTEGRATION
                              diagnosed as stale instead of silently served.
   session <action> [word]    Manage telemetry & audit sessions. Actions:
                              - create [unique_word] [-i "<task>"]: Starts an audit session;
-                               -i sets the default intention for its calls.
+                               -i sets the default intention. The word keeps [A-Za-z0-9_].
                              - end: Ends the active session.
                              - audit [session_id|word]: Audits and scores agent compliance &
                                success; a creation word grades all its sessions together.
@@ -6315,14 +6319,29 @@ func runConstructors(args []string) int {
 }
 
 func runUsages(args []string) int {
+	includeTests := true
+	var terms []string
+	for _, a := range args {
+		if a == "--no-tests" {
+			includeTests = false
+		} else if strings.HasPrefix(a, "-") {
+			return failCommandf("usages", "unknown flag: %s (usage: gograph usages <TypeName> [--no-tests])", a)
+		} else {
+			terms = append(terms, a)
+		}
+	}
+	args = terms
 	if !hasSingleTarget(args) {
-		return failCommand("usages", "usage: gograph usages <TypeName>")
+		return failCommand("usages", "usage: gograph usages <TypeName> [--no-tests]")
 	}
 	g, err := loadGraph(".")
 	if err != nil {
 		return failCommand("usages", err.Error())
 	}
 	results := search.Usages(g, args[0])
+	if !includeTests {
+		results = search.WithoutTestFiles(results)
+	}
 	if jsonMode {
 		return PrintJSON(okEnvelope("usages", args[0], results, len(results)))
 	}

@@ -110,3 +110,25 @@ func TestCLIQueriesRefreshStaleGraphWithRecordedSettings(t *testing.T) {
 		t.Fatalf("another caller's session must block the refresh:\n%s", stderr)
 	}
 }
+
+func TestDroppedTagsNoteNamesTheRecordedTags(t *testing.T) {
+	t.Setenv("GOFLAGS", "")
+	tagged := &graph.Graph{Build: &graph.BuildMetadata{Selection: &graph.BuildSelection{BuildTags: []string{"integration"}}}}
+	note := droppedTagsNote(tagged, nil)
+	if !strings.Contains(note, "--tags=integration") {
+		t.Fatalf("note = %q, want the recorded tags named", note)
+	}
+	if got := droppedTagsNote(tagged, []string{"integration"}); got != "" {
+		t.Fatalf("explicit --tags must not warn: %q", got)
+	}
+	if got := droppedTagsNote(&graph.Graph{Build: &graph.BuildMetadata{Selection: &graph.BuildSelection{}}}, nil); got != "" {
+		t.Fatalf("an untagged previous graph must not warn: %q", got)
+	}
+	if got := droppedTagsNote(nil, nil); got != "" {
+		t.Fatalf("no previous graph must not warn: %q", got)
+	}
+	t.Setenv("GOFLAGS", "-tags=integration")
+	if got := droppedTagsNote(tagged, nil); got != "" {
+		t.Fatalf("GOFLAGS -tags selects the tags; no warning: %q", got)
+	}
+}

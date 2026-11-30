@@ -97,6 +97,23 @@ func refreshStaleLoadedGraph(g *graph.Graph) *graph.Graph {
 	return refreshed
 }
 
+// droppedTagsNote warns when an explicit build without --tags (and without
+// GOFLAGS -tags) replaces a graph recorded with build tags: the new graph
+// leaves out the files those tags selected. Automatic refreshes keep the
+// recorded tags; an explicit build follows its own flags.
+func droppedTagsNote(previous *graph.Graph, requested []string) string {
+	if len(requested) > 0 || previous == nil || previous.Build == nil || previous.Build.Selection == nil ||
+		search.GOFLAGSSetsBuildTags(os.Getenv("GOFLAGS")) {
+		return ""
+	}
+	tags := previous.Build.Selection.BuildTags
+	if len(tags) == 0 {
+		return ""
+	}
+	joined := strings.Join(tags, ",")
+	return fmt.Sprintf("note: the previous graph was built with --tags=%s; this build uses no tags, so files that need them are left out. Pass --tags=%s to keep them.", joined, joined)
+}
+
 // autoRefreshBuildArgs repeats the recorded build: precise when the graph
 // asked for precision, the recorded tags unless --tags or GOFLAGS selects
 // them, and the recorded excluded directories.

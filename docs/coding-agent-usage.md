@@ -1233,7 +1233,7 @@ its CLI operation:
 `gograph` includes a high-fidelity workflow logging and session tracking engine. This system allows developers, teams, and CI/CD pipelines to audit agent behaviors, ensure compliance with agent workflow rules, and track command success/failure telemetry.
 
 ### 1. Activating a Session
-A session is started using the `session create` subcommand. You can supply an optional custom word which will be incorporated into the session ID along with a timestamp:
+A session is started using the `session create` subcommand. You can supply an optional custom word which will be incorporated into the session ID along with a timestamp. The word keeps only letters, digits, and underscores; other characters are dropped (`fix-parser` is stored as `fixparser`), `create` prints a note naming the stored word when it differs, and `session audit fix-parser` still finds its sessions:
 ```sh
 gograph session create implement_refactor
 # Output: Session "implement_refactor_20260530_200840" successfully created and activated.

@@ -384,3 +384,23 @@ func TestTestMemoryRefusesExternalServicesButNotHTTPTest(t *testing.T) {
 		t.Fatalf("--trust-env accepts external services: code=%d out=%s", code, out)
 	}
 }
+
+func TestCollectTestOutcomesEchoesBuildDiagnostics(t *testing.T) {
+	events := `{"ImportPath":"example.com/x [example.com/x.test]","Action":"build-output","Output":"# example.com/x [example.com/x.test]\n"}
+{"ImportPath":"example.com/x [example.com/x.test]","Action":"build-output","Output":"./a.go:3:23: undefined: missingName\n"}
+{"ImportPath":"example.com/x [example.com/x.test]","Action":"build-fail"}
+{"Action":"output","Package":"example.com/x","Output":"FAIL\texample.com/x [build failed]\n"}
+{"Action":"fail","Package":"example.com/x"}
+`
+	var echo strings.Builder
+	outcomes, err := collectTestOutcomes(strings.NewReader(events), &echo, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(echo.String(), "./a.go:3:23: undefined: missingName") {
+		t.Fatalf("compiler diagnostic was not echoed:\n%s", echo.String())
+	}
+	if o := outcomes["example.com/x"]; o == nil || !o.packageFailed {
+		t.Fatalf("package failure not recorded: %+v", outcomes)
+	}
+}
