@@ -49,6 +49,21 @@ func TestMakeVulnerabilityChecksUseFreshExplicitInputs(t *testing.T) {
 	if strings.Contains(release, "grype-contract dir:.") || strings.Contains(release, "file:dist/") || strings.Contains(release, "scan-release-artifacts") {
 		t.Fatalf("release vulnerability gate scans ambient repository artifacts:\n%s", release)
 	}
+
+	prebuilt := dryRunMake(t, makePath, repositoryRoot,
+		"release-goreleaser-check",
+		"MCPB_PREBUILT=1",
+		"MCPB_OUTPUT="+output,
+		"GRYPE=grype-contract",
+	)
+	if strings.Contains(prebuilt, "cmd/mcpb-release build ") {
+		t.Fatalf("MCPB_PREBUILT=1 unexpectedly rebuilt MCP bundles:\n%s", prebuilt)
+	}
+	assertOrderedText(t, prebuilt,
+		"cmd/mcpb-release verify ",
+		"cmd/mcpb-release smoke ",
+		"render-goreleaser",
+	)
 }
 
 // The release vulnerability gate is a GoReleaser build hook, so every binary
@@ -392,13 +407,16 @@ func TestMakeReleaseTestsDisableGoTestCache(t *testing.T) {
 	}
 
 	output := dryRunMake(t, makePath, repositoryRoot, "test", "GRYPE=grype-contract")
-	for _, command := range []string{
-		"go test -count=1 -v ./...",
-		"go test -count=1 -race ./...",
-	} {
-		if !strings.Contains(output, command) {
-			t.Fatalf("make test is missing %q:\n%s", command, output)
-		}
+	if !strings.Contains(output, "go test -count=1 -race ./...") {
+		t.Fatalf("make test is missing %q:\n%s", "go test -count=1 -race ./...", output)
+	}
+	if strings.Contains(output, "go test -count=1 -v ./...") {
+		t.Fatalf("make test should not run a duplicate non-race pass:\n%s", output)
+	}
+
+	quick := dryRunMake(t, makePath, repositoryRoot, "test-quick")
+	if !strings.Contains(quick, "go test -count=1 ./...") {
+		t.Fatalf("make test-quick is missing %q:\n%s", "go test -count=1 ./...", quick)
 	}
 }
 

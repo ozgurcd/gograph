@@ -15,7 +15,7 @@ override STATICCHECK_VERSION := v0.8.2
 override GOLANGCI_LINT_VERSION := v2.14.0
 override GOVULNCHECK_VERSION := v1.3.0
 
-.PHONY: build test race verify benchmark format-check lint staticcheck govulncheck vulnerability-check release-artifact-vulnerability-check run-build clean bump-patch bump-minor bump-major install release release-dry-run release-verify release-go-check release-goreleaser-check mcpb-build mcpb-verify mcpb-smoke mcpb-check docs-check
+.PHONY: build test test-quick race verify benchmark format-check lint staticcheck govulncheck vulnerability-check release-artifact-vulnerability-check run-build clean bump-patch bump-minor bump-major install release release-dry-run release-verify release-go-check release-goreleaser-check mcpb-build mcpb-verify mcpb-smoke mcpb-check docs-check
 
 build:
 	$(eval VERSION := $(shell grep '^current_version' .bumpversion.cfg | awk '{print $$3}'))
@@ -47,7 +47,13 @@ release-go-check:
 # builds, so the snapshot is also the release artifact vulnerability gate. The
 # hook runs once per target in parallel and never updates the database, so the
 # database is refreshed once here first.
-release-goreleaser-check: mcpb-check
+ifeq ($(MCPB_PREBUILT),1)
+MCPB_GORELEASER_PREREQ := mcpb-verify mcpb-smoke
+else
+MCPB_GORELEASER_PREREQ := mcpb-check
+endif
+
+release-goreleaser-check: $(MCPB_GORELEASER_PREREQ)
 	go run ./cmd/mcpb-release render-goreleaser --repository-root . --input .goreleaser.yaml --output "$(MCPB_OUTPUT)/.goreleaser.snapshot.yaml" --mcpb-output "$(MCPB_OUTPUT)" --dist "$(RELEASE_DIST)"
 	$(GRYPE) db update
 	GRYPE="$(GRYPE)" go run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION) release --snapshot --clean --skip=publish --config "$(MCPB_OUTPUT)/.goreleaser.snapshot.yaml"
@@ -83,10 +89,11 @@ govulncheck:
 race:
 	go test -count=1 -race ./...
 
+test-quick:
+	go test -count=1 ./...
+
 test: format-check vulnerability-check
-	@echo "Running all unit tests and e2e integration tests..."
-	go test -count=1 -v ./...
-	@echo "Running race detector..."
+	@echo "Running all unit tests and e2e integration tests with race detector..."
 	go test -count=1 -race ./...
 	@echo "Running linter..."
 	$(MAKE) --no-print-directory lint
@@ -134,10 +141,10 @@ clean:
 	rm -rf $(BUILD_DIR) $(MCPB_OUTPUT)
 
 bump-patch:
-	bump2version --no-commit patch --allow-dirty
+	go run ./cmd/mcpb-release prepare --repository-root . --bump patch
 
 bump-minor:
-	bump2version --no-commit minor --allow-dirty
+	go run ./cmd/mcpb-release prepare --repository-root . --bump minor
 
 bump-major:
-	bump2version --no-commit major --allow-dirty
+	go run ./cmd/mcpb-release prepare --repository-root . --bump major

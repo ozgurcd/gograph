@@ -1,0 +1,487 @@
+name: 'gograph Go Architecture Gates'
+description: 'Enforce Go package boundaries, complexity ceilings, security-flow rules, API drift, and PR blast-radius summaries.'
+author: 'ozgurcd'
+branding:
+  icon: 'layers'
+  color: 'blue'
+
+inputs:
+  version:
+    description: 'gograph release tag to install (for example v1.7.30). Defaults to the action ref tag or latest release.'
+    required: false
+    default: ''
+  binary-path:
+    description: 'Path to an existing gograph executable. Skips release download when set.'
+    required: false
+    default: ''
+  working-directory:
+    description: 'Go repository or module directory to analyze.'
+    required: false
+    default: '.'
+  precise:
+    description: 'Run type-checked --precise call-graph analysis.'
+    required: false
+    default: 'true'
+  strict:
+    description: 'Pass --strict with --precise so type-check fallback fails closed.'
+    required: false
+    default: 'true'
+  tags:
+    description: 'Comma-separated Go build tags passed to --tags.'
+    required: false
+    default: ''
+  exclude-dirs:
+    description: 'Comma-separated repository-relative directories passed to --exclude-dirs.'
+    required: false
+    default: ''
+  base-ref:
+    description: 'Git base ref for PR delta analysis (--since). Auto-detected on pull_request events when empty.'
+    required: false
+    default: ''
+  gates:
+    description: 'Comma-separated gates to enforce: auto, none, or any of gate,boundaries,check,flow,api.'
+    required: false
+    default: 'auto'
+  boundaries-config:
+    description: 'Optional repository-confined config path for gograph boundaries --config.'
+    required: false
+    default: ''
+  check-config:
+    description: 'Optional repository-confined config path for gograph check --config.'
+    required: false
+    default: ''
+  flow-config:
+    description: 'Optional repository-confined config path for gograph flow --config.'
+    required: false
+    default: ''
+  fail-on-flow:
+    description: 'Fail the action when gograph flow reports untrusted-data paths or an incomplete budget.'
+    required: false
+    default: 'true'
+  detect-tests:
+    description: 'Compute runnable go test selection lines since base-ref into the go-test-pattern output.'
+    required: false
+    default: 'false'
+  summary:
+    description: 'Append PR review and blast-radius Markdown to GITHUB_STEP_SUMMARY.'
+    required: false
+    default: 'true'
+
+outputs:
+  gate-status:
+    description: 'Overall gate result: passed or failed.'
+    value: ${{ steps.run.outputs.gate-status }}
+  api-breaking:
+    description: 'Whether breaking Go API changes were detected: true, false, or skipped.'
+    value: ${{ steps.run.outputs.api-breaking }}
+  go-test-pattern:
+    description: 'Runnable go test lines for packages affected since base-ref when detect-tests is true.'
+    value: ${{ steps.run.outputs.go-test-pattern }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install and run gograph
+      id: run
+      shell: bash
+      env:
+        ACTION_REF: ${{ github.action_ref }}
+        EVENT_NAME: ${{ github.event_name }}
+        PR_BASE_REF: ${{ github.base_ref }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_BINARY_PATH: ${{ inputs.binary-path }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_PRECISE: ${{ inputs.precise }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_TAGS: ${{ inputs.tags }}
+        INPUT_EXCLUDE_DIRS: ${{ inputs.exclude-dirs }}
+        INPUT_BASE_REF: ${{ inputs.base-ref }}
+        INPUT_GATES: ${{ inputs.gates }}
+        INPUT_BOUNDARIES_CONFIG: ${{ inputs.boundaries-config }}
+        INPUT_CHECK_CONFIG: ${{ inputs.check-config }}
+        INPUT_FLOW_CONFIG: ${{ inputs.flow-config }}
+        INPUT_FAIL_ON_FLOW: ${{ inputs.fail-on-flow }}
+        INPUT_DETECT_TESTS: ${{ inputs.detect-tests }}
+        INPUT_SUMMARY: ${{ inputs.summary }}
+      run: |
+        set -euo pipefail
+        unset GOGRAPH_SESSION
+
+        sha256_file() {
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$1" | awk '{print $1}'
+          else
+            shasum -a 256 "$1" | awk '{print $1}'
+          fi
+        }
+
+        escape_annotation() {
+          local s="$1"
+          s="${s//%/%25}"
+          s="${s//$'\r'/%0D}"
+          s="${s//$'\n'/%0A}"
+          printf '%s' "$s"
+        }
+
+        GOGRAPH_BIN=""
+        if [[ -n "$INPUT_BINARY_PATH" ]]; then
+          if [[ ! -x "$INPUT_BINARY_PATH" ]]; then
+            echo "::error::binary-path is not executable: $INPUT_BINARY_PATH" >&2
+            exit 1
+          fi
+          bin_dir="$(cd "$(dirname "$INPUT_BINARY_PATH")" && pwd)"
+          GOGRAPH_BIN="${bin_dir}/$(basename "$INPUT_BINARY_PATH")"
+        else
+          os_raw="$(uname -s)"
+          case "$os_raw" in
+            Linux)  os_title="Linux" ;;
+            Darwin) os_title="Darwin" ;;
+            *)
+              echo "::error::Unsupported runner OS '${os_raw}'. gograph publishes Linux and Darwin binaries only." >&2
+              exit 1
+              ;;
+          esac
+
+          arch_raw="$(uname -m)"
+          case "$arch_raw" in
+            x86_64|amd64)  arch_name="x86_64" ;;
+            arm64|aarch64) arch_name="arm64" ;;
+            *)
+              echo "::error::Unsupported runner architecture '${arch_raw}'." >&2
+              exit 1
+              ;;
+          esac
+
+          resolved_tag="$INPUT_VERSION"
+          if [[ -n "$resolved_tag" && "$resolved_tag" != v* ]]; then
+            resolved_tag="v${resolved_tag}"
+          fi
+          if [[ -z "$resolved_tag" && "$ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+            resolved_tag="$ACTION_REF"
+          fi
+          if [[ -z "$resolved_tag" ]]; then
+            effective_url="$(curl --fail --location --silent --show-error -o /dev/null -w '%{url_effective}' "https://github.com/ozgurcd/gograph/releases/latest")"
+            resolved_tag="${effective_url##*/}"
+          fi
+          if [[ ! "$resolved_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid gograph release version '${resolved_tag}' (expected vX.Y.Z)." >&2
+            exit 1
+          fi
+
+          cache_base="${RUNNER_TOOL_CACHE:-${RUNNER_TEMP:-/tmp}}"
+          cache_root="${cache_base}/gograph/${resolved_tag}/${os_title}_${arch_name}"
+          GOGRAPH_BIN="${cache_root}/gograph"
+          if [[ ! -x "$GOGRAPH_BIN" ]]; then
+            mkdir -p "$cache_root"
+            asset="gograph_${os_title}_${arch_name}.tar.gz"
+            base_url="https://github.com/ozgurcd/gograph/releases/download/${resolved_tag}"
+            tmp_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/gograph-dl.XXXXXX")"
+            curl --fail --location --silent --show-error "${base_url}/checksums.txt" --output "${tmp_dir}/checksums.txt"
+            curl --fail --location --silent --show-error "${base_url}/${asset}" --output "${tmp_dir}/${asset}"
+
+            expected_sha="$(awk -v name="$asset" '$2 == name { print $1 }' "${tmp_dir}/checksums.txt")"
+            if [[ ! "$expected_sha" =~ ^[a-f0-9]{64}$ ]]; then
+              echo "::error::Asset '${asset}' missing or invalid in checksums.txt for ${resolved_tag}." >&2
+              rm -rf "$tmp_dir"
+              exit 1
+            fi
+            actual_sha="$(sha256_file "${tmp_dir}/${asset}")"
+            if [[ "$actual_sha" != "$expected_sha" ]]; then
+              echo "::error::SHA-256 mismatch for ${asset}: expected ${expected_sha}, got ${actual_sha}." >&2
+              rm -rf "$tmp_dir"
+              exit 1
+            fi
+
+            tar -xzf "${tmp_dir}/${asset}" -C "$cache_root" gograph
+            chmod +x "$GOGRAPH_BIN"
+            rm -rf "$tmp_dir"
+          fi
+        fi
+
+        "$GOGRAPH_BIN" version
+
+        cd "$INPUT_WORKING_DIRECTORY"
+
+        build_args=("build" ".")
+        if [[ "$INPUT_PRECISE" == "true" ]]; then
+          build_args+=("--precise")
+          if [[ "$INPUT_STRICT" == "true" ]]; then
+            build_args+=("--strict")
+          fi
+        fi
+        if [[ -n "$INPUT_TAGS" ]]; then
+          build_args+=("--tags=${INPUT_TAGS}")
+        fi
+        if [[ -n "$INPUT_EXCLUDE_DIRS" ]]; then
+          build_args+=("--exclude-dirs=${INPUT_EXCLUDE_DIRS}")
+        fi
+
+        echo "::group::gograph ${build_args[*]}"
+        "$GOGRAPH_BIN" "${build_args[@]}"
+        echo "::endgroup::"
+
+        BASE_REF="$INPUT_BASE_REF"
+        if [[ -z "$BASE_REF" && "$EVENT_NAME" == "pull_request" && -n "$PR_BASE_REF" ]]; then
+          if [[ ! "$PR_BASE_REF" =~ ^[A-Za-z0-9._/~^-]+$ ]]; then
+            echo "::warning::Skipping unsafe base branch name '${PR_BASE_REF}'."
+          else
+            if ! git rev-parse --verify --quiet "refs/remotes/origin/${PR_BASE_REF}^{commit}" >/dev/null; then
+              git fetch --no-tags --depth=1 origin "${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}" || true
+            fi
+            if git rev-parse --verify --quiet "refs/remotes/origin/${PR_BASE_REF}^{commit}" >/dev/null; then
+              BASE_REF="origin/${PR_BASE_REF}"
+            fi
+          fi
+        fi
+        if [[ -n "$BASE_REF" && ! "$BASE_REF" =~ ^[A-Za-z0-9._/~^-]+$ ]]; then
+          echo "::error::base-ref contains unsupported characters: ${BASE_REF}" >&2
+          exit 1
+        fi
+
+        run_gate=false
+        run_boundaries=false
+        run_check=false
+        run_flow=false
+        run_api=false
+
+        IFS=',' read -r -a raw_gates <<< "$INPUT_GATES"
+        for item in ${raw_gates[@]+"${raw_gates[@]}"}; do
+          g="${item//[[:space:]]/}"
+          case "$g" in
+            ""|"none") ;;
+            "auto")
+              if [[ -f ".gograph.yml" ]]; then
+                run_gate=true
+              fi
+              if [[ -n "$INPUT_BOUNDARIES_CONFIG" || -f "gograph/boundaries.json" ]]; then
+                run_boundaries=true
+              fi
+              if [[ -n "$INPUT_CHECK_CONFIG" || -f "gograph/checks.json" ]]; then
+                run_check=true
+              fi
+              if [[ -n "$INPUT_FLOW_CONFIG" || -f "gograph/flow.json" ]]; then
+                run_flow=true
+              fi
+              ;;
+            "gate")       run_gate=true ;;
+            "boundaries") run_boundaries=true ;;
+            "check")      run_check=true ;;
+            "flow")       run_flow=true ;;
+            "api")        run_api=true ;;
+            *)
+              echo "::error::Unknown gate '${g}' in gates '${INPUT_GATES}' (expected auto, none, gate, boundaries, check, flow, or api)." >&2
+              exit 1
+              ;;
+          esac
+        done
+
+        failures=0
+        api_breaking="skipped"
+        tmp_out="$(mktemp -d "${RUNNER_TEMP:-/tmp}/gograph-out.XXXXXX")"
+        trap 'rm -rf "$tmp_out"' EXIT
+
+        if [[ "$run_gate" == "true" ]]; then
+          echo "::group::gograph gate"
+          if ! "$GOGRAPH_BIN" gate; then
+            failures=$((failures + 1))
+          fi
+          echo "::endgroup::"
+        fi
+
+        if [[ "$run_boundaries" == "true" ]]; then
+          echo "::group::gograph boundaries"
+          b_args=("boundaries")
+          if [[ -n "$INPUT_BOUNDARIES_CONFIG" ]]; then
+            b_args+=("--config" "$INPUT_BOUNDARIES_CONFIG")
+          elif [[ -f "gograph/boundaries.json" ]]; then
+            b_args+=("--config" "gograph/boundaries.json")
+          fi
+          b_status=0
+          "$GOGRAPH_BIN" "${b_args[@]}" --json > "${tmp_out}/boundaries.json" || b_status=$?
+          if [[ "$b_status" -ne 0 ]]; then
+            failures=$((failures + 1))
+            if jq -e '.results | type == "array"' "${tmp_out}/boundaries.json" >/dev/null 2>&1; then
+              while IFS=$'\x1f' read -r file line name detail; do
+                msg="${name}: ${detail}"
+                if [[ -n "$file" && "$line" =~ ^[0-9]+$ && "$line" -gt 0 ]]; then
+                  echo "::error file=${file},line=${line},title=gograph boundary violation::${msg}"
+                elif [[ -n "$file" ]]; then
+                  echo "::error file=${file},title=gograph boundary violation::${msg}"
+                else
+                  echo "::error title=gograph boundary violation::${msg}"
+                fi
+              done < <(jq -r 'def esc: tostring | gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A") | gsub("\u001f"; " "); .results[] | [((.file // "") | esc), ((.line // 0) | tostring), ((.name // "boundary") | esc), ((.detail // "disallowed import") | esc)] | join("\u001f")' "${tmp_out}/boundaries.json")
+            else
+              cat "${tmp_out}/boundaries.json" >&2 || true
+            fi
+          else
+            echo "No boundary violations found."
+          fi
+          echo "::endgroup::"
+        fi
+
+        if [[ "$run_check" == "true" ]]; then
+          echo "::group::gograph check"
+          c_args=("check")
+          if [[ -n "$INPUT_CHECK_CONFIG" ]]; then
+            c_args+=("--config" "$INPUT_CHECK_CONFIG")
+          elif [[ -f "gograph/checks.json" ]]; then
+            c_args+=("--config" "gograph/checks.json")
+          fi
+          if [[ -n "$BASE_REF" ]]; then
+            c_args+=("--since" "$BASE_REF")
+          fi
+          c_status=0
+          "$GOGRAPH_BIN" "${c_args[@]}" --json > "${tmp_out}/check.json" || c_status=$?
+          if jq -e '.results.findings | type == "array"' "${tmp_out}/check.json" >/dev/null 2>&1; then
+            while IFS=$'\x1f' read -r level check_name file line message; do
+              sev="warning"
+              if [[ "$level" == "error" ]]; then
+                sev="error"
+              fi
+              if [[ -n "$file" && "$line" =~ ^[0-9]+$ && "$line" -gt 0 ]]; then
+                echo "::${sev} file=${file},line=${line},title=gograph check (${check_name})::${message}"
+              elif [[ -n "$file" ]]; then
+                echo "::${sev} file=${file},title=gograph check (${check_name})::${message}"
+              else
+                echo "::${sev} title=gograph check (${check_name})::${message}"
+              fi
+            done < <(jq -r 'def esc: tostring | gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A") | gsub("\u001f"; " "); .results.findings[] | [((.level // "warning") | esc), ((.check // "check") | esc), ((.file // "") | esc), ((.line // 0) | tostring), ((.message // "policy finding") | esc)] | join("\u001f")' "${tmp_out}/check.json")
+          fi
+          if [[ "$c_status" -ne 0 ]]; then
+            failures=$((failures + 1))
+          else
+            echo "Policy checks passed."
+          fi
+          echo "::endgroup::"
+        fi
+
+        if [[ "$run_flow" == "true" ]]; then
+          echo "::group::gograph flow"
+          f_args=("flow" "--no-tests")
+          if [[ -n "$INPUT_FLOW_CONFIG" ]]; then
+            f_args+=("--config" "$INPUT_FLOW_CONFIG")
+          elif [[ -f "gograph/flow.json" ]]; then
+            f_args+=("--config" "gograph/flow.json")
+          fi
+          f_status=0
+          "$GOGRAPH_BIN" "${f_args[@]}" --json > "${tmp_out}/flow.json" || f_status=$?
+          flow_count="$(jq -r '.count // 0' "${tmp_out}/flow.json" 2>/dev/null || echo 0)"
+          flow_sev="error"
+          if [[ "$INPUT_FAIL_ON_FLOW" != "true" ]]; then
+            flow_sev="warning"
+          fi
+          if [[ "$flow_count" -gt 0 ]]; then
+            while IFS=$'\x1f' read -r sev conf sink_file sink_line sink_fn src_fn; do
+              msg="[${sev}/${conf}] untrusted data from ${src_fn} reaches ${sink_fn}"
+              if [[ -n "$sink_file" && "$sink_line" =~ ^[0-9]+$ && "$sink_line" -gt 0 ]]; then
+                echo "::${flow_sev} file=${sink_file},line=${sink_line},title=gograph security flow::${msg}"
+              elif [[ -n "$sink_file" ]]; then
+                echo "::${flow_sev} file=${sink_file},title=gograph security flow::${msg}"
+              else
+                echo "::${flow_sev} title=gograph security flow::${msg}"
+              fi
+            done < <(jq -r 'def esc: tostring | gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A") | gsub("\u001f"; " "); .results[]? | [((.severity // "medium") | esc), ((.confidence // "possible") | esc), ((.sink.file // "") | esc), ((.sink.line // 0) | tostring), ((.sink.function // "sink") | esc), ((.source.function // "source") | esc)] | join("\u001f")' "${tmp_out}/flow.json")
+          fi
+          if [[ "$f_status" -ne 0 ]]; then
+            echo "::warning::gograph flow exited with status ${f_status} (incomplete analysis or error)."
+            if [[ "$INPUT_FAIL_ON_FLOW" == "true" ]]; then
+              failures=$((failures + 1))
+            fi
+          elif [[ "$flow_count" -gt 0 && "$INPUT_FAIL_ON_FLOW" == "true" ]]; then
+            failures=$((failures + 1))
+          else
+            echo "No blocking untrusted-data flows found."
+          fi
+          echo "::endgroup::"
+        fi
+
+        if [[ "$run_api" == "true" ]]; then
+          if [[ -z "$BASE_REF" ]]; then
+            echo "::warning::Skipping gograph api gate because no base-ref could be resolved."
+          else
+            echo "::group::gograph api --since ${BASE_REF}"
+            a_status=0
+            "$GOGRAPH_BIN" api --since "$BASE_REF" --json > "${tmp_out}/api.json" || a_status=$?
+            if [[ "$a_status" -ne 0 ]]; then
+              failures=$((failures + 1))
+              cat "${tmp_out}/api.json" >&2 || true
+            else
+              breaking="$(jq -r '.results.breaking_go_api // false' "${tmp_out}/api.json")"
+              if [[ "$breaking" == "true" ]]; then
+                api_breaking="true"
+                failures=$((failures + 1))
+                "$GOGRAPH_BIN" api --since "$BASE_REF" || true
+                api_msg="$(escape_annotation "Breaking Go API changes detected since ${BASE_REF}.")"
+                echo "::error title=gograph API drift::${api_msg}"
+              else
+                api_breaking="false"
+                echo "No breaking Go API changes since ${BASE_REF}."
+              fi
+            fi
+            echo "::endgroup::"
+          fi
+        fi
+
+        go_test_lines=""
+        if [[ "$INPUT_DETECT_TESTS" == "true" && -n "$BASE_REF" ]]; then
+          go_test_lines="$("$GOGRAPH_BIN" tests --since "$BASE_REF" --format go-test 2>/dev/null || true)"
+        fi
+
+        if [[ "$INPUT_SUMMARY" == "true" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          {
+            echo "## gograph Architecture Report"
+            echo ""
+            if [[ -n "$BASE_REF" ]]; then
+              if review_md="$("$GOGRAPH_BIN" review --since "$BASE_REF" 2>/dev/null)" && [[ -n "$review_md" ]]; then
+                echo "<details open><summary><strong>Change Review (<code>--since ${BASE_REF}</code>)</strong></summary>"
+                echo ""
+                echo '```text'
+                printf '%s\n' "$review_md"
+                echo '```'
+                echo "</details>"
+                echo ""
+              fi
+              if impact_md="$("$GOGRAPH_BIN" impact --since "$BASE_REF" 2>/dev/null)" && [[ -n "$impact_md" ]]; then
+                echo "<details><summary><strong>Transitive Blast Radius (<code>--since ${BASE_REF}</code>)</strong></summary>"
+                echo ""
+                echo '```text'
+                printf '%s\n' "$impact_md"
+                echo '```'
+                echo "</details>"
+                echo ""
+              fi
+            else
+              if summary_md="$("$GOGRAPH_BIN" summary 2>/dev/null)" && [[ -n "$summary_md" ]]; then
+                echo "<details><summary><strong>Repository Architecture Summary</strong></summary>"
+                echo ""
+                echo '```text'
+                printf '%s\n' "$summary_md"
+                echo '```'
+                echo "</details>"
+                echo ""
+              fi
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+          eof="GOGRAPH_EOF_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+          {
+            echo "api-breaking=${api_breaking}"
+            echo "go-test-pattern<<${eof}"
+            if [[ -n "$go_test_lines" ]]; then
+              printf '%s\n' "$go_test_lines"
+            fi
+            echo "${eof}"
+            if [[ "$failures" -eq 0 ]]; then
+              echo "gate-status=passed"
+            else
+              echo "gate-status=failed"
+            fi
+          } >> "$GITHUB_OUTPUT"
+        fi
+
+        if [[ "$failures" -ne 0 ]]; then
+          exit 1
+        fi

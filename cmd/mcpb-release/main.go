@@ -83,6 +83,8 @@ func run(ctx context.Context, args []string) error {
 	switch args[0] {
 	case "auto-release":
 		return runAutoRelease(ctx, args[1:])
+	case "prepare":
+		return runPrepare(ctx, args[1:])
 	case "build":
 		return runBuild(ctx, args[1:])
 	case "verify":
@@ -145,17 +147,9 @@ func runVerify(args []string) error {
 		return err
 	}
 
-	doc, _, err := readServerDocument(*serverPath)
+	artifacts, err := verifyInputsWithArtifacts(*version, *input, *serverPath)
 	if err != nil {
 		return err
-	}
-	expected, err := validateServerPackages(doc, *version)
-	if err != nil {
-		return err
-	}
-	artifacts, err := mcpbundle.VerifyAllHashes(*input, *version, expected)
-	if err != nil {
-		return fmt.Errorf("verify bundles: %w", err)
 	}
 	for _, artifact := range artifacts {
 		if _, err := fmt.Fprintf(os.Stdout, "verified %s\n", artifact.Name); err != nil {
@@ -163,6 +157,27 @@ func runVerify(args []string) error {
 		}
 	}
 	return nil
+}
+
+func verifyInputs(version, input, serverPath string) error {
+	_, err := verifyInputsWithArtifacts(version, input, serverPath)
+	return err
+}
+
+func verifyInputsWithArtifacts(version, input, serverPath string) ([]mcpbundle.Artifact, error) {
+	doc, _, err := readServerDocument(serverPath)
+	if err != nil {
+		return nil, err
+	}
+	expected, err := validateServerPackages(doc, version)
+	if err != nil {
+		return nil, err
+	}
+	artifacts, err := mcpbundle.VerifyAllHashes(input, version, expected)
+	if err != nil {
+		return nil, fmt.Errorf("verify bundles: %w", err)
+	}
+	return artifacts, nil
 }
 
 func runRenderServer(args []string) error {
@@ -404,6 +419,7 @@ func usageText() string {
 
 commands:
   auto-release           bump, verify, commit, tag, and atomically push a patch release
+  prepare                bump versions, promote RELEASE_NOTES.md, rebuild MCPB bundles, and update server.json
   build                  build all four deterministic MCP bundles
   verify                 validate bundle layout, targets, versions, and hashes
   render-server          render deterministic Registry metadata from bundle hashes

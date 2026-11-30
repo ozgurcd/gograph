@@ -223,7 +223,11 @@ func TestAutoReleaseFromFeatureBranchAdvancesRemoteMain(t *testing.T) {
 	gitTestCommand(t, repository.root, "fetch", "origin", "main")
 	gitTestCommand(t, repository.root, "checkout", "-b", sourceBranch, "origin/main")
 	writeTestFile(t, repository.root, "release-workflow.txt", "release from the working branch\n")
-	gitTestCommand(t, repository.root, "add", "release-workflow.txt")
+	writeTestFile(t, repository.root, releaseNotesFile, "# Release Notes\n\n## Unreleased\n\n- Release from the working branch.\n\n## v1.5.0 — 2026-01-01\n\n- Initial release.\n")
+	if err := os.Chmod(filepath.Join(repository.root, releaseNotesFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitTestCommand(t, repository.root, "add", "release-workflow.txt", releaseNotesFile)
 	gitTestCommand(t, repository.root, "commit", "-m", "build: prepare release workflow")
 
 	dependencies, calls := fakeAutoReleaseDependencies(t, repository.root)
@@ -782,6 +786,287 @@ func TestAutoReleasePreflightFailsClosed(t *testing.T) {
 	})
 }
 
+func TestPrepareReleaseNotes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("promotes Unreleased heading", func(t *testing.T) {
+		t.Parallel()
+		input := "# Release Notes\n\n## Unreleased\n\n- Added GitHub Action.\n\n## v1.5.0 — 2026-01-01\n\n- Initial.\n"
+		got, err := prepareReleaseNotes([]byte(input), "1.5.1", "2026-02-03")
+		if err != nil {
+			t.Fatalf("prepareReleaseNotes() error = %v", err)
+		}
+		want := "# Release Notes\n\n## v1.5.1 — 2026-02-03\n\n- Added GitHub Action.\n\n## v1.5.0 — 2026-01-01\n\n- Initial.\n"
+		if string(got) != want {
+			t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("idempotent when target section already exists", func(t *testing.T) {
+		t.Parallel()
+		input := "# Release Notes\n\n## v1.5.1 — 2026-02-01\n\n- Already promoted.\n\n## v1.5.0 — 2026-01-01\n\n- Initial.\n"
+		got, err := prepareReleaseNotes([]byte(input), "1.5.1", "2026-02-03")
+		if err != nil {
+			t.Fatalf("prepareReleaseNotes() error = %v", err)
+		}
+		if string(got) != input {
+			t.Fatalf("idempotent prepareReleaseNotes modified content:\n%s", got)
+		}
+	})
+
+	t.Run("rejects empty Unreleased", func(t *testing.T) {
+		t.Parallel()
+		input := "# Release Notes\n\n## Unreleased\n\n## v1.5.0 — 2026-01-01\n\n- Initial.\n"
+		if _, err := prepareReleaseNotes([]byte(input), "1.5.1", "2026-02-03"); err == nil || !strings.Contains(err.Error(), "empty") {
+			t.Fatalf("error = %v, want empty Unreleased error", err)
+		}
+	})
+
+	t.Run("rejects missing Unreleased", func(t *testing.T) {
+		t.Parallel()
+		input := "# Release Notes\n\n## v1.5.0 — 2026-01-01\n\n- Initial.\n"
+		if _, err := prepareReleaseNotes([]byte(input), "1.5.1", "2026-02-03"); err == nil || !strings.Contains(err.Error(), "must start with ## Unreleased") {
+			t.Fatalf("error = %v, want missing Unreleased error", err)
+		}
+	})
+
+	t.Run("rejects multiple Unreleased headings", func(t *testing.T) {
+		t.Parallel()
+		input := "# Release Notes\n\n## Unreleased\n\n- First.\n\n## Unreleased\n\n- Second.\n"
+		if _, err := prepareReleaseNotes([]byte(input), "1.5.1", "2026-02-03"); err == nil || !strings.Contains(err.Error(), "2 ## Unreleased") {
+			t.Fatalf("error = %v, want duplicate Unreleased error", err)
+		}
+	})
+}
+
+func TestRunPrepareWithDependencies(t *testing.T) {
+	bumps := map[string]string{
+		"patch": "1.5.1",
+		"minor": "1.6.0",
+		"major": "2.0.0",
+	}
+	for bump, wantVersion := range bumps {
+		t.Run(bump, func(t *testing.T) {
+			repository := newAutoReleaseRepository(t)
+			var output bytes.Buffer
+			calls := []string{}
+			deps := prepareDependencies{
+				stdout: &output,
+				build: func(_ context.Context, _, _, version string) ([]mcpbundle.Artifact, error) {
+					calls = append(calls, "build:"+version)
+					return []mcpbundle.Artifact{{Name: version}}, nil
+				},
+				render: func(version string, _ []mcpbundle.Artifact) ([]byte, error) {
+					calls = append(calls, "render:"+version)
+					return []byte(renderedTestServer(version)), nil
+				},
+				verify: func(version, _, _ string) error {
+					calls = append(calls, "verify:"+version)
+					return nil
+				},
+				smoke: func(_ context.Context, version, _ string) error {
+					calls = append(calls, "smoke:"+version)
+					return nil
+				},
+			}
+			err := runPrepareWithDependencies(context.Background(), prepareOptions{
+				repositoryRoot: repository.root,
+				bump:           bump,
+				date:           "2026-03-15",
+			}, deps)
+			if err != nil {
+				t.Fatalf("runPrepareWithDependencies(%s) error = %v", bump, err)
+			}
+			assertReleaseVersions(t, repository.root, wantVersion)
+			if err := requireReleaseNotesForVersion(repository.root, wantVersion); err != nil {
+				t.Fatalf("release notes validation failed: %v", err)
+			}
+			wantCalls := []string{"build:" + wantVersion, "render:" + wantVersion, "verify:" + wantVersion, "smoke:" + wantVersion}
+			if !reflect.DeepEqual(calls, wantCalls) {
+				t.Fatalf("calls = %v, want %v", calls, wantCalls)
+			}
+			wantCommit := releaseCommitMessage("1.5.0", wantVersion)
+			if !strings.Contains(output.String(), wantCommit) {
+				t.Fatalf("output = %q, want commit command containing %q", output.String(), wantCommit)
+			}
+		})
+	}
+
+	t.Run("rollback on build failure", func(t *testing.T) {
+		repository := newAutoReleaseRepository(t)
+		originals := readReleaseFiles(t, repository.root)
+		deps := prepareDependencies{
+			stdout: io.Discard,
+			build: func(context.Context, string, string, string) ([]mcpbundle.Artifact, error) {
+				return nil, errors.New("injected build failure")
+			},
+			render: func(version string, _ []mcpbundle.Artifact) ([]byte, error) {
+				return []byte(renderedTestServer(version)), nil
+			},
+			verify: func(string, string, string) error { return nil },
+			smoke:  func(context.Context, string, string) error { return nil },
+		}
+		err := runPrepareWithDependencies(context.Background(), prepareOptions{
+			repositoryRoot: repository.root,
+			bump:           "patch",
+			date:           "2026-03-15",
+		}, deps)
+		if err == nil || !strings.Contains(err.Error(), "injected build failure") {
+			t.Fatalf("error = %v, want build failure", err)
+		}
+		for name, want := range originals {
+			got, readErr := os.ReadFile(filepath.Join(repository.root, name))
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("%s was not restored after build failure", name)
+			}
+		}
+	})
+
+	t.Run("rollback on smoke failure", func(t *testing.T) {
+		repository := newAutoReleaseRepository(t)
+		originals := readReleaseFiles(t, repository.root)
+		deps := prepareDependencies{
+			stdout: io.Discard,
+			build: func(_ context.Context, _, _, version string) ([]mcpbundle.Artifact, error) {
+				return []mcpbundle.Artifact{{Name: version}}, nil
+			},
+			render: func(version string, _ []mcpbundle.Artifact) ([]byte, error) {
+				return []byte(renderedTestServer(version)), nil
+			},
+			verify: func(string, string, string) error { return nil },
+			smoke: func(context.Context, string, string) error {
+				return errors.New("injected smoke failure")
+			},
+		}
+		err := runPrepareWithDependencies(context.Background(), prepareOptions{
+			repositoryRoot: repository.root,
+			bump:           "patch",
+			date:           "2026-03-15",
+		}, deps)
+		if err == nil || !strings.Contains(err.Error(), "injected smoke failure") {
+			t.Fatalf("error = %v, want smoke failure", err)
+		}
+		for name, want := range originals {
+			got, readErr := os.ReadFile(filepath.Join(repository.root, name))
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("%s was not restored after smoke failure", name)
+			}
+		}
+	})
+}
+
+func TestAutoReleaseResumesMergedReleasePROnMain(t *testing.T) {
+	repository := newAutoReleaseRepository(t)
+	// Push feature commit to origin/main first, simulating normal PR workflow.
+	gitTestCommand(t, repository.root, "push", "origin", "main")
+
+	// Prepare release commit on a release branch.
+	gitTestCommand(t, repository.root, "checkout", "-b", "release/v1.5.1")
+	prepDeps := prepareDependencies{
+		stdout: io.Discard,
+		build: func(_ context.Context, _, _, version string) ([]mcpbundle.Artifact, error) {
+			return []mcpbundle.Artifact{{Name: version}}, nil
+		},
+		render: func(version string, _ []mcpbundle.Artifact) ([]byte, error) {
+			return []byte(renderedTestServer(version)), nil
+		},
+		verify: func(string, string, string) error { return nil },
+		smoke:  func(context.Context, string, string) error { return nil },
+	}
+	if err := runPrepareWithDependencies(context.Background(), prepareOptions{
+		repositoryRoot: repository.root,
+		bump:           "patch",
+		date:           "2026-03-15",
+	}, prepDeps); err != nil {
+		t.Fatalf("prepare release branch error = %v", err)
+	}
+	gitTestCommand(t, repository.root, "add", releaseConfigFile, releasePluginFile, releaseServerFile, releaseNotesFile)
+	gitTestCommand(t, repository.root, "commit", "-m", releaseCommitMessage("1.5.0", "1.5.1"))
+
+	// Merge the release PR onto main with a 2-parent GitHub merge commit and push main.
+	gitTestCommand(t, repository.root, "checkout", "main")
+	gitTestCommand(t, repository.root, "merge", "--no-ff", "release/v1.5.1", "-m", "Merge pull request #99 from ozgurcd/release/v1.5.1")
+	mergeCommit := gitTestOutput(t, repository.root, "rev-parse", "HEAD")
+	gitTestCommand(t, repository.root, "push", "origin", "main")
+
+	// auto-release on main must recognize the merged release PR and push annotated tag v1.5.1 at mergeCommit.
+	dependencies, calls := fakeAutoReleaseDependencies(t, repository.root)
+	if err := runAutoReleaseWithDependencies(context.Background(), autoReleaseOptions{
+		repositoryRoot: repository.root,
+		remote:         "origin",
+		branch:         "main",
+	}, dependencies); err != nil {
+		t.Fatalf("auto-release after PR merge error = %v", err)
+	}
+	if want := []string{"build", "render", "verify", "github", "registry"}; !reflect.DeepEqual(*calls, want) {
+		t.Fatalf("resume calls = %v, want %v", *calls, want)
+	}
+	if got := gitTestOutput(t, repository.root, "rev-parse", "HEAD"); got != mergeCommit {
+		t.Fatalf("HEAD moved to %s, want merge commit %s", got, mergeCommit)
+	}
+	if got := gitTestOutput(t, repository.root, "cat-file", "-t", "refs/tags/v1.5.1"); got != "tag" {
+		t.Fatalf("v1.5.1 object type = %q, want annotated tag", got)
+	}
+	if got := gitTestOutput(t, repository.bare, "rev-parse", "refs/tags/v1.5.1^{commit}"); got != mergeCommit {
+		t.Fatalf("remote tag v1.5.1 commit = %s, want merge commit %s", got, mergeCommit)
+	}
+	if got := gitTestOutput(t, repository.bare, "rev-parse", "refs/heads/main"); got != mergeCommit {
+		t.Fatalf("remote main = %s, want merge commit %s", got, mergeCommit)
+	}
+}
+
+func TestAutoReleaseResumesSquashMergedThreeFilePR(t *testing.T) {
+	repository := newAutoReleaseRepository(t)
+	// Pre-promote RELEASE_NOTES.md in a prior commit so the bump commit only changes 3 files.
+	writeTestFile(t, repository.root, releaseNotesFile, "# Release Notes\n\n## v1.5.1 — 2026-03-15\n\n- Pre-promoted notes.\n\n## v1.5.0 — 2026-01-01\n\n- Initial release.\n")
+	if err := os.Chmod(filepath.Join(repository.root, releaseNotesFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitTestCommand(t, repository.root, "add", releaseNotesFile)
+	gitTestCommand(t, repository.root, "commit", "-m", "docs: promote release notes for v1.5.1")
+
+	prepDeps := prepareDependencies{
+		stdout: io.Discard,
+		build: func(_ context.Context, _, _, version string) ([]mcpbundle.Artifact, error) {
+			return []mcpbundle.Artifact{{Name: version}}, nil
+		},
+		render: func(version string, _ []mcpbundle.Artifact) ([]byte, error) {
+			return []byte(renderedTestServer(version)), nil
+		},
+		verify: func(string, string, string) error { return nil },
+		smoke:  func(context.Context, string, string) error { return nil },
+	}
+	if err := runPrepareWithDependencies(context.Background(), prepareOptions{
+		repositoryRoot: repository.root,
+		bump:           "patch",
+		date:           "2026-03-15",
+	}, prepDeps); err != nil {
+		t.Fatalf("prepare error = %v", err)
+	}
+	gitTestCommand(t, repository.root, "add", releaseConfigFile, releasePluginFile, releaseServerFile, releaseNotesFile)
+	gitTestCommand(t, repository.root, "commit", "-m", releaseCommitMessage("1.5.0", "1.5.1")+" (#104)")
+	squashCommit := gitTestOutput(t, repository.root, "rev-parse", "HEAD")
+	gitTestCommand(t, repository.root, "push", "origin", "main")
+
+	dependencies, _ := fakeAutoReleaseDependencies(t, repository.root)
+	if err := runAutoReleaseWithDependencies(context.Background(), autoReleaseOptions{
+		repositoryRoot: repository.root,
+		remote:         "origin",
+		branch:         "main",
+	}, dependencies); err != nil {
+		t.Fatalf("auto-release after squash merge error = %v", err)
+	}
+	if got := gitTestOutput(t, repository.bare, "rev-parse", "refs/tags/v1.5.1^{commit}"); got != squashCommit {
+		t.Fatalf("remote tag v1.5.1 commit = %s, want squash commit %s", got, squashCommit)
+	}
+}
+
 type autoReleaseTestRepository struct {
 	root      string
 	bare      string
@@ -804,6 +1089,7 @@ func newAutoReleaseRepository(t *testing.T) autoReleaseTestRepository {
 	writeTestFile(t, root, releaseConfigFile, "[bumpversion]\ncurrent_version = 1.5.0\ncommit = False\ntag = False\n")
 	writeTestFile(t, root, releasePluginFile, "{\n  \"name\": \"gograph\",\n  \"version\": \"1.5.0\"\n}\n")
 	writeTestFile(t, root, releaseServerFile, renderedTestServer("1.5.0"))
+	writeTestFile(t, root, releaseNotesFile, "# Release Notes\n\n## v1.5.0 — 2026-01-01\n\n- Initial release.\n")
 	// These fixtures model checked-out release metadata with exact modes.
 	// WriteFile's creation mode is filtered by the launching process's umask.
 	for _, relative := range releaseOwnedPaths() {
@@ -819,7 +1105,11 @@ func newAutoReleaseRepository(t *testing.T) autoReleaseTestRepository {
 	gitTestCommand(t, root, "push", "--atomic", "-u", "origin", "main", "refs/tags/v1.5.0:refs/tags/v1.5.0")
 	gitTestCommand(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
 	writeTestFile(t, root, "feature.txt", "initial\nfeature\n")
-	gitTestCommand(t, root, "add", "feature.txt")
+	writeTestFile(t, root, releaseNotesFile, "# Release Notes\n\n## Unreleased\n\n- Add next release item.\n\n## v1.5.0 — 2026-01-01\n\n- Initial release.\n")
+	if err := os.Chmod(filepath.Join(root, releaseNotesFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitTestCommand(t, root, "add", "feature.txt", releaseNotesFile)
 	gitTestCommand(t, root, "commit", "-m", "feat: prepare release")
 	return autoReleaseTestRepository{root: root, bare: bare, startHead: gitTestOutput(t, root, "rev-parse", "HEAD")}
 }

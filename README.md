@@ -103,7 +103,7 @@ of evidence):*
 
 **Change-Scoped Test Selection and Coverage Gaps** — run `gograph tests --uncommitted --format go-test --max-depth 3` to print runnable `go test -run` commands for local changes (`--package <pkg>` narrows them to one package; stderr notes how much of a selection rests only on possible interface-dispatch paths and what `--exact-only` keeps), `gograph tests --uncommitted --skip-passed --run` to run only the tests that have not already passed on identical inputs in any checkout (each package is recorded as it finishes; `--max-time` and `--stop-on-fail` stop early; on a `--precise` graph a process start, unnamed environment read or service connection refuses only the tests that may reach it; see `gograph help test-memory`), `gograph untested --exclude-interface-methods` to list untested production paths, and `gograph uncovered --uncommitted --coverprofile cover.out` to report unexecuted changed lines.
 
-**CI Architecture and Policy Gates** — enforce package import layers (`gograph boundaries`), complexity/instability/god-object limits (`gograph gate` via `.gograph.yml`), exported API drift (`gograph api --since origin/main`), and machine-verifiable structural predicates (`gograph validate`). See the [CI Architecture Gates guide](https://gograph.identuum.ai/docs/ci-architecture-gates/).
+**CI Architecture and Policy Gates** — enforce package import layers (`gograph boundaries`), complexity/instability/god-object limits (`gograph gate` via `.gograph.yml`), exported API drift (`gograph api --since origin/main`), and machine-verifiable structural predicates (`gograph validate`), or drop the root GitHub Action (`uses: ozgurcd/gograph@v1.7.30`) directly into any Go repository workflow for checksum-verified installs, inline PR annotations, and collapsible step summaries. See the [CI Architecture Gates guide](https://gograph.identuum.ai/docs/ci-architecture-gates/).
 
 **Security Flow Triage** — `gograph flow --no-tests` traces interprocedural source-to-sink paths from HTTP requests, decoded JSON, and environment variables to SQL, process execution, filesystem, and outbound HTTP sinks, with configurable sanitizer rules in `gograph/flow.json`.
 
@@ -138,6 +138,26 @@ Query and composed-analysis commands support `--json`; `--files-only` emits dedu
 
 > Full command reference with flags and examples: [gograph.identuum.ai/docs/command-reference/](https://gograph.identuum.ai/docs/command-reference/)
 
+<details>
+<summary><strong>GitHub Action (<code>ozgurcd/gograph@v1.7.30</code>)</strong></summary>
+
+Run `gograph` architecture gates directly in GitHub Actions on Linux or macOS runners without building from source:
+
+```yaml
+- uses: ozgurcd/gograph@v1.7.30
+  id: gograph
+  with:
+    gates: 'auto,api'
+    detect-tests: 'true'
+    summary: 'true'
+```
+
+- **Checksum-verified installation:** Downloads the matching `Linux` or `Darwin` (`x86_64`/`arm64`) release archive plus `checksums.txt`, verifies SHA-256 before extraction, and caches the binary under the runner tool cache (or uses `binary-path` when supplied).
+- **Inputs:** `version`, `binary-path`, `working-directory` (`.`), `precise` (`true`), `strict` (`true`), `tags`, `exclude-dirs`, `base-ref` (auto-detected on `pull_request` events), `gates` (`auto`, `none`, or comma-separated `gate,boundaries,check,flow,api`), `boundaries-config`, `check-config`, `flow-config`, `fail-on-flow` (`true`), `detect-tests` (`false`), and `summary` (`true`).
+- **`auto` discovery:** Enables only committed configs (`.gograph.yml`, `gograph/boundaries.json`, `gograph/checks.json`, `gograph/flow.json`) or explicit `*-config` inputs and ignores untracked `.gograph/` files.
+- **Inline PR annotations & Step Summary:** Emits `::error` / `::warning` annotations from `boundaries`, `check`, `flow --no-tests`, and `api --since`, and appends collapsible `review` + `impact` (or `summary`) blocks to `GITHUB_STEP_SUMMARY`.
+- **Outputs:** `gate-status` (`passed`|`failed`), `api-breaking` (`true`|`false`|`skipped`), and `go-test-pattern` (runnable `go test` lines when `detect-tests: 'true'`).
+</details>
 <details>
 <summary><strong>Architecture Boundary Enforcement (gograph/boundaries.json)</strong></summary>
 
@@ -227,6 +247,6 @@ Full comparison: [gograph.identuum.ai/docs/comparisons/](https://gograph.identuu
 
 ## Contributing and License
 
-Pull requests welcome—see [CONTRIBUTING.md](CONTRIBUTING.md). `gograph` is MIT-licensed ([LICENSE](LICENSE)).
+Pull requests welcome—see [CONTRIBUTING.md](CONTRIBUTING.md) for local verification (`make test` / `make test-quick`) and release preparation (`make bump-patch`, `make bump-minor`, `make bump-major` via `go run ./cmd/mcpb-release prepare`). `gograph` is MIT-licensed ([LICENSE](LICENSE)).
 
 [![gograph MCP server](https://glama.ai/mcp/servers/ozgurcd/gograph/badges/score.svg)](https://glama.ai/mcp/servers/ozgurcd/gograph)

@@ -264,29 +264,28 @@ release gate, checks that the version is unpublished, and atomically pushes the
 commit and tag without incrementing the version. Do not push the prepared tag
 before this verification, reuse a published version, or move an existing tag.
 
-### Maintainer note: version bump tool
+### Release preparation (`make bump-patch`, `bump-minor`, `bump-major`)
 
-`make bump-patch`, `bump-minor`, and `bump-major` call `bump2version` 1.0.1,
-which no longer runs on Python 3.13 or newer (it imports the removed
-`sre_constants` module). Before the next release that uses these targets:
+`make bump-patch`, `make bump-minor`, and `make bump-major` run
+`go run ./cmd/mcpb-release prepare --repository-root . --bump <kind>`. The
+command reads the aligned current version, updates `.bumpversion.cfg` and
+`plugin.json`, promotes `## Unreleased` in `RELEASE_NOTES.md` to
+`## vNEXT — YYYY-MM-DD` (failing closed if `## Unreleased` is missing or
+empty, and staying idempotent if `## vNEXT — YYYY-MM-DD` already exists),
+builds all four deterministic `.mcpb` bundles once in `.release-work/`,
+writes `server.json`, runs bundle verification and native MCP smoke tests,
+rolls back all owned files if any step fails, and prints the exact
+`git add ... && git commit -m "Bump version: OLD → NEXT"` command for a
+release PR.
 
-- switch them to the Rust `bumpversion` (romnn; Homebrew cask
-  `romnn/tap/bumpversion`), which reads `.bumpversion.cfg`;
-- stop the `RELEASE_NOTES.md` `extra_files` rule from replacing every
-  occurrence of the old version, which would rewrite earlier release headings;
-- add the `server.json` render step: `mcpb-release build` and
-  `render-server` for the new version into a fresh `.release-work/` folder,
-  using the Go version in `go.mod`, because the tag workflow compares the
-  committed `server.json` with a fresh render.
-
-Until then, bump by hand as for v1.7.15: set `current_version` in
-`.bumpversion.cfg` and `"version"` in `plugin.json`, give the new
-`RELEASE_NOTES.md` section its version and date, then build the four MCPBs
-into a fresh `.release-work/` folder and run `render-server` to write
-`server.json`. Render it last: the bundles change with any later edit,
-`RELEASE_NOTES.md` included. Pull-request CI compares `server.json` with a
-fresh render whenever the declared version has no tag yet, so a stale render
-fails before the merge instead of in the tag workflow.
+Once the release PR merges into `main` (as a GitHub merge commit or squash
+merge), pull `main` and run `make release`. The coordinator detects the
+prepared release commit (on `HEAD` or `HEAD^2`), validates `RELEASE_NOTES.md`
+and deterministic `server.json` bytes, passes `MCPB_PREBUILT=1` to
+`make release-verify` so bundles are not built twice, and pushes the
+annotated `vNEXT` tag to trigger publication. Pull-request CI also compares
+`server.json` with a fresh render whenever the declared version has no tag
+yet and verifies that embedded `RELEASE_NOTES.md` covers `current_version`.
 
 GoReleaser publishes the ordinary archives, four MCPBs, `server.json`, and
 checksums from the verified tag. The workflow then idempotently reconciles the
