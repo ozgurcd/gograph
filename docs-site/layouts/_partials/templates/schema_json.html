@@ -1,0 +1,99 @@
+{{- $brand := site.Params.shortTitle | default "gograph" -}}
+{{- $logoURL := "apple-touch-icon.png" | absURL -}}
+{{- $socialImage := "images/gograph-social-preview.png" | absURL -}}
+{{- if .IsHome }}
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebSite",
+  "name": {{ $brand | jsonify | safeJS }},
+  "alternateName": {{ site.Title | jsonify | safeJS }},
+  "url": {{ site.Home.Permalink | jsonify | safeJS }},
+  "description": {{ site.Params.description | plainify | jsonify | safeJS }},
+  "inLanguage": {{ site.Language.Locale | default "en-us" | jsonify | safeJS }}
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": {{ $brand | jsonify | safeJS }},
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Linux, macOS",
+  "softwareRequirements": "Go 1.27+",
+  "url": {{ site.Home.Permalink | jsonify | safeJS }},
+  "description": {{ site.Params.description | plainify | jsonify | safeJS }},
+  "image": {{ $socialImage | jsonify | safeJS }},
+  "license": "https://opensource.org/licenses/MIT",
+  "codeRepository": "https://github.com/ozgurcd/gograph",
+  "author": {
+    "@type": "Person",
+    "name": {{ site.Params.author | default "Ozgur Demir" | jsonify | safeJS }}
+  },
+  "sameAs": [
+    {{- range $i, $e := site.Params.socialIcons }}{{ if $i }}, {{ end }}{{ trim $e.url " " | jsonify | safeJS }}{{ end }}
+  ]
+}
+</script>
+{{- else if (or .IsPage .IsSection) }}
+{{- $crumbs := slice (dict "name" $brand "item" site.Home.Permalink) -}}
+{{- if and .Parent (not .Parent.IsHome) -}}
+  {{- $crumbs = $crumbs | append (dict "name" .Parent.Title "item" .Parent.Permalink) -}}
+{{- end -}}
+{{- $crumbs = $crumbs | append (dict "name" .Title "item" .Permalink) -}}
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {{- range $idx, $c := $crumbs }}{{ if $idx }},{{ end }}
+    {
+      "@type": "ListItem",
+      "position": {{ add $idx 1 }},
+      "name": {{ $c.name | plainify | jsonify | safeJS }},
+      "item": {{ $c.item | jsonify | safeJS }}
+    }
+    {{- end }}
+  ]
+}
+</script>
+{{- if .IsPage }}
+{{- $schemaType := "WebPage" -}}
+{{- if eq .Section "docs" -}}
+  {{- $schemaType = "TechArticle" -}}
+{{- else if eq .Section "posts" -}}
+  {{- $schemaType = "BlogPosting" -}}
+{{- end -}}
+{{- $desc := .Description | default .Summary | plainify -}}
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": {{ $schemaType | jsonify | safeJS }},
+  "headline": {{ .Title | plainify | jsonify | safeJS }},
+  "name": {{ .Title | plainify | jsonify | safeJS }},
+  "description": {{ $desc | jsonify | safeJS }},
+  "wordCount": {{ .WordCount }},
+  "inLanguage": {{ site.Language.Locale | default "en-us" | jsonify | safeJS }},
+  "image": {{ $socialImage | jsonify | safeJS }},
+  "datePublished": {{ .PublishDate.Format "2006-01-02T15:04:05Z07:00" | jsonify | safeJS }},
+  "dateModified": {{ .Lastmod.Format "2006-01-02T15:04:05Z07:00" | jsonify | safeJS }},
+  "author": {
+    "@type": "Person",
+    "name": {{ (.Params.author | default site.Params.author | default "Ozgur Demir") | jsonify | safeJS }}
+  },
+  "mainEntityOfPage": {
+    "@type": "WebPage",
+    "@id": {{ .Permalink | jsonify | safeJS }}
+  },
+  "publisher": {
+    "@type": "Organization",
+    "name": {{ $brand | jsonify | safeJS }},
+    "logo": {
+      "@type": "ImageObject",
+      "url": {{ $logoURL | jsonify | safeJS }}
+    }
+  }
+}
+</script>
+{{- end }}
+{{- end -}}
