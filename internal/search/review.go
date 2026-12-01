@@ -173,6 +173,13 @@ func (snapshot *Snapshot) Review(symbolNames []string, title string) *ReviewResu
 
 	for _, name := range symbolNames {
 		matches := FindSymbols(g, name)
+		if len(matches) == 0 {
+			note := fmt.Sprintf("No indexed declaration matches %q; the review below is empty for it.", name)
+			if hint := FileSelectorHint(g, name); hint != "" {
+				note += " Hint: " + hint
+			}
+			res.Limitations = append(res.Limitations, note)
+		}
 		for _, sym := range matches {
 			if _, exists := symbolMap[sym.ID]; exists {
 				validSymbols = append(validSymbols, sym.ID)

@@ -74,3 +74,28 @@ func TestSessionDefaultIntentionAndWordAudit(t *testing.T) {
 		t.Fatal("an unknown selector must fail")
 	}
 }
+
+func TestSessionWordAuditAcceptsHyphenatedWord(t *testing.T) {
+	root := t.TempDir()
+	id, err := StartCallerSessionAt(root, "fix-audit-word", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(id, "fixauditword_") {
+		t.Fatalf("session ID %q should hold the cleaned word", id)
+	}
+	if _, err := EndCallerSessionAt(root, id); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := RunAuditToAt(root, "fix-audit-word", true, &stdout, &stderr); code != 0 {
+		t.Fatalf("audit of the creation word as typed: %s", stderr.String())
+	}
+	var report AuditReport
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.SessionID != id {
+		t.Fatalf("audit graded %q, want %q", report.SessionID, id)
+	}
+}

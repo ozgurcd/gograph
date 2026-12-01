@@ -1228,6 +1228,9 @@ func sourceTargets(g *graph.Graph, symbolName string) ([]graph.SymbolNode, error
 	}
 
 	if len(targets) == 0 {
+		if strings.HasSuffix(symbolName, ".go") {
+			return nil, fmt.Errorf("no indexed file is named or located at %s; use the repository-relative path (gograph query <declaration> prints it)", symbolName)
+		}
 		if hint := FileSelectorHint(g, symbolName); hint != "" {
 			return nil, fmt.Errorf("symbol '%s' not found; %s", symbolName, hint)
 		}

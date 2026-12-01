@@ -143,6 +143,31 @@ func TestTestsSelectionAcceptsATestFunctionName(t *testing.T) {
 	}
 }
 
+func TestTestsForAnUnusedConstantSayNoUsesYet(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod":      "module example.com/unused\n\ngo 1.22\n",
+		"run.go":      "package unused\n\nconst Fresh = 2\n\nfunc Run() int { return 1 }\n",
+		"run_test.go": "package unused\n\nimport \"testing\"\n\nfunc TestRun(t *testing.T) { _ = Run() }\n",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, stderr, code := runCLIParityInDir(t, root, func() int { return Run([]string{"build", ".", "--precise"}) }); code != 0 {
+		t.Fatalf("build failed: %s", stderr)
+	}
+	out, _, _ := runCLIParityInDir(t, root, func() int { return Run([]string{"tests", "Fresh"}) })
+	if !strings.Contains(out, "Fresh is a const with no recorded uses yet, so no test reaches it.") {
+		t.Fatalf("tests <unused const> must say it has no uses:\n%s", out)
+	}
+	_, stderr, _ := runCLIParityInDir(t, root, func() int { return Run([]string{"tests", "Fresh", "--format", "go-test"}) })
+	if !strings.Contains(stderr, "unselected: example.com/unused::Fresh: no recorded uses") || strings.Contains(stderr, "()") {
+		t.Fatalf("go-test form must name the reason without an empty change kind:\n%s", stderr)
+	}
+}
+
 func TestSourceLinesReadsDeclarationAndFileRegions(t *testing.T) {
 	root := t.TempDir()
 	content := "package lines\n\nimport (\n\t\"fmt\"\n\t\"strings\"\n)\n\nfunc Long() string {\n\ta := \"one\"\n\tb := \"two\"\n\tc := \"three\"\n\treturn fmt.Sprint(strings.ToUpper(a), b, c)\n}\n"

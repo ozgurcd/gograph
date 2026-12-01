@@ -1957,7 +1957,16 @@ func typeString(expr ast.Expr) string {
 	case *ast.StarExpr:
 		return "*" + typeString(t.X)
 	case *ast.ArrayType:
-		return "[]" + typeString(t.Elt)
+		switch n := t.Len.(type) {
+		case nil:
+			return "[]" + typeString(t.Elt)
+		case *ast.Ellipsis:
+			return "[...]" + typeString(t.Elt)
+		default:
+			return "[" + typeString(n) + "]" + typeString(t.Elt)
+		}
+	case *ast.BasicLit:
+		return t.Value
 	case *ast.MapType:
 		return "map[" + typeString(t.Key) + "]" + typeString(t.Value)
 	case *ast.SelectorExpr:

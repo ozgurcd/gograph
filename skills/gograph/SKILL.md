@@ -117,7 +117,8 @@ output prints `WARNING: the graph is stale` on stderr, naming the changed
 files; run `gograph build .` and repeat the query before trusting a missing
 caller, test or literal. With an audit session, pass `intention` to
 `gograph_session_create` (CLI `session create <word> -i "<task>"`) so later
-calls may omit it, and audit a task split over several sessions by its word
+calls may omit it (the word keeps only letters, digits and underscores, so
+`fix-parser` is stored as `fixparser`), and audit a task split over several sessions by its word
 (`gograph_session_audit` with the word as `session_id`).
 
 ## High-value tools
@@ -142,7 +143,7 @@ new declarations. CLI uses the same rules.
 | `gograph_impact` with `symbol=<symbol>` | Canonical upstream identities with exact/possible labels; `exact_only=true` excludes uncertain paths |
 | `gograph_callers` / `gograph_callees` with `function=<symbol>` | Explicit call-graph traversal |
 | `gograph_implementers` with `interface=<interface>` | Type-checked production implementers plus AST-discovered test fakes; set `test_only=true` for only fakes |
-| `gograph_usages` with `type=<type>` | Signature, field, interface-method, and composite-literal uses; use `gograph_literals` for only construction sites |
+| `gograph_usages` with `type=<type>` | Signature, field, interface-method, and composite-literal uses; use `gograph_literals` for only construction sites; `no_tests=true` drops test-file rows |
 | `gograph_routes` with optional `term`, `module`, `include_tests`, `limit`, `cursor` | Bounded production-first HTTP route pages; root repositories and nested modules accept directory-name selectors; follow `next_cursor` for all rows (CLI `--files-only` is a file census) |
 | `gograph_sql` with optional `term`, `tables[]`, `verbs[]`, `accesses[]`, `function`, `module`, `no_tests`, `limit`, `cursor` | Bounded PostgreSQL static SQL pages, including statically resolved declarations/concatenations, with explicit operation/table classification; follow `next_cursor` for a complete census |
 | `gograph_complexity` | Cyclomatic complexity per function |

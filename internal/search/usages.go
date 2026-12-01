@@ -6,6 +6,18 @@ import (
 	"github.com/ozgurcd/gograph/internal/graph"
 )
 
+// WithoutTestFiles drops results located in test files (the --no-tests
+// filter for commands whose search has no test switch of its own).
+func WithoutTestFiles(results []Result) []Result {
+	kept := results[:0:0]
+	for _, result := range results {
+		if !isTestFile(result.File) {
+			kept = append(kept, result)
+		}
+	}
+	return kept
+}
+
 // Usages finds every place a named type is referenced in the codebase:
 // function/method parameter types, return types, struct fields, and interface
 // method signatures. Case-insensitive. Run before changing an interface or

@@ -137,6 +137,9 @@ cross-package method sets and dispatch targets remain correct.
     explicit value replaces any `-tags` inherited from `GOFLAGS`, matching
     `cmd/go` precedence. Without this option, existing `GOFLAGS` behavior is
     unchanged. The selected context is part of the graph fingerprint.
+    Automatic refreshes repeat the recorded tags; an explicit `build` without
+    `--tags` (or `GOFLAGS -tags`) that replaces a tagged graph prints a note
+    naming the tags it drops.
   - `--precise`: Attempts type-checked CHA/SSA enrichment after a repository preflight that rejects source-tree links `cmd/go` may inspect across the selected root plus its effective module root, or the workspace root and member trees; `.git` and `.gograph` are excluded from that walk. It also rejects special recognized build inputs, unsafe workspace members, and linked/non-regular module/workspace metadata entries. Enrichment needs compilable, build-selected production packages; on unsafe input, failure, or an incomplete non-test package load gograph warns and publishes the unchanged AST graph unless a fresh successful precise artifact already covers the same safely selected sources. Graph metadata records `precise`, `precise_fallback`, or `ast`. Precise interface calls retain one parallel call edge per valid named in-repository target; promoted methods add an explicitly marked traversal-only forwarding edge. A separate typed pass resolves compiling test packages without making test compilation a prerequisite for production precision. Broken or omitted test packages produce `typed_partial` test-call attribution rather than a production precision fallback.
   - `--strict`: Requires `--precise`. Precise enrichment failure keeps the same
     publication/retention behavior and diagnostic metadata, then exits non-zero.
@@ -353,7 +356,10 @@ are still printed and the command fails naming each failed selector.
 declaration, clamped to it, so a region of a body larger than the 64 KiB budget
 can be read; given an indexed file path (`gograph source internal/app/manager.go
 --lines 1-20`) it prints that region of the file, including the package clause,
-imports and comments. A file changed since the build is refused. A `.go` file the
+imports and comments. A bare file name (`gograph source journal.go`, also
+`journal.go:LINE` and `journal.go:START-END`) resolves to the one indexed file
+with that name; a name several files share lists their paths, and a `.go` name
+no indexed file has is reported as such. A file changed since the build is refused. A `.go` file the
 graph's build context leaves out (build constraints such as another `GOOS`, or
 an excluded directory) is printed from disk, whole, as `file.go:START-END` or
 with `--lines`, under a header saying its declarations are not indexed; a name
@@ -509,12 +515,13 @@ Traces how each caller handles the return values of the specified function.
 
 ### usages
 ```bash
-gograph usages <type>
+gograph usages <type> [--no-tests]
 ```
 Finds every place where a named type appears in parameter/return lists, struct
 fields, interface methods, or composite-literal construction. Use
 `gograph literals <type>` for the focused `Foo{...}` construction-only subset.
-Essential for tracing the impact of a type change.
+Essential for tracing the impact of a type change. `--no-tests` (MCP
+`no_tests`) drops rows located in test files.
 
 With a precise index, this also finds package-level variable and constant
 references in comparisons, switch cases, composite values, and function
@@ -850,7 +857,11 @@ graph a process start, unnamed environment read or service connection refuses
 only the tests that may reach it; a function literal stored in a package
 variable refuses only the tests that reach the variable, while a call run by a
 package initializer or `TestMain` refuses the whole package. `gograph help
-test-memory` is the full contract.
+test-memory` is the full contract. `--go-flags` refuses `-run`, `-skip`, `-list`,
+`-bench`, `-fuzz`, `-json`, `-tags`, `-c` and `-o`, and each refusal names the
+alternative: to run chosen tests, name them as the selector (`gograph tests
+<TestName> --run`). A package that fails to build prints the
+compiler and cgo diagnostics that `go test -json` reports as `build-output`.
 
 ### coverage
 ```bash
@@ -965,6 +976,7 @@ Generates a comprehensive change-impact plan prior to editing.
 - **Flags**:
   - `--with-context`: Inlines the complete `context` for every symbol listed in the plan, avoiding sequential lookup calls.
   - `--uncommitted`: Generates a joint change plan for all currently modified uncommitted symbols.
+- **Empty plans**: a file-qualified selector that matches nothing prints a hint, as `source`, `callers`, `explain`, `context` and `tests` do: a method needs its receiver (`store.go:Store.Load`, not `store.go:Load`), or the file or name is wrong. `review` of a selector that matches nothing says so above the empty review. JSON and MCP carry the plan hint as `hint`.
 - **Next commands**: the plan ends with the exact follow-ups to run (`next: gograph tests <symbol> --format go-test --max-depth 3`, `--transitive`, and `impact`); JSON carries them as `next_commands` and MCP `gograph_plan` as `next` tool calls.
 
 ### review
@@ -1481,7 +1493,10 @@ gograph session cleanup
 ```
 `create -i "<task>"` records a default intention: calls in that session without
 `-i` use it instead of failing. `audit <word>` grades every session created with
-that word together (plan in one session, review in another).
+that word together (plan in one session, review in another). A session word
+keeps only letters, digits, and underscores: other characters are dropped
+(`fix-parser` is stored as `fixparser`), `create` prints a note naming the
+stored word when it differs, and `audit` accepts the word as typed.
 Manages local workflow metadata under `.gograph/sessions/`. Session IDs contain
 only letters, digits, and underscores. The `.gograph`/sessions directories must
 be real, and markers/logs must be regular non-linked entries. Audit reads and

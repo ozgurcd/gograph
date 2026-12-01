@@ -271,6 +271,9 @@ func TestTestMemoryRefusesPartialRunsAndUntrustedPackageFailures(t *testing.T) {
 			t.Errorf("--go-flags %q must be refused: code=%d err=%s", flags, code, stderr)
 		}
 	}
+	if _, stderr, _ := run("tests", "b.B", "--skip-passed", "--run", "--go-flags", "-run TestA"); !strings.Contains(stderr, "gograph tests <TestName> --run") {
+		t.Errorf("a refused -run must point at the selector form: %s", stderr)
+	}
 	// The package fails although every test passed (TestMain exits 1).
 	events := filepath.Join(t.TempDir(), "events.json")
 	body := `{"Action":"pass","Package":"example.com/tm/a","Test":"TestA"}
@@ -382,5 +385,25 @@ func TestTestMemoryRefusesExternalServicesButNotHTTPTest(t *testing.T) {
 	}
 	if out, _, code = run("tests", "--record", events, "--trust-env"); code != 0 || !strings.Contains(out, "in 2 package(s)") {
 		t.Fatalf("--trust-env accepts external services: code=%d out=%s", code, out)
+	}
+}
+
+func TestCollectTestOutcomesEchoesBuildDiagnostics(t *testing.T) {
+	events := `{"ImportPath":"example.com/x [example.com/x.test]","Action":"build-output","Output":"# example.com/x [example.com/x.test]\n"}
+{"ImportPath":"example.com/x [example.com/x.test]","Action":"build-output","Output":"./a.go:3:23: undefined: missingName\n"}
+{"ImportPath":"example.com/x [example.com/x.test]","Action":"build-fail"}
+{"Action":"output","Package":"example.com/x","Output":"FAIL\texample.com/x [build failed]\n"}
+{"Action":"fail","Package":"example.com/x"}
+`
+	var echo strings.Builder
+	outcomes, err := collectTestOutcomes(strings.NewReader(events), &echo, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(echo.String(), "./a.go:3:23: undefined: missingName") {
+		t.Fatalf("compiler diagnostic was not echoed:\n%s", echo.String())
+	}
+	if o := outcomes["example.com/x"]; o == nil || !o.packageFailed {
+		t.Fatalf("package failure not recorded: %+v", outcomes)
 	}
 }

@@ -43,6 +43,60 @@ func (Box) Transform[T ~int | ~string](value T) T { return value }
 	t.Fatal("generic method Transform was not indexed")
 }
 
+func TestParseFileKeepsArrayLengths(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "arrays.go")
+	source := `package sample
+
+import "crypto/sha256"
+
+const width = 4
+
+type Record struct {
+	Digest [32]byte
+	Sum    [sha256.Size]byte
+	Cells  [width * 2]int
+	Items  []string
+}
+
+func Hash(in [32]byte) [16]byte { return [16]byte{} }
+`
+	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := parser.ParseFile(token.NewFileSet(), path, "arrays.go", "example.com/sample")
+	if err != nil {
+		t.Fatalf("ParseFile returned error: %v", err)
+	}
+	want := map[string]string{
+		"Digest": "[32]byte",
+		"Sum":    "[sha256.Size]byte",
+		"Cells":  "[width * 2]int",
+		"Items":  "[]string",
+	}
+	seen := 0
+	for _, symbol := range result.Symbols {
+		switch symbol.Name {
+		case "Record":
+			for _, field := range symbol.StructFields {
+				if got := field.Type; got != want[field.Name] {
+					t.Errorf("field %s type = %q, want %q", field.Name, got, want[field.Name])
+				}
+			}
+			seen++
+		case "Hash":
+			if got, want := symbol.Signature, "func Hash(in [32]byte) ([16]byte)"; got != want {
+				t.Errorf("signature = %q, want %q", got, want)
+			}
+			seen++
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("indexed %d of Record and Hash", seen)
+	}
+}
+
 func fixtureDir() string {
 	_, file, _, _ := runtime.Caller(0)
 	return filepath.Join(filepath.Dir(file), "testdata", "widget")

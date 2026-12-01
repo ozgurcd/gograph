@@ -12,6 +12,16 @@ Fixed:
 
 - `mcpb-release auto-release` now promotes and validates `RELEASE_NOTES.md`, detects prepared release commits merged via PR merge commits (`HEAD^2`) or squash merges (` (#123)` suffix) so tagging after PR merges on protected `main` resumes cleanly, and passes `MCPB_PREBUILT=1` to `make release-verify` to avoid rebuilding all four `.mcpb` bundles twice.
 - `make test` now runs `go test -count=1 -race ./...` once instead of running the full test suite twice back-to-back.
+- Struct fields and signatures keep array lengths: `skeleton`, `source` outlines, `fields` and signatures now show `[32]byte`, `[sha256.Size]byte` and `[...]T` instead of `[]byte`. Rebuild the index to refresh stored types.
+- `gograph session audit <word>` accepts the creation word as typed: `session create fix-parser` stores the word as `fixparser`, and auditing `fix-parser` used to fail with "invalid session ID". `create` (CLI and MCP) now prints a note naming the stored word when it differs, and the help states the rule (letters, digits and underscores).
+- `gograph usages <Type> --no-tests` (MCP `no_tests`) drops rows in test files; the flag used to be rejected with a usage error.
+- `gograph tests --run` prints the compiler and cgo diagnostics of a package that fails to build. `go test -json` reports them as `build-output` events, which were dropped, so only `[build failed]` was shown.
+- An explicit `gograph build` without `--tags` (or `GOFLAGS -tags`) that replaces a graph built with tags now prints a note naming the dropped tags and the flag that keeps them. Automatic refreshes already repeat the recorded tags.
+- The `testmemory` package comment no longer uses downstream-specific wording.
+- A file-qualified selector that matches nothing now explains itself in `plan`, `review`, `explain`, `context` (CLI and MCP) and `tests`, as `source`, `callers` and `impact` already did: `plan store.go:Load` printed "(No source or callers found)" with no hint and now names `store.go:Store.Load` (methods need their receiver). `review` of a name that matches nothing used to print an empty review silently; it now says so above it. Plan JSON and MCP `gograph_plan` carry the hint as `hint`.
+- `gograph source journal.go` (CLI and MCP `gograph_source`) resolves a bare file name to the one indexed file with that name, also as `journal.go:LINE` and `journal.go:START-END`; a name several files share lists their paths. A `.go` name no indexed file has is reported as a missing file instead of a symbol fuzzy match that suggested unrelated declarations.
+- `gograph tests --go-flags` refusals name the alternative: a refused `-run`/`-skip` points at `gograph tests <TestName> --run`; `-bench`, `-fuzz` and `-list` at running `go test` directly.
+- `gograph tests <unused constant, variable or type>` says it has no recorded uses yet, so no test reaches it (variables and constants on a `--precise` index, where their uses are recorded), instead of suggesting the `--format go-test` form; the go-test form no longer prints an empty `()` change kind for a symbol selection.
 ## v1.7.30 — 2026-11-30
 
 Behavior changes:

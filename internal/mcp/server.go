@@ -1097,8 +1097,8 @@ func NewServer(
 
 	// Tool: gograph_source
 	sourceTool := mcp.NewTool("gograph_source",
-		mcp.WithDescription("Retrieve verbatim Go source for a named function, method, struct, interface, type, variable, or constant, including complete bodies or declarations. Source reads are confined to regular .go files beneath the analyzed repository and reject symlink path components. WHEN TO USE: When you need a specific implementation or declaration in full without loading a large file — a targeted alternative to reading the whole file. NOT TO USE: For call hierarchy information (use gograph_callers/gograph_callees); for AST metadata without the full source (use gograph_node). RETURNS: Raw Go source blocks with file paths and line numbers. The text carries the source or a named refusal: absent symbol, ambiguity with candidates, unsafe/unreadable source, invalid indexed range, or source exceeding 65536 bytes (with its size). With `lines` (START-END, file line numbers) it returns only that part of the declaration, so a region of a body over the budget can be read; `symbol` may then also be an indexed .go file path (e.g. 'internal/app/manager.go') to read any region of that file, including its import block."),
-		mcp.WithString("symbol", mcp.Required(), mcp.Description("The name of the symbol to retrieve source for (supports short name 'ValidateToken', dot-notation 'graph.Graph', full ID, or Type.Field); a .go path gives its outline, with lines a region")),
+		mcp.WithDescription("Retrieve verbatim Go source for a named function, method, struct, interface, type, variable, or constant, including complete bodies or declarations. Source reads are confined to regular .go files beneath the analyzed repository and reject symlink path components. WHEN TO USE: When you need a specific implementation or declaration in full without loading a large file. NOT TO USE: For call hierarchy information (use gograph_callers/gograph_callees); for AST metadata without the full source (use gograph_node). RETURNS: Raw Go source blocks with file paths and line numbers. The text carries the source or a named refusal: absent symbol, ambiguity with candidates, unsafe/unreadable source, invalid indexed range, or source exceeding 65536 bytes (with its size). With `lines` (START-END, file line numbers) it returns only that part of the declaration, so a region of a body over the budget can be read; `symbol` may then also be an indexed .go file path (e.g. 'internal/app/manager.go') to read any region of that file, including its import block."),
+		mcp.WithString("symbol", mcp.Required(), mcp.Description("The name of the symbol to retrieve source for (supports short name 'ValidateToken', dot-notation 'graph.Graph', full ID, or Type.Field); a .go path or unique file name: its outline, with lines a region")),
 		mcp.WithString("lines", mcp.Description("Optional file line range START-END (1-based, inclusive). Limits the answer to those lines of the declaration, or of the file when symbol is a .go path")),
 	)
 	addTool(sourceTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -1111,8 +1111,11 @@ func NewServer(
 		if !ok {
 			return mcp.NewToolResultError("symbol must be a string"), nil
 		}
+		sym, err := search.ResolveFileBasename(g, sym)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		var code string
-		var err error
 		if lines, _ := args["lines"].(string); strings.TrimSpace(lines) != "" {
 			start, end, rangeErr := search.ParseLineRange(lines)
 			if rangeErr != nil {
@@ -1499,6 +1502,9 @@ func NewServer(
 		}
 		result := search.Context(g, root, symbol, boolArg(args, "exact"))
 		if result == nil {
+			if hint := search.FileSelectorHint(g, symbol); hint != "" {
+				return mcp.NewToolResultError(fmt.Sprintf("symbol '%s' not found; %s", symbol, hint)), nil
+			}
 			return mcp.NewToolResultError(fmt.Sprintf("symbol '%s' not found", symbol)), nil
 		}
 		resp := struct {
@@ -1570,6 +1576,9 @@ func NewServer(
 				"touches_routes": len(planRes.Routes) > 0,
 				"touches_env":    len(planRes.Envs) > 0,
 			},
+		}
+		if planRes.Hint != "" {
+			resp["hint"] = planRes.Hint
 		}
 
 		if withContext {
@@ -2070,8 +2079,9 @@ func initNewTools(
 
 	// Tool: gograph_usages
 	usagesTool := mcp.NewTool("gograph_usages",
-		mcp.WithDescription("Find every place a named Go type appears in function parameter lists, return type signatures, struct field or interface method declarations, and composite-literal construction. WHEN TO USE: Before changing an interface or type definition — see the consumption and construction blast radius. NOT TO USE: For call sites of a function (use gograph_callers); use gograph_literals when only struct Foo{...} initialization sites are needed; for all transitive callers use gograph_impact. Also answers struct fields: 'Type.Field', 'pkg.Type.Field', or a bare field name returns the declaration plus every field_read, field_write, field_address, and field_literal site, attributed to the declaring struct so promoted fields resolve; typed rows come from precise builds of production packages, while AST graphs return labelled name-only possible_field_use rows. RETURNS: File paths and line locations where the type or field appears; empty when the type is not referenced."),
+		mcp.WithDescription("Find every place a named Go type appears in function parameter lists, return type signatures, struct field or interface method declarations, and composite-literal construction. WHEN TO USE: Before changing an interface or type definition. NOT TO USE: For call sites of a function (use gograph_callers); use gograph_literals when only struct Foo{...} initialization sites are needed; for all transitive callers use gograph_impact. Also answers struct fields: 'Type.Field', 'pkg.Type.Field', or a bare field name returns the declaration plus every field_read, field_write, field_address, and field_literal site, attributed to the declaring struct so promoted fields resolve; typed rows come from precise builds of production packages, while AST graphs return labelled name-only possible_field_use rows. RETURNS: File and line of each place the type or field appears."),
 		mcp.WithString("type", mcp.Required(), mcp.Description("The type name (e.g., 'AuthService') or struct field ('Config.Limit', or a bare field name) to search for")),
+		mcp.WithBoolean("no_tests", mcp.Description("Drop test-file rows (CLI --no-tests)")),
 	)
 	addTool(usagesTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		g := graphForRequest(ctx)
@@ -2084,6 +2094,9 @@ func initNewTools(
 			return mcp.NewToolResultError("type must be a non-empty string"), nil
 		}
 		results := search.Usages(g, typeName)
+		if noTests, _ := args["no_tests"].(bool); noTests {
+			results = search.WithoutTestFiles(results)
+		}
 		return formatResults(g, results), nil
 	})
 
@@ -2999,7 +3012,7 @@ func initNewTools(
 	// Tool: gograph_session_create
 	sessionCreateTool := mcp.NewTool("gograph_session_create",
 		mcp.WithDescription("Start a telemetry audit session for tracking agent compliance and tool success metrics. Writes only regular, repository-confined session state under .gograph/sessions and refuses linked storage; MCP annotations mark it mutating and non-idempotent. No prerequisites once the MCP server is running. WHEN TO USE: Call once at the start of a multi-step coding task to track your work. Pass the returned ID as session_id on this caller's later requests. An intention given here becomes the session's default: later calls that omit intention use it. Independent callers may create alongside other active sessions. RETURNS: Message with the caller session ID."),
-		mcp.WithString("custom_word", mcp.Description("Optional custom word prefix to incorporate in the timestamped session ID (e.g. 'implement_feature')")),
+		mcp.WithString("custom_word", mcp.Description("Optional word prefix for the session ID; only letters, digits and underscores are kept ('fix-parser' becomes 'fixparser')")),
 	)
 	addTool(sessionCreateTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		args, _ := request.Params.Arguments.(map[string]any)
@@ -3015,7 +3028,14 @@ func initNewTools(
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		return mcp.NewToolResultText(fmt.Sprintf("Session %q successfully created and activated.", sessionID)), nil
+		message := fmt.Sprintf("Session %q successfully created and activated.", sessionID)
+		if cleaned := session.CleanSessionWord(customWord); cleaned != customWord {
+			if cleaned == "" {
+				cleaned = "session"
+			}
+			message += fmt.Sprintf(" Note: the word %q was stored as %q (%s).", customWord, cleaned, session.SessionWordRule)
+		}
+		return mcp.NewToolResultText(message), nil
 	})
 
 	// Tool: gograph_session_end

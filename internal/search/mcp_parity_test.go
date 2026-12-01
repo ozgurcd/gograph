@@ -38,6 +38,52 @@ func buildParityGraph() *graph.Graph {
 	}
 }
 
+func TestPlanAndReviewHintAtMethodReceiver(t *testing.T) {
+	g := &graph.Graph{Symbols: []graph.SymbolNode{{
+		ID: "example.com/p::(*Store).Load", Name: "Load", Kind: graph.KindMethod,
+		Receiver: "*Store", File: "internal/p/store.go", Line: 3, PackageName: "p",
+	}}}
+	want := "methods need their receiver: internal/p/store.go:Store.Load"
+	plan := search.Plan(g, []string{"internal/p/store.go:Load"}, "internal/p/store.go:Load")
+	if plan.Hint != want || !strings.Contains(plan.String(), "hint: "+want) {
+		t.Fatalf("plan hint = %q\n%s", plan.Hint, plan.String())
+	}
+	if found := search.Plan(g, []string{"internal/p/store.go:Store.Load"}, "x"); found.Hint != "" {
+		t.Fatalf("a resolved selector needs no hint: %q", found.Hint)
+	}
+	review := search.Review(g, []string{"internal/p/store.go:Load"}, "internal/p/store.go:Load")
+	if !strings.Contains(review.String(), "No indexed declaration matches") || !strings.Contains(review.String(), want) {
+		t.Fatalf("review must say the selector matched nothing:\n%s", review.String())
+	}
+}
+
+func TestResolveFileBasename(t *testing.T) {
+	g := &graph.Graph{Files: []graph.FileNode{
+		{Path: "internal/app/journal.go"},
+		{Path: "internal/a/api.go"},
+		{Path: "internal/b/api.go"},
+		{Path: "main.go"},
+	}}
+	for term, want := range map[string]string{
+		"journal.go":              "internal/app/journal.go",
+		"journal.go:12":           "internal/app/journal.go:12",
+		"journal.go:3-9":          "internal/app/journal.go:3-9",
+		"journal.go:Run":          "journal.go:Run", // selectors keep suffix matching
+		"main.go":                 "main.go",        // already an indexed path
+		"internal/app/journal.go": "internal/app/journal.go",
+		"missing.go":              "missing.go",
+		"Journal":                 "Journal",
+	} {
+		got, err := search.ResolveFileBasename(g, term)
+		if err != nil || got != want {
+			t.Errorf("ResolveFileBasename(%q) = %q, %v; want %q", term, got, err, want)
+		}
+	}
+	if _, err := search.ResolveFileBasename(g, "api.go"); err == nil || !strings.Contains(err.Error(), "internal/a/api.go, internal/b/api.go") {
+		t.Fatalf("a shared name must list its files: %v", err)
+	}
+}
+
 func TestPlan(t *testing.T) {
 	g := buildParityGraph()
 	plan := search.Plan(g, []string{"ValidateToken"}, "ValidateToken")

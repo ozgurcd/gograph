@@ -18,6 +18,9 @@ type PlanResult struct {
 	// NextCommands are the exact commands to run next: tests to execute and
 	// the full blast radius.
 	NextCommands []string `json:"next_commands,omitempty"`
+	// Hint explains an empty plan for a file-qualified selector that matched
+	// nothing (a method without its receiver, a wrong file, an unknown path).
+	Hint string `json:"hint,omitempty"`
 }
 
 // PlanNextCommands returns the follow-up commands for a plan of one symbol,
@@ -108,6 +111,9 @@ func (r *PlanResult) String() string {
 		}
 	} else {
 		sb.WriteString("   - (No source or callers found)\n")
+		if r.Hint != "" {
+			fmt.Fprintf(&sb, "   - hint: %s\n", r.Hint)
+		}
 	}
 	sb.WriteString("\n")
 
@@ -196,6 +202,9 @@ func (snapshot *Snapshot) Plan(symbolNames []string, title string) *PlanResult {
 				}
 			}
 		}
+	}
+	if len(res.ReadFirst) == 0 && len(symbolNames) == 1 {
+		res.Hint = FileSelectorHint(g, symbolNames[0])
 	}
 
 	testFiles := make(map[string]bool)

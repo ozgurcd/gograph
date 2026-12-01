@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -306,7 +305,7 @@ func StartCallerSessionWithIntentionAt(root, word, id, owner, intention string) 
 	if err := store.files.EnsureRealDirectory(relSessionsDir, 0755); err != nil {
 		return "", err
 	}
-	word = regexp.MustCompile("[^a-zA-Z0-9_]").ReplaceAllString(word, "")
+	word = CleanSessionWord(word)
 	if word == "" {
 		word = "session"
 	}

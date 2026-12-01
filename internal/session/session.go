@@ -94,6 +94,17 @@ func validateSessionID(sessionID string) error {
 	return nil
 }
 
+var sessionWordUnsafe = regexp.MustCompile("[^a-zA-Z0-9_]")
+
+// SessionWordRule tells callers which characters a session word keeps.
+const SessionWordRule = "a session word keeps only letters, digits and underscores, so fix-parser becomes fixparser; audit accepts the word as typed"
+
+// CleanSessionWord drops every character a session ID cannot hold, so
+// create and audit agree on the word ("fix-audit" becomes "fixaudit").
+func CleanSessionWord(word string) string {
+	return sessionWordUnsafe.ReplaceAllString(word, "")
+}
+
 func sessionLogPath(sessionID string) (string, error) {
 	if err := validateSessionID(sessionID); err != nil {
 		return "", err
@@ -213,9 +224,7 @@ func StartSessionAt(root, customWord string) (string, error) {
 	timestamp := time.Now().Format("20060102_150405")
 	var sessionID string
 	if customWord != "" {
-		// Clean the custom word (alphanumeric and underscores only)
-		reg := regexp.MustCompile("[^a-zA-Z0-9_]")
-		cleanWord := reg.ReplaceAllString(customWord, "")
+		cleanWord := CleanSessionWord(customWord)
 		if cleanWord == "" {
 			cleanWord = "custom"
 		}
@@ -937,6 +946,14 @@ var sessionWordSuffix = regexp.MustCompile(`^_[0-9]{8}_[0-9]{6}_[0-9a-f]{16}$`)
 // auditSessionIDs resolves an audit selector: an existing session ID, or a
 // creation word, which selects every session created with it, oldest first.
 func (s *sessionStore) auditSessionIDs(selector string) ([]string, error) {
+	// A creation word is accepted as typed: create drops the characters a
+	// session ID cannot hold, so audit drops them too. A selector that looks
+	// like a path is still rejected as an invalid ID.
+	if validateSessionID(selector) != nil && !strings.ContainsAny(selector, `/\.`) {
+		if word := CleanSessionWord(selector); word != "" {
+			selector = word
+		}
+	}
 	if err := validateSessionID(selector); err != nil {
 		return nil, err
 	}

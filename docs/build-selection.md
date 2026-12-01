@@ -68,7 +68,10 @@ recorded tags and precision) before answering, unless `--no-refresh` or
 `GOGRAPH_NO_REFRESH=1` is set.
 `doctor --json` also reports and checks that selection in `repository.exclude_dirs`.
 `stale --exclude-dirs=...` checks a different explicit selection when needed.
-If using build tags, continue supplying the matching `--tags` value as well.
+If using build tags, continue supplying the matching `--tags` value as well:
+an explicit `gograph build` without `--tags` (or `GOFLAGS -tags`) builds
+without them, and when it replaces a tagged graph it prints a note naming the
+dropped tags and the `--tags` value that keeps them.
 
 For MCP, supply the same exclusions at server startup. Automatic startup builds,
 in-memory refreshes, optional `--persist-refresh` publication, and baselines keep

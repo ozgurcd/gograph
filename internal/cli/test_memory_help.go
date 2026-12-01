@@ -28,6 +28,7 @@ FLAGS
   --go-flags 'F'  go test flags of the run, e.g. '-race -count=1'. Refused:
                   -run -skip -list -bench -fuzz -json -tags -c -o (gograph
                   picks the tests, -tags and -json; use gograph --tags).
+                  To run chosen tests, name them: gograph tests <TestName> --run.
   --input P       a repository file or directory the tests read through a
                   computed path (repeatable).
   --trust-env     accept the inputs listed under REFUSALS as stable.

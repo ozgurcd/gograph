@@ -211,6 +211,20 @@ type testOutcome struct {
 // tests that did not fully run.
 var forbiddenGoFlags = []string{"run", "skip", "list", "bench", "fuzz", "json", "tags", "c", "o"}
 
+// goFlagAlternative names what to use instead of a refused go test flag.
+func goFlagAlternative(flag string) string {
+	switch flag {
+	case "run", "skip":
+		return "to run chosen tests, name them as the selector (gograph tests <TestName> --run), or print the go test lines with --format go-test and edit them"
+	case "tags":
+		return "use --tags for build tags"
+	case "bench", "fuzz", "list":
+		return "run go test -" + flag + " directly; test memory records only plain test runs"
+	default:
+		return "gograph sets output flags itself; run go test directly for -" + flag
+	}
+}
+
 // validateGoFlags refuses go test flags that would make recorded results claim
 // more than ran.
 func validateGoFlags(goFlags string) error {
@@ -223,7 +237,7 @@ func validateGoFlags(goFlags string) error {
 		name = strings.TrimPrefix(name, "test.")
 		for _, forbidden := range forbiddenGoFlags {
 			if name == forbidden {
-				return fmt.Errorf("--go-flags may not contain -%s: gograph selects the tests, -tags and -json itself (use --tags for build tags)", forbidden)
+				return fmt.Errorf("--go-flags may not contain -%s: gograph selects the tests, -tags and -json itself; %s", forbidden, goFlagAlternative(forbidden))
 			}
 		}
 	}
@@ -250,7 +264,9 @@ func collectTestOutcomes(input io.Reader, echo io.Writer, done func(string, *tes
 		if json.Unmarshal([]byte(line), &event) != nil {
 			continue
 		}
-		if echo != nil && event.Action == "output" {
+		// go test -json reports compiler and cgo diagnostics as build-output
+		// events, not on stderr; echo them so a build failure names its cause.
+		if echo != nil && (event.Action == "output" || event.Action == "build-output") {
 			_, _ = io.WriteString(echo, event.Output)
 		}
 		if event.Action != "pass" && event.Action != "fail" {
