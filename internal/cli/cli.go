@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"go/build"
 	"go/token"
+	"io/fs"
 	"os"
 	"os/exec"
 	pathpkg "path"
@@ -3610,6 +3611,14 @@ func loadGraphIgnoringRev(root string) (*graph.Graph, error) {
 	data, err := reader.ReadRegularFileLimit(graphFile, graph.MaxArtifactBytes)
 	if err != nil && waitForRunningBuild(absRoot) {
 		data, err = reader.ReadRegularFileLimit(graphFile, graph.MaxArtifactBytes)
+	}
+	if err != nil && errors.Is(err, fs.ErrNotExist) {
+		// A --rev tree keeps its graph compressed.
+		if packed, packedErr := readCompressedGraph(reader); packedErr == nil {
+			data, err = packed, nil
+		} else if !errors.Is(packedErr, fs.ErrNotExist) {
+			err = packedErr
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("cannot read %s — run `gograph build` first: %w", jsonPath, err)

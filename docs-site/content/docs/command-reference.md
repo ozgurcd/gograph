@@ -29,12 +29,12 @@ Global flags may appear before or after the command:
   tag instead of the working tree (`gograph --rev 3b37747 source
   internal/app/client.go`, `gograph callers Run --rev origin/main`). The first
   query for a commit extracts the project with `git archive` into
-  `.gograph/revs/<commit>/` (a standalone repository, so the scanner applies
+  `<user cache>/gograph/revs/<repository>/<commit>/` (shared by the repository's worktrees; `GOGRAPH_REVS_DIR=off` keeps `.gograph/revs/<commit>/`; a standalone repository, so the scanner applies
   only the commit's own ignore rules) and builds an AST graph there; later
   queries reuse it. The graph uses the working graph's recorded build tags and
   exclusions unless `--tags` or `GOFLAGS -tags` select others, which rebuilds
   it. Not accepted by `build`, `mcp`, `stale` or `workspace`, or with
-  `--uncommitted`/`--since`. CLI only. Delete `.gograph/revs` to reclaim space.
+  `--uncommitted`/`--since`. CLI only. Each tree keeps its graph as `.gograph/graph.json.gz` (about a tenth of `graph.json`; trees from earlier versions are compressed when next read), and trees are kept under `GOGRAPH_REVS_MAX` per repository (default 2 GiB, least recently used first; `gograph help caches`).
 - `--no-refresh`: Answer from the persisted graph even when it is stale (with
   the stale warning). Without it, a CLI graph query rebuilds a stale graph
   first: changed packages only, with the recorded precision, build tags and

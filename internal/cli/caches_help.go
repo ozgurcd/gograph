@@ -51,7 +51,9 @@ ONE BUILD PER CHECKOUT
   the repository; worktrees building one tree's graph build it once. The first
   shared-mode query removes per-checkout .gograph/revs trees left by earlier
   versions ("gograph: removed N of per-checkout revision trees ...").
-  Trees a command is reading are never removed.
+  Trees a command is reading are never removed. A tree keeps its graph as
+  .gograph/graph.json.gz (about a tenth of graph.json); older trees are
+  compressed when next read.
   GOGRAPH_REVS_DIR    base directory (off = per checkout in .gograph/revs)
   GOGRAPH_REVS_MAX    size cap per repository, e.g. 4GiB (default 2GiB; least
                       recently used trees go first; 0 = no cap)

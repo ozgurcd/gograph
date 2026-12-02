@@ -127,8 +127,9 @@ check the `version` returned by `gograph_capabilities`.
 
 The global CLI `--rev <ref>` resolves `ref` to a full commit ID with
 `git rev-parse --verify <ref>^{commit}` (refs are validated like baseline refs)
-and answers from `.gograph/revs/<commit>/`, the project's `git archive` tree at
-that commit with its own AST graph. Paths, selectors and JSON envelopes are the
+and answers from `<user cache>/gograph/revs/<repository>/<commit>/` (or
+`.gograph/revs/<commit>/` with `GOGRAPH_REVS_DIR=off`), the project's `git archive`
+tree at that commit with its own graph, stored as `.gograph/graph.json.gz`. Paths, selectors and JSON envelopes are the
 same as for the working tree; `graph_state` describes the revision graph, which
 is current unless its files were edited. The graph uses the working graph's
 recorded build tags and exclusions unless `--tags` or `GOFLAGS -tags` select

@@ -9,6 +9,7 @@ Fixed:
 - `gograph source <name> --package P` (MCP `package`) picks among same-named declarations; a name not declared there is refused with the files that declare it. `--package` is refused with file selectors and `--lines`.
 - `gograph literals <struct> --no-tests` (MCP `no_tests`) drops sites in `_test.go` files; the flag used to be a usage error.
 - `gograph callers` and `gograph callees` accept `--max-depth N` as `--depth N`, matching `tests`; it used to be an unknown flag.
+- `--rev` trees store their graph as `.gograph/graph.json.gz` instead of `graph.json`. The graph was about 85% of a tree (52 MB of 63 MB on this repository); compressed, a tree takes about a quarter of the space, so several times more revisions fit `GOGRAPH_REVS_MAX` before the least recently used one is evicted. Trees left by earlier versions are compressed the next time a query reads them.
 
 ## v1.7.32 — 2026-12-02
 
