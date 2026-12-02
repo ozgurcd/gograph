@@ -1957,7 +1957,7 @@ func termsAndScope(command string, args []string, allowScopeOnly bool) (terms []
 			}
 		}
 	}
-	if len(terms) == 0 && !(allowScopeOnly && (explicit || pkg != "")) {
+	if len(terms) == 0 && (!allowScopeOnly || !explicit && pkg == "") {
 		return nil, "", "", false, fmt.Errorf("usage: gograph %s [--path DIR|FILE] [--package P] [--no-tests] [--] <term...>", command)
 	}
 	if explicit {
