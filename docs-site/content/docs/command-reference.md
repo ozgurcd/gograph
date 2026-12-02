@@ -305,7 +305,7 @@ bounded impact section. Use focused `impact` for broader fallback traversal.
 
 ### query
 ```bash
-gograph query <term...> [--no-tests] [--path DIR|FILE]
+gograph query <term...> [--no-tests] [--path DIR|FILE] [--package P]
 ```
 Performs a broad, case-insensitive substring search across multiple entities.
 - **Scans**: Symbol names, struct fields, file paths, package names, import paths, and call sites.
@@ -313,6 +313,8 @@ Performs a broad, case-insensitive substring search across multiple entities.
 - **Logic**: Performs OR-matching if multiple terms are provided.
 - **Qualified names**: `Receiver.Method` (`Config.Validate`, `(*Manager).Run`) also matches the methods of that receiver type, and `pkg.Name` the declaration in that package, ignoring case like the substring search.
 - **`--path` with `--rev`**: a directory or file that exists only at the revision is accepted and checked against the revision's graph; a path present in neither is refused. The same applies to `strings --path`.
+- **`--package P`**: keeps only rows in that package. `P` is a package name (`cli`), a repository-relative directory (`internal/cli`, `./internal/cli`) or an import path. A name declared in several directories keeps all of them and stderr names each; a value that matches no indexed package is refused, and a filter that removes every row says how many matching rows lie outside it. `strings` accepts it too; MCP `gograph_query`/`gograph_strings` take `package`.
+- **Scope without a term**: `query --path FILE|DIR` or `query --package P` with no term lists every declaration there (MCP: `package` without `term`). `strings` still needs a term.
 
 ### focus
 ```bash
@@ -342,6 +344,7 @@ but reports that limit for types. Capabilities lists these exceptions.
 ```bash
 gograph source <name> [name...]
 gograph source <name|path/file.go> --lines START-END
+gograph source <name> --package P
 ```
 Extracts exact raw source blocks for a function, method, struct, interface,
 type, variable, or constant using the graph's location data. Reads are rooted
@@ -370,8 +373,8 @@ inside it is refused with the platform to build for (`GOOS=linux gograph build
 .` for `x_linux.go`). A name that matches a declaration only when letter case
 is ignored (`newlauncher` for `newLauncher`) prints a `// note:` line above the
 block saying so. A declaration over the 64 KiB budget is refused with its span
-and a first line range that fits (`gograph source big.go:3-1570`). MCP:
-`gograph_source` with `lines`.
+and a first line range that fits (`gograph source big.go:3-1570`). `--package P` (a package name, directory or import path) picks among same-named declarations: `gograph source Run --package internal/b`; a symbol not declared there is refused with the files that declare it, and `--package` is refused with file selectors and `--lines`. MCP:
+`gograph_source` with `lines` or `package`.
 - **Note**: This is the preferred way for AI agents to view symbol declarations and bodies, avoiding reading entire files.
 
 ---
@@ -390,7 +393,7 @@ matches none exactly (`memory.KEY`) covers every case variant and lists them.
 - Interface-qualified names such as `Repository.Delete`, including methods inherited from embedded interfaces, resolve through every recorded precise implementer. If several targets correspond to one invocation, the source expression is returned once. Records with a known column report it as well as the line; records without a column remain line-only.
 - **Flags**:
   - `--no-tests`: Filters out test files from caller results.
-  - `--depth N`: Traverses the call graph upwards up to `N` hops (from 1 to 10). Useful for scoped neighborhood analysis. Defaults to `1` (direct callers).
+  - `--depth N` (or `--max-depth N`): Traverses the call graph upwards up to `N` hops (from 1 to 10). Useful for scoped neighborhood analysis. Defaults to `1` (direct callers).
   - `--exact`: Requires exact symbol-name or fully-qualified-ID matching.
 
 ### callees
@@ -400,7 +403,7 @@ gograph callees <function> [--no-tests] [--depth N] [--mermaid]
 Finds all functions or methods called from within the target function.
 - **Flags**:
   - `--no-tests`: Filters out calls within test files.
-  - `--depth N`: Traverses the call graph downwards up to `N` hops (from 1 to 10). Defaults to `1` (direct callees).
+  - `--depth N` (or `--max-depth N`): Traverses the call graph downwards up to `N` hops (from 1 to 10). Defaults to `1` (direct callees).
 
 ### impact
 ```bash
@@ -482,7 +485,7 @@ Finds factory and constructor functions that return the named struct (e.g., `New
 ### strings
 
 ```bash
-gograph strings <term...> [--no-tests] [--path DIR|FILE]
+gograph strings <term...> [--no-tests] [--path DIR|FILE] [--package P]
 ```
 
 Searches Go string literals in the indexed source files and reports each
@@ -496,7 +499,7 @@ were deleted or moved since the build, or cannot be read safely, are named in
 a warning with the reason and a rebuild hint. On a stale graph the CLI also
 searches Go files added since the build; those rows say so instead of naming
 an enclosing function. `--json` and `--files-only` are supported. MCP:
-`gograph_strings` (`term`, `query`, or `terms`; `no_tests`; `limit`/`cursor`).
+`gograph_strings` (`term`, `query`, or `terms`; `no_tests`; `package`; `limit`/`cursor`).
 
 `query` also matches registered HTTP route patterns with the same parameter
 normalization, and both `query` and `strings` accept a repository path as
@@ -508,9 +511,9 @@ Arguments after `--` are terms, even when they start with `-`
 
 ### literals
 ```bash
-gograph literals <struct>
+gograph literals <struct> [--no-tests]
 ```
-Finds every place where the struct is initialized using a composite literal (`StructName{...}`). Essential to run before adding or removing a required field to know exactly which sites will break.
+Finds every place where the struct is initialized using a composite literal (`StructName{...}`). Essential to run before adding or removing a required field to know exactly which sites will break. `--no-tests` (MCP `no_tests`) drops sites in `_test.go` files.
 
 ### returnusage
 ```bash

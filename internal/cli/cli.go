@@ -687,7 +687,7 @@ FINDING THINGS — four different scopes:
   query <term> [--no-tests] broad: searches symbols, struct fields, files, packages, imports, call sites, routes
   strings <term>    literal: Go string literals (raw route strings, URLs, messages) with enclosing function
   node <sym>...    exact: AST metadata for named symbols (kind, file, line, signature, doc)
-  source <sym>      body: extracts the actual source code block — use instead of reading the file
+  source <sym>      body: extracts the actual source code block — use instead of reading the file (--package P picks one)
 
 CALL GRAPH — two different depths:
   callers/callees <sym> [--depth N]   bounded: 1 hop (default) up to 10 — use for focused exploration
@@ -718,7 +718,7 @@ STRUCT / TYPE — five different angles:
   fields <struct>        what fields does this struct have?
   embeds <struct>        which structs embed this struct?
   constructors <struct>  which functions return this struct? (New*, factory functions)
-  literals <struct>      where is this struct initialized as Foo{...}? (run before adding a required field)
+  literals <struct>      where is this struct initialized as Foo{...}? (run before adding a required field; --no-tests)
   implementers <iface>   which structs satisfy this interface? Precise production results
                          merge AST-discovered test-file fakes; add --test-only for only fakes.
   interfaces <struct>    which interfaces does this struct satisfy? (inverse of implementers)
@@ -895,8 +895,8 @@ node <sym>           : AST metadata for one symbol (kind, file, line, signature,
 orphans              : symbols unreachable via BFS from main/init, test, route, and eligible public roots
 path <from> <to>     : best ranked call chain between two symbols
 public <pkg>         : exported symbols only
-query <term...> [--no-tests] [--path DIR|FILE] : broad OR search — symbols, struct fields, files, packages, imports, call sites, routes
-strings <term...> [--no-tests] [--path DIR|FILE] : Go string literals containing a term, with enclosing function
+query <term...> [--no-tests] [--path DIR|FILE] [--package P] : broad OR search — symbols, struct fields, files, packages, imports, call sites, routes; scope alone lists its declarations
+strings <term...> [--no-tests] [--path DIR|FILE] [--package P] : Go string literals containing a term, with enclosing function
 routes [term] [--module MODULE] [--include-tests] [--limit N] [--cursor CURSOR]
                      : deterministic HTTP route pages. Production only by default;
                        term matches method/path, handler, or file; module accepts
@@ -1878,7 +1878,10 @@ func printResults(cmd, query string, results []search.Result, emptyMsg string) i
 // path. The path is given with --path DIR, or as a trailing argument after at
 // least one term when it names an existing directory and is spelled as a path
 // (".", "..", or containing a path separator), as in `query org-link .`.
-func termsAndPath(command string, args []string) (terms []string, path string, noTests bool, err error) {
+// termsAndScope parses the shared query/strings arguments. With
+// allowScopeOnly, an explicit --path or --package may stand in for the
+// search term (query then lists every declaration in that scope).
+func termsAndScope(command string, args []string, allowScopeOnly bool) (terms []string, path, pkg string, noTests bool, err error) {
 	path = "."
 	explicit := false
 	termsOnly := false
@@ -1895,17 +1898,25 @@ func termsAndPath(command string, args []string) (terms []string, path string, n
 			noTests = true
 		case arg == "--path":
 			if index+1 >= len(args) || args[index+1] == "" {
-				return nil, "", false, fmt.Errorf("--path requires a directory or file")
+				return nil, "", "", false, fmt.Errorf("--path requires a directory or file")
 			}
 			index++
 			path, explicit = args[index], true
 		case strings.HasPrefix(arg, "--path="):
 			path, explicit = strings.TrimPrefix(arg, "--path="), true
 			if path == "" {
-				return nil, "", false, fmt.Errorf("--path requires a directory or file")
+				return nil, "", "", false, fmt.Errorf("--path requires a directory or file")
 			}
+		case arg == "--package":
+			if index+1 >= len(args) || strings.HasPrefix(args[index+1], "-") {
+				return nil, "", "", false, fmt.Errorf("--package requires a package name, directory or import path")
+			}
+			index++
+			pkg = args[index]
+		case arg == "--pkg" || strings.HasPrefix(arg, "--pkg="):
+			return nil, "", "", false, fmt.Errorf("unknown flag: %s (use --package)", arg)
 		case strings.HasPrefix(arg, "-"):
-			return nil, "", false, fmt.Errorf("unknown flag: %s", arg)
+			return nil, "", "", false, fmt.Errorf("unknown flag: %s", arg)
 		default:
 			terms = append(terms, arg)
 		}
@@ -1918,8 +1929,8 @@ func termsAndPath(command string, args []string) (terms []string, path string, n
 			}
 		}
 	}
-	if len(terms) == 0 {
-		return nil, "", false, fmt.Errorf("usage: gograph %s [--path DIR|FILE] [--no-tests] [--] <term...>", command)
+	if len(terms) == 0 && !(allowScopeOnly && (explicit || pkg != "")) {
+		return nil, "", "", false, fmt.Errorf("usage: gograph %s [--path DIR|FILE] [--package P] [--no-tests] [--] <term...>", command)
 	}
 	if explicit {
 		info, statErr := os.Stat(path)
@@ -1928,10 +1939,27 @@ func termsAndPath(command string, args []string) (terms []string, path string, n
 			// The path may exist only at the revision; requirePathAtRevision
 			// checks it against that revision's graph once it is loaded.
 		case statErr != nil || (!info.IsDir() && !info.Mode().IsRegular()):
-			return nil, "", false, fmt.Errorf("--path %q is not a directory or file", path)
+			return nil, "", "", false, fmt.Errorf("--path %q is not a directory or file", path)
 		}
 	}
-	return terms, path, noTests, nil
+	return terms, path, pkg, noTests, nil
+}
+
+// packageScoped narrows results to --package when one was given; the note
+// says when a package name matched several directories.
+func packageScoped(command string, g *graph.Graph, pkg string, results []search.Result) ([]search.Result, error) {
+	if pkg == "" {
+		return results, nil
+	}
+	scope, err := search.ResolvePackageScope(g, pkg)
+	if err != nil {
+		return nil, err
+	}
+	kept, note := scope.FilterWithNote(results)
+	if note != "" {
+		fmt.Fprintf(os.Stderr, "%s: %s\n", command, note)
+	}
+	return kept, nil
 }
 
 // pathScope resolves a query/strings --path. The graph comes from the project
@@ -2003,7 +2031,7 @@ func loadGraphAt(path string) (*graph.Graph, error) {
 }
 
 func runQuery(args []string) int {
-	terms, path, noTests, err := termsAndPath("query", args)
+	terms, path, pkg, noTests, err := termsAndScope("query", args, true)
 	if err != nil {
 		return failCommand("query", err.Error())
 	}
@@ -2015,7 +2043,17 @@ func runQuery(args []string) int {
 	if err := requirePathAtRevision(g, path, scope); err != nil {
 		return failCommand("query", err.Error())
 	}
-	results := resultsUnder(search.Query(g, terms), scope)
+	var results []search.Result
+	if len(terms) == 0 {
+		// No term: list every declaration in the --path / --package scope.
+		results = search.Declarations(g, func(string) bool { return true })
+	} else {
+		results = search.Query(g, terms)
+	}
+	results = resultsUnder(results, scope)
+	if results, err = packageScoped("query", g, pkg, results); err != nil {
+		return failCommand("query", err.Error())
+	}
 	if noTests {
 		results = search.WithoutTestResults(results)
 	}
@@ -2023,7 +2061,7 @@ func runQuery(args []string) int {
 }
 
 func runStrings(args []string) int {
-	terms, path, noTests, err := termsAndPath("strings", args)
+	terms, path, pkg, noTests, err := termsAndScope("strings", args, false)
 	if err != nil {
 		return failCommand("strings", err.Error())
 	}
@@ -2047,6 +2085,9 @@ func runStrings(args []string) int {
 		return failCommand("strings", err.Error())
 	}
 	results = resultsUnder(results, scope)
+	if results, err = packageScoped("strings", g, pkg, results); err != nil {
+		return failCommand("strings", err.Error())
+	}
 	if diagnostic != "" {
 		fmt.Fprintln(os.Stderr, "WARNING: "+diagnostic)
 	}
@@ -2103,7 +2144,7 @@ func runCallers(args []string) int {
 			includeTests = false
 		case "--exact":
 			exactMatch = true
-		case "--depth":
+		case "--depth", "--max-depth":
 			value, err := parseIntegerFlag(args, &i)
 			if err != nil {
 				return failCommand("callers", err.Error())
@@ -2154,7 +2195,7 @@ func runCallees(args []string) int {
 		switch args[i] {
 		case "--no-tests":
 			includeTests = false
-		case "--depth":
+		case "--depth", "--max-depth":
 			value, err := parseIntegerFlag(args, &i)
 			if err != nil {
 				return failCommand("callees", err.Error())
@@ -4202,16 +4243,18 @@ SEARCH & NAVIGATION
                              overrides mode defaults and clamps to 1-100; response modes
                              are mutually exclusive. --exact disables promotion
                              of a fuzzy lexical match into selected-symbol context.
-  query <term...> [--no-tests] [--path DIR|FILE]
+  query <term...> [--no-tests] [--path DIR|FILE] [--package P]
                              Search across symbols, struct fields, packages, files, imports,
                              call sites, and HTTP route patterns. Case-insensitive, OR logic
                              across terms. Route paths match any parameter spelling
                              (:id, {id}, *id). A trailing directory argument (., .., or a
                              path with /) or --path selects another repository; a
                              --path file or subdirectory also keeps only results in it.
-                             Terms after -- may start with "-". Receiver.Method matches those
-                             methods; with --rev, --path may exist only at that revision.
-  strings <term...> [--no-tests] [--path DIR|FILE]
+                             --package P (name, directory or import path) keeps results
+                             in it. With --path or --package and no term, lists every
+                             declaration there. Terms after -- may start with "-".
+                             Receiver.Method matches those methods.
+  strings <term...> [--no-tests] [--path DIR|FILE] [--package P]
                              Search Go string literals in indexed source files, with the
                              enclosing function. Use for raw route strings, URLs, SQL
                              fragments, and messages that are not symbols. Route-shaped
@@ -4236,7 +4279,7 @@ SEARCH & NAVIGATION
                              ranges; path/file.go:START-END a region, :LINE its declaration.
                              --lines START-END limits each declaration (or path/file.go) to
                              those lines. Stale files are refused. An ambiguous name lists
-                             each candidate's exact selector.
+                             each candidate's exact selector; --package P picks one.
                              An exact-case name wins over names differing only by case
                              (a case-only match gets a // note:); oversize refusals name a
                              range that fits. A method asked on the wrong receiver names
@@ -4249,14 +4292,10 @@ SEARCH & NAVIGATION
   imports <pkg>              Find all files importing a given package path.
   mutate <field>             Find functions that mutate a specific struct field.
                              Use Type.Field to disambiguate fields with the same name.
-                             Catches direct assignments (s.f = x), IncDec/augmented
-                             (s.f++, s.f += 1), and indirect mutations through
-                             method calls — atomic.*/sync.Map/sync.Mutex/sync.RWMutex
-                             /sync.WaitGroup/sync.Once stdlib mutators, user-defined
-                             wrapper methods that write to receiver fields (detected
-                             via SSA), and channel sends (s.ch <- x). Indirect rows
-                             show "via <method-name>" in Detail. The ++/+= and
-                             indirect-mutation cases require a --precise build.
+                             Catches assignments, s.f++/s.f += 1, channel sends, and
+                             mutating calls (atomic.*, sync.*, receiver-writing wrapper
+                             methods; rows show "via <method>"). ++/+= and indirect
+                             mutations need a --precise build.
   arity [--min 5]            Find functions with many arguments (long parameter list smell).
   skeleton [file]            Output one indexed file's import block and API signatures;
                              omit file for the whole repository (signatures only).
@@ -4272,6 +4311,7 @@ CALL GRAPH
                              (Memory.key never selects Memory.Key).
                              --depth 2-10 expands N hops up (callers-of-callers).
   callees <function> [--no-tests] [--depth N]    find functions that a target function calls; --depth 2-10 expands N hops down
+                             (callers and callees accept --max-depth as --depth).
   impact <name> [--exact-only] Full upstream blast radius (all transitive callers).
   impact --uncommitted [--exact-only]
                              Blast radius of all uncommitted modified symbols.
@@ -4309,7 +4349,7 @@ INTERFACES & TYPES
                              --test-only limits results to structs defined in test/mock files.
   interfaces <struct>        Interfaces satisfied by the named struct (duck-typing).
   constructors <struct>      Find factory functions returning the named struct.
-  literals <struct>          Find composite-literal initialization sites (Foo{...}) for a struct.
+  literals <struct> [--no-tests]  Find composite-literal sites (Foo{...}) for a struct.
                              Run before adding a required field to know every site that will break.
   returnusage <function>     Show how each caller uses the return value of a function.
                              Labels: discarded, assigned, partially_ignored, returned, passed.
@@ -5723,10 +5763,25 @@ func runChanges(args []string) int {
 
 // runSource extracts the raw source code of a named symbol.
 func runSource(args []string) int {
-	const usage = "usage: gograph source <name|file.go|file.go:LINE|file.go:START-END> [...] [--lines START-END]"
+	const usage = "usage: gograph source <name|file.go|file.go:LINE|file.go:START-END> [...] [--lines START-END] [--package P]"
 	args, lines, err := sourceLineRange(args)
 	if err != nil {
 		return failCommand("source", err.Error()+"\n"+usage)
+	}
+	pkg := ""
+	for index := 0; index < len(args); index++ {
+		if args[index] != "--package" {
+			continue
+		}
+		if index+1 >= len(args) || strings.HasPrefix(args[index+1], "-") {
+			return failCommand("source", "--package requires a package name, directory or import path\n"+usage)
+		}
+		pkg = args[index+1]
+		args = append(args[:index:index], args[index+2:]...)
+		break
+	}
+	if pkg != "" && lines != nil {
+		return failCommand("source", "--package selects among same-named declarations; do not combine it with --lines (use file.go:START-END)")
 	}
 	terms, ok := sourceTargets(args)
 	if !ok {
@@ -5736,8 +5791,25 @@ func runSource(args []string) int {
 	if err != nil {
 		return failCommand("source", err.Error())
 	}
+	var pkgScope search.PackageScope
+	if pkg != "" {
+		if pkgScope, err = search.ResolvePackageScope(g, pkg); err != nil {
+			return failCommand("source", err.Error())
+		}
+		if note := pkgScope.Note(); note != "" {
+			fmt.Fprintln(os.Stderr, "source: "+note)
+		}
+	}
 	root := graphRoot(g)
 	read := func(term string) (string, error) {
+		if pkg != "" {
+			// --package narrows a symbol name; a file or line selector
+			// already names one place.
+			if strings.HasSuffix(term, ".go") || strings.Contains(term, ".go:") {
+				return "", fmt.Errorf("--package applies to symbol names, not file selectors such as %q", term)
+			}
+			return search.SourceInPackage(g, root, term, pkgScope)
+		}
 		term, err := search.ResolveFileBasename(g, term)
 		if err != nil {
 			return "", err
@@ -6584,14 +6656,30 @@ func runReturnUsage(args []string) int {
 }
 
 func runLiterals(args []string) int {
+	noTests := false
+	var targets []string
+	for _, arg := range args {
+		switch {
+		case arg == "--no-tests":
+			noTests = true
+		case strings.HasPrefix(arg, "-"):
+			return failCommandf("literals", "unknown flag: %s (usage: gograph literals <struct> [--no-tests])", arg)
+		default:
+			targets = append(targets, arg)
+		}
+	}
+	args = targets
 	if !hasSingleTarget(args) {
-		return failCommand("literals", "usage: gograph literals <struct>")
+		return failCommand("literals", "usage: gograph literals <struct> [--no-tests]")
 	}
 	g, err := loadGraph(".")
 	if err != nil {
 		return failCommand("literals", err.Error())
 	}
 	results := search.Literals(g, args[0])
+	if noTests {
+		results = search.WithoutTestResults(results)
+	}
 	if jsonMode {
 		return PrintJSON(okEnvelope("literals", args[0], results, len(results)))
 	}

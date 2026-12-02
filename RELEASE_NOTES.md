@@ -1,5 +1,15 @@
 # Release Notes
 
+## Unreleased
+
+Fixed:
+
+- `gograph query` and `gograph strings` accept `--package P` (a package name, a repository-relative directory or an import path; MCP `package`) and keep only that package's rows; `--package` used to be an unknown flag. A name declared in several directories keeps all of them and stderr names each; a value that matches no indexed package is refused, a filter that removes every row says how many matching rows lie outside the package, and `--pkg` points at `--package`.
+- `gograph query --path FILE|DIR` or `gograph query --package P` without a term lists every declaration in that scope (MCP `gograph_query` with only `package`) instead of failing with a usage error.
+- `gograph source <name> --package P` (MCP `package`) picks among same-named declarations; a name not declared there is refused with the files that declare it. `--package` is refused with file selectors and `--lines`.
+- `gograph literals <struct> --no-tests` (MCP `no_tests`) drops sites in `_test.go` files; the flag used to be a usage error.
+- `gograph callers` and `gograph callees` accept `--max-depth N` as `--depth N`, matching `tests`; it used to be an unknown flag.
+
 ## v1.7.32 — 2026-12-02
 
 Fixed:

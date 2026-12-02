@@ -816,10 +816,11 @@ func NewServer(
 	// Tool: gograph_query
 	queryTool := mcp.NewTool("gograph_query",
 		mcp.WithBoolean("no_tests", mcp.Description("Exclude rows located in *_test.go files, matching CLI --no-tests")),
-		mcp.WithDescription("Search the graph index for symbols, packages, files, and import edges that match one or more keyword substrings. Multiple terms use OR semantics, matching CLI `query term...`. Receiver.Method terms match those methods. WHEN TO USE: During initial exploration when you have a keyword or feature name but do not know its package. NOT TO USE: When you already know the exact symbol (use gograph_source or gograph_node); for package dependency trees (use gograph_deps). RETURNS: Matching symbols, files, and imports; empty when no terms match."),
+		mcp.WithDescription("Search the graph index for symbols, packages, files, and import edges that match one or more keyword substrings. Multiple terms use OR semantics, matching CLI `query term...`. Receiver.Method terms match those methods. WHEN TO USE: Exploring by keyword when the package is unknown. NOT TO USE: When you already know the exact symbol (use gograph_source or gograph_node); for package dependency trees (use gograph_deps). RETURNS: Matching symbols, files, and imports; empty when no terms match."),
 		mcp.WithString("term", mcp.Description("One keyword search term (e.g. 'AuthService' or a route path such as '/api/v1/users/{id}')")),
 		mcp.WithString("query", mcp.Description("Alias of term")),
 		mcp.WithArray("terms", mcp.Description("Optional list of keyword terms combined with OR semantics"), mcp.WithStringItems()),
+		mcp.WithString("package", mcp.Description("Package name, dir or import path filter; alone, lists its declarations")),
 	)
 	addTool(queryTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		g := graphForRequest(ctx)
@@ -848,23 +849,42 @@ func NewServer(
 		} else if rawTerms, ok := args["terms"].([]string); ok {
 			terms = append(terms, rawTerms...)
 		}
-		if len(terms) == 0 {
-			return mcp.NewToolResultError("provide term or at least one terms entry"), nil
+		pkg, _ := args["package"].(string)
+		if len(terms) == 0 && pkg == "" {
+			return mcp.NewToolResultError("provide term, at least one terms entry, or package"), nil
 		}
-		results := search.Query(g, terms)
+		var results []search.Result
+		if len(terms) == 0 {
+			results = search.Declarations(g, func(string) bool { return true })
+		} else {
+			results = search.Query(g, terms)
+		}
+		var note string
+		if pkg != "" {
+			scope, err := search.ResolvePackageScope(g, pkg)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			results, note = scope.FilterWithNote(results)
+		}
 		if boolArg(args, "no_tests") {
 			results = search.WithoutTestResults(results)
 		}
-		return formatResults(g, results), nil
+		result := formatResults(g, results)
+		if note != "" {
+			result.Content = append(result.Content, mcp.NewTextContent("NOTE: "+note))
+		}
+		return result, nil
 	})
 
 	// Tool: gograph_strings
 	stringsTool := mcp.NewTool("gograph_strings",
-		mcp.WithDescription("Search Go string literals in the indexed source files for one or more case-insensitive substrings (OR semantics), returning file, line, the literal, and its enclosing function. Route-shaped terms match any path-parameter spelling (:id, {id}, *id). Source is read through the confined repository reader; unreadable files are named in a warning. WHEN TO USE: To find raw route strings, URLs, SQL fragments, header names, or messages that are not symbols, instead of grep. NOT TO USE: For symbols (use gograph_query) or registered routes with handlers (use gograph_routes). RETURNS: gograph.results.v1 rows of kind string with total/returned/truncated/next_cursor."),
+		mcp.WithDescription("Search Go string literals in the indexed source files for one or more case-insensitive substrings (OR semantics), returning file, line, the literal, and its enclosing function. Route-shaped terms match any path-parameter spelling (:id, {id}, *id). Unreadable files are named in a warning. WHEN TO USE: To find raw route strings, URLs, SQL fragments, header names, or messages that are not symbols, instead of grep. NOT TO USE: For symbols (use gograph_query) or registered routes with handlers (use gograph_routes). RETURNS: gograph.results.v1 rows of kind string with total/returned/truncated/next_cursor."),
 		mcp.WithString("term", mcp.Description("Substring to find inside string literals (e.g. '/api/setup/license')")),
 		mcp.WithString("query", mcp.Description("Alias of term")),
 		mcp.WithArray("terms", mcp.Description("Optional list of substrings combined with OR semantics"), mcp.WithStringItems()),
 		mcp.WithBoolean("no_tests", mcp.Description("Exclude *_test.go files")),
+		mcp.WithString("package", mcp.Description("Package name, dir or import path filter")),
 		mcp.WithInteger("limit", mcp.Description("Maximum rows in this page")),
 		mcp.WithString("cursor", mcp.Description("Opaque next_cursor from the previous gograph_strings result")),
 	)
@@ -908,9 +928,20 @@ func NewServer(
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
+		var note string
+		if pkg, _ := args["package"].(string); pkg != "" {
+			scope, err := search.ResolvePackageScope(g, pkg)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			results, note = scope.FilterWithNote(results)
+		}
 		result := formatResults(g, results)
 		if diagnostic != "" {
 			result.Content = append(result.Content, mcp.NewTextContent("WARNING: "+diagnostic))
+		}
+		if note != "" {
+			result.Content = append(result.Content, mcp.NewTextContent("NOTE: "+note))
 		}
 		return result, nil
 	})
@@ -1097,9 +1128,10 @@ func NewServer(
 
 	// Tool: gograph_source
 	sourceTool := mcp.NewTool("gograph_source",
-		mcp.WithDescription("Retrieve verbatim Go source for a named function, method, struct, interface, type, variable, or constant, including complete bodies or declarations. Source reads are confined to regular .go files beneath the analyzed repository and reject symlink path components. Oversized declarations name a line range that fits. WHEN TO USE: When you need a specific implementation or declaration in full without loading a large file. NOT TO USE: For call hierarchy information (use gograph_callers/gograph_callees); for AST metadata without the full source (use gograph_node). RETURNS: Raw Go source blocks with file paths and line numbers. The text carries the source or a named refusal: absent symbol, ambiguity with candidates, unsafe/unreadable source, invalid indexed range, or source exceeding 65536 bytes (with its size). With `lines` (START-END, file line numbers) it returns only that part of the declaration, so a region of a body over the budget can be read; `symbol` may then also be an indexed .go file path (e.g. 'internal/app/manager.go') to read any region of that file, including its import block."),
+		mcp.WithDescription("Retrieve verbatim Go source for a named function, method, struct, interface, type, variable, or constant. Reads are confined to regular .go files in the repository (no symlinks). Oversized declarations name a line range that fits. WHEN TO USE: To read one declaration without loading a large file. NOT TO USE: For call hierarchy information (use gograph_callers/gograph_callees); for AST metadata without the full source (use gograph_node). RETURNS: Raw Go source blocks with file paths and line numbers. The text carries the source or a named refusal: absent symbol, ambiguity with candidates, unsafe/unreadable source, invalid indexed range, or source exceeding 65536 bytes (with its size). With `lines` (START-END, file line numbers) it returns only that part of the declaration, so a region of a body over the budget can be read; `symbol` may then also be an indexed .go file path (e.g. 'internal/app/manager.go') to read any region of that file, including its import block."),
 		mcp.WithString("symbol", mcp.Required(), mcp.Description("The name of the symbol to retrieve source for (supports short name 'ValidateToken', dot-notation 'graph.Graph', full ID, or Type.Field); a .go path or unique file name: its outline, with lines a region")),
 		mcp.WithString("lines", mcp.Description("Optional file line range START-END (1-based, inclusive). Limits the answer to those lines of the declaration, or of the file when symbol is a .go path")),
+		mcp.WithString("package", mcp.Description("Package name, dir or import path; picks among same-named symbols (not with lines)")),
 	)
 	addTool(sourceTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		g := graphForRequest(ctx)
@@ -1110,6 +1142,26 @@ func NewServer(
 		sym, ok := args["symbol"].(string)
 		if !ok {
 			return mcp.NewToolResultError("symbol must be a string"), nil
+		}
+		if pkg, _ := args["package"].(string); pkg != "" {
+			if lines, _ := args["lines"].(string); strings.TrimSpace(lines) != "" {
+				return mcp.NewToolResultError("package selects among same-named declarations; do not combine it with lines"), nil
+			}
+			if strings.HasSuffix(sym, ".go") || strings.Contains(sym, ".go:") {
+				return mcp.NewToolResultError("package applies to symbol names, not file selectors"), nil
+			}
+			scope, err := search.ResolvePackageScope(g, pkg)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			code, err := search.SourceInPackage(g, g.Root, sym, scope)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if note := scope.Note(); note != "" {
+				code = "// note: " + note + "\n" + code
+			}
+			return mcp.NewToolResultText(code), nil
 		}
 		sym, err := search.ResolveFileBasename(g, sym)
 		if err != nil {
@@ -2102,8 +2154,9 @@ func initNewTools(
 
 	// Tool: gograph_literals
 	literalsTool := mcp.NewTool("gograph_literals",
-		mcp.WithDescription("Find every composite-literal initialization site for a named Go struct — all locations where Foo{...} syntax is used to construct the struct. WHEN TO USE: Before adding a required field to a struct — every site returned will fail to compile if the new field has no default; run this first to scope the migration blast radius. NOT TO USE: For finding string or integer magic values (use gograph_envs or grep for those); for factory functions that return the struct (use gograph_constructors). RETURNS: All file paths and line numbers where the named struct is composite-initialized; empty when the struct has no direct initialization sites."),
+		mcp.WithDescription("Find every composite-literal initialization site (Foo{...}) for a named Go struct. WHEN TO USE: Before adding a required field to a struct — every site returned will fail to compile if the new field has no default; run this first to scope the migration blast radius. NOT TO USE: For factory functions that return the struct (use gograph_constructors). RETURNS: File and line of each composite literal; empty when there are none."),
 		mcp.WithString("struct", mcp.Required(), mcp.Description("The name of the struct (e.g., 'User')")),
+		mcp.WithBoolean("no_tests", mcp.Description("Exclude *_test.go sites")),
 	)
 	addTool(literalsTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		g := graphForRequest(ctx)
@@ -2116,6 +2169,9 @@ func initNewTools(
 			return mcp.NewToolResultError("struct must be a non-empty string"), nil
 		}
 		results := search.Literals(g, structName)
+		if boolArg(args, "no_tests") {
+			results = search.WithoutTestResults(results)
+		}
 		return formatResults(g, results), nil
 	})
 

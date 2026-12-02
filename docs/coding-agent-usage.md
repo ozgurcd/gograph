@@ -45,14 +45,14 @@ trusted.
 
 ```sh
 gograph explore <term...> [--compact|--deep] # bounded discovery at the response depth the agent needs
-gograph query <term>            # symbol/package/file/import/call substring search (works great for finding specific test names!)
+gograph query <term> [--package P] # symbol/package/file/import/call substring search; --package (or --path) alone lists that scope's declarations
 gograph focus <package>         # isolate context for a specific package
 gograph callers <function|Interface.Method> [--no-tests] [--depth N] [--exact] # who calls it; interface-qualified queries expand precise CHA targets
-gograph callees <function> [--no-tests] [--depth N] # what it calls; --depth 2-10 expands N hops down
+gograph callees <function> [--no-tests] [--depth N] # what it calls; --depth 2-10 (alias --max-depth) expands N hops down
 gograph implementers <interface> # precise production types plus test-file fakes; add --test-only for only fakes
 gograph interfaces <struct>     # which interfaces a struct satisfies (precise if --precise used)
 gograph fields <struct>         # extract fields and types of a struct
-gograph source <symbol...>      # extract the indexed declarations' source blocks
+gograph source <symbol...> [--package P] # extract the indexed declarations' source blocks; --package picks one of same-named ones
 gograph source <sym|file.go> --lines A-B  # one region of a declaration or file (imports included)
 gograph impact <symbol>         # find downstream callers (blast radius)
 gograph impact --uncommitted    # find blast radius of all uncommitted code changes
@@ -111,7 +111,7 @@ gograph mutate "User.Status"     # find mutations of a specific struct field; Ty
 gograph arity --min 5            # find functions with many arguments (long parameter list smell)
 gograph skeleton                 # output the whole repository's API signatures (bodies stripped)
 gograph constructors <struct>    # find factory functions returning a named struct
-gograph literals <struct>        # all Foo{...} composite literal sites — run before adding/removing a required field
+gograph literals <struct> [--no-tests] # all Foo{...} composite literal sites — run before adding/removing a required field
 gograph strings <term...>        # Go string literals (raw route strings, URLs, messages) with enclosing function
 gograph usages <type>            # indexed signature/field/interface-method/composite-literal uses (a function selector points at callers)
 gograph returnusage <function>   # how each caller uses the return value (discarded/assigned/partially_ignored/returned/passed) — run before changing a return signature
@@ -1101,7 +1101,7 @@ The current suite registers 70 MCP endpoints: 66 query, analysis, and workflow t
 - **`gograph_session_end`**: End the active session using the same rooted regular-file boundary and remove its active pointer.
 - **`gograph_session_audit`**: Review and grade agent compliance and tool success rates. IDs accept only letters, digits, and underscore; logs must be regular repository-confined files.
 - **`gograph_session_cleanup`**: Delete stale inactive regular session logs without following linked directories or files; the active log is preserved.
-- **`gograph_query`**: Accepts `term` or a `terms` array; multiple terms use the CLI's OR semantics.
+- **`gograph_query`**: Accepts `term` or a `terms` array; multiple terms use the CLI's OR semantics. `package` (name, directory or import path) keeps one package's rows; without terms it lists that package's declarations.
 - **`gograph_explore`**: Bounded first-call discovery matching CLI `explore`. Required `query` accepts a symbol, fully-qualified ID, lexical term, or short question-like phrase; optional `limit` is clamped to 1-100 and `exact` prevents fuzzy promotion into symbol context. Mutually exclusive typed booleans `compact` and `deep` select the same native modes as CLI: compact defaults to 5 and returns identity/role plus complete counts and omissions; standard defaults to 10; deep defaults to 25 and adds bounded depth-3 exact callers/callees, selected package context, and explanation. Returns the shared `gograph.explore.v1` value.
 - **`gograph_focus`**
 - **`gograph_callers`**: Supports `depth` (1-10), `no_tests`, exact matching, and optional Mermaid presentation, equivalent to the CLI traversal options. In a precise graph, `Interface.Method` resolves through every recorded implementer while returning a shared source call site once.
@@ -1109,7 +1109,7 @@ The current suite registers 70 MCP endpoints: 66 query, analysis, and workflow t
 - **`gograph_implementers`**: Merges type-checked production implementers with
   AST-discovered test-file fakes; `test_only=true` returns only test/mock types.
 - **`gograph_fields`**
-- **`gograph_source`**: Repository-confined source for a named function, method, struct, interface, type, variable, or constant. It refuses absent or ambiguous symbols (with candidates), unsafe/unreadable source, invalid ranges, and source over 65536 bytes (with its size). Optional `lines` (START-END, file line numbers) returns only that region of the declaration, or, when `symbol` is an indexed `.go` path, that region of the file including its imports.
+- **`gograph_source`**: Repository-confined source for a named function, method, struct, interface, type, variable, or constant. It refuses absent or ambiguous symbols (with candidates), unsafe/unreadable source, invalid ranges, and source over 65536 bytes (with its size). Optional `lines` (START-END, file line numbers) returns only that region of the declaration, or, when `symbol` is an indexed `.go` path, that region of the file including its imports. Optional `package` (name, directory or import path) picks among same-named declarations; it is refused with `lines` or a file selector.
 - **`gograph_orphans`**
 - **`gograph_impact`**: Identity-safe blast radius with exact/possible path labels. Choose exactly one mode: `symbol`, `uncommitted=true`, or `since=<ref>`. Optional `exact_only=true` excludes any path depending on possible evidence. Default conservative results use the shared bounded-page contract. `mermaid=true` applies to all three modes and renders possible paths as dotted edges; do not combine Mermaid with limit/cursor.
 - **`gograph_boundaries`**: Verifies package architecture constraints from a regular, non-linked file inside the selected project (default `gograph/boundaries.json`, else `.gograph/boundaries.json`; override with `config`). MCP refreshes source analysis before evaluation; CLI reads the persisted graph and should be preceded by `stale`/`build`. Returns structured output.
@@ -1142,8 +1142,8 @@ The current suite registers 70 MCP endpoints: 66 query, analysis, and workflow t
 - **`gograph_embeds`**
 - **`gograph_public`**
 - **`gograph_constructors`**
-- **`gograph_strings`**: Search Go string literals for raw route strings, URLs, SQL fragments, and messages, with the enclosing function. Route-shaped terms match any path-parameter spelling (`:id`, `{id}`, `*id`). Use instead of grep for text that is not a symbol.
-- **`gograph_literals`**: Find all composite-literal initialization sites for a named struct. Run before adding a required field — every site returned will break at compile time.
+- **`gograph_strings`**: Search Go string literals for raw route strings, URLs, SQL fragments, and messages, with the enclosing function. Route-shaped terms match any path-parameter spelling (`:id`, `{id}`, `*id`). Use instead of grep for text that is not a symbol. `package` (name, directory or import path) keeps one package's rows.
+- **`gograph_literals`**: Find all composite-literal initialization sites for a named struct. Run before adding a required field — every site returned will break at compile time. `no_tests` drops `_test.go` sites.
 - **`gograph_usages`**: Find every place a named type appears in function signatures (param/return), struct fields, and interface method signatures. Run before changing an interface to see the full consumption blast radius. With `Type.Field` (or a bare field name) it lists every read, write, address-of, and keyed-literal use of a struct field from a precise build; AST graphs return labelled name-only rows.
 - **`gograph_returnusage`**: Show how each caller uses the return value of a function (discarded/assigned/partially_ignored/returned/passed). Run before changing a return signature to find callers that silently discard values.
 - **`gograph_arity`**: Find functions with too many arguments. Optional `min` parameter (default: 5).

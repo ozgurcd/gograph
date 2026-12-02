@@ -1221,6 +1221,16 @@ func sourceTargetsOrField(g *graph.Graph, rootDir, symbolName string) ([]graph.S
 }
 
 func sourceTargets(g *graph.Graph, symbolName string) ([]graph.SymbolNode, error) {
+	targets, err := sourceCandidates(g, symbolName)
+	if err != nil {
+		return nil, err
+	}
+	return singleSourceTarget(g, symbolName, targets)
+}
+
+// sourceCandidates returns the declarations a source name selects, narrowed
+// to exact and same-case matches, before any ambiguity check.
+func sourceCandidates(g *graph.Graph, symbolName string) ([]graph.SymbolNode, error) {
 	if err := validateQualifiedSelector(symbolName); err != nil {
 		return nil, err
 	}
@@ -1248,7 +1258,12 @@ func sourceTargets(g *graph.Graph, symbolName string) ([]graph.SymbolNode, error
 			targets = sameCase
 		}
 	}
+	return targets, nil
+}
 
+// singleSourceTarget fails with a hint when targets is empty and with the
+// candidate selectors when it holds more than one declaration.
+func singleSourceTarget(g *graph.Graph, symbolName string, targets []graph.SymbolNode) ([]graph.SymbolNode, error) {
 	if len(targets) == 0 {
 		if strings.HasSuffix(symbolName, ".go") {
 			return nil, fmt.Errorf("no indexed file is named or located at %s; use the repository-relative path (gograph query <declaration> prints it)", symbolName)
