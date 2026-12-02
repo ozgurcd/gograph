@@ -613,7 +613,9 @@ are detected even inside surviving files. Existing but deselected files are
 `excluded`, not deleted; unsafe paths and parse errors are diagnostics, never
 proof of deletion. Missing legacy declaration fingerprints produce `unknown`.
 Git-ref mode extracts a confined declaration baseline and supports new, modified,
-and deleted declarations without compiling Go code. `gograph.changes.v1` reports
+and deleted declarations without compiling Go code. With `--rev <ref>`,
+`changes --git <base>` extracts `<base>` from the checkout and compares it
+with the `--rev` tree (`gograph changes --git v1.2.0 --rev v1.3.0`). `gograph.changes.v1` reports
 `complete`, `partial`, or `cannot_evaluate`; incomplete CLI evaluation exits 2.
 MCP `gograph_changes` returns the same native evaluation and diagnostics.
 Both modes reuse recorded platform/compiler/CGO and effective build/tool/release

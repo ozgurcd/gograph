@@ -4518,6 +4518,7 @@ CODE QUALITY
                              never proof of deletion. Legacy missing digests produce unknown.
   changes --git <ref>        Added, modified, and deleted declarations against a Git reference.
                              Builds a confined declaration baseline without compiling Go code.
+                             With --rev R it compares <ref> with R's tree.
                              gograph.changes.v1 reports complete/partial/cannot_evaluate;
                              incomplete CLI evaluations exit 2. Ref must match [A-Za-z0-9._/\-~^]+.
                              Examples: --git main  --git HEAD~5  --git v1.4.50
@@ -5713,7 +5714,13 @@ func runChanges(args []string) int {
 	}
 	var result *search.ChangesResult
 	if gitRef != "" {
-		result, err = search.ChangesByGitRef(g, graphRoot(g), gitRef)
+		repoRoot := graphRoot(g)
+		if queryRev != "" {
+			// The --rev tree has no history; --git names a commit of the
+			// checkout, compared with the --rev tree.
+			repoRoot = projectRoot(".")
+		}
+		result, err = search.ChangesFromRepositoryContext(context.Background(), g, repoRoot, graphRoot(g), gitRef)
 		if err != nil {
 			return failCommand("changes", err.Error())
 		}

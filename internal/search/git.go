@@ -31,10 +31,17 @@ func ChangesByGitRef(g *graph.Graph, root, ref string) (*ChangesResult, error) {
 // ChangesByGitRefContext compares a safely extracted historical declaration
 // baseline without running dependency downloads, package compilation or hooks.
 func ChangesByGitRefContext(ctx context.Context, g *graph.Graph, root, ref string) (*ChangesResult, error) {
+	return ChangesFromRepositoryContext(ctx, g, root, root, ref)
+}
+
+// ChangesFromRepositoryContext extracts ref from the repository that holds
+// repoRoot and compares it with the tree at root. They differ for --rev,
+// whose tree is a standalone repository without the project's history.
+func ChangesFromRepositoryContext(ctx context.Context, g *graph.Graph, repoRoot, root, ref string) (*ChangesResult, error) {
 	if ref == "" || strings.HasPrefix(ref, "-") || !safeGitRef.MatchString(ref) {
 		return nil, fmt.Errorf("invalid git ref %q", ref)
 	}
-	before, err := baseline.Build(ctx, root, ref, func(path string) (*graph.Graph, error) {
+	before, err := baseline.Build(ctx, repoRoot, ref, func(path string) (*graph.Graph, error) {
 		return buildDeclarationBaseline(ctx, path, graphSelection(g))
 	})
 	if err != nil {
