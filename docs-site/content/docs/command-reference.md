@@ -1197,10 +1197,10 @@ Ranks structs that exceed any enabled method, field, or outgoing-call threshold;
 
 ### skeleton
 ```bash
-gograph skeleton [file] [--json]
+gograph skeleton [file...] [--json]
 ```
 Outputs API signatures with function/method bodies stripped. Supply an exact repository-relative indexed file, such as `tools/devseed/main.go`, to return only that file's package clause, import block (grouped as gofmt
-does, with aliases) and declarations. A missing file is an error; basename matching and repository fallback are not used. With no file argument, outputs the entire repository for structural orientation. The MCP tool `gograph_skeleton` accepts the same optional `file` parameter.
+does, with aliases) and declarations. A missing file is an error; basename matching and repository fallback are not used. With no file argument, outputs the entire repository for structural orientation. Several files print one block each, headed by `// <file>`; any file that fails makes the command fail naming it (JSON: `{file, skeleton}` objects). The MCP tool `gograph_skeleton` accepts the same optional `file` parameter, or `files` for several.
 
 ### mutate
 ```bash
@@ -1550,7 +1550,7 @@ gograph session cleanup
 that word together (plan in one session, review in another). A session word
 keeps only letters, digits, and underscores: other characters are dropped
 (`fix-parser` is stored as `fixparser`), `create` prints a note naming the
-stored word when it differs, and `audit` accepts the word as typed. In a repository where no session was created yet, `audit` says so and names `gograph session create`.
+stored word when it differs, and `audit` accepts the word as typed. In a repository where no session was created yet, `audit` says so and names `gograph session create`. The audit lists each failed command with its time, arguments and intention (JSON `failed_commands`); MCP calls are recorded with their arguments in CLI form (`source Missing`, `tests --max-depth 3 --uncommitted`).
 Manages local workflow metadata under `.gograph/sessions/`. Session IDs contain
 only letters, digits, and underscores. The `.gograph`/sessions directories must
 be real, and markers/logs must be regular non-linked entries. Audit reads and

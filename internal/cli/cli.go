@@ -4369,7 +4369,7 @@ SEARCH & NAVIGATION
                              methods; rows show "via <method>"). ++/+= and indirect
                              mutations need a --precise build.
   arity [--min 5]            Find functions with many arguments (long parameter list smell).
-  skeleton [file]            Output one indexed file's import block and API signatures;
+  skeleton [file...]         Output each indexed file's import block and API signatures;
                              omit file for the whole repository (signatures only).
 
 CALL GRAPH
@@ -6448,12 +6448,48 @@ func runHTTPCalls(args []string) int {
 
 // runSkeleton prints a stripped skeleton of the repository structure.
 func runSkeleton(args []string) int {
-	if len(args) > 1 || (len(args) == 1 && !hasSingleTarget(args)) {
-		return failCommand("skeleton", "usage: gograph skeleton [file]")
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-") || strings.TrimSpace(arg) == "" {
+			return failCommand("skeleton", "usage: gograph skeleton [file...]")
+		}
 	}
 	g, err := loadGraph(".")
 	if err != nil {
 		return failCommand("skeleton", err.Error())
+	}
+	if len(args) > 1 {
+		// Several files: print each one that resolves; any that fails makes
+		// the command fail naming it, so a partial answer is not mistaken
+		// for a full one.
+		type fileSkeleton struct {
+			File     string `json:"file"`
+			Skeleton string `json:"skeleton"`
+		}
+		var blocks []fileSkeleton
+		var failures []string
+		for _, file := range args {
+			text, err := search.SkeletonFile(g, file)
+			if err != nil {
+				failures = append(failures, fmt.Sprintf("%s: %v", file, err))
+				continue
+			}
+			blocks = append(blocks, fileSkeleton{File: file, Skeleton: text})
+		}
+		if jsonMode && len(failures) == 0 {
+			return PrintJSON(okEnvelope("skeleton", strings.Join(args, " "), blocks, len(blocks)))
+		}
+		if !jsonMode {
+			for i, block := range blocks {
+				if i > 0 {
+					fmt.Println("---")
+				}
+				fmt.Printf("// %s\n%s\n", block.File, block.Skeleton)
+			}
+		}
+		if len(failures) > 0 {
+			return failCommandf("skeleton", "%d of %d files failed: %s", len(failures), len(args), strings.Join(failures, "; "))
+		}
+		return 0
 	}
 	var skeleton, target string
 	if len(args) == 1 {

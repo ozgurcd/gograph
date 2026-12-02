@@ -27,6 +27,10 @@ Fixed:
 - Literal `t.Run` subtests are indexed (graph `subtests`, nested ones by full path): `gograph query <name>` finds them with their `-run` selector, `query --path x_test.go` lists them, and `gograph tests TestName/sub --format go-test|run` prints the command for that one subtest (`-run '^TestName$/^sub$'`; spaces become `_` as in go test). Rebuild the index to record them.
 - `gograph tests --uncommitted|--since <ref> --path F` (MCP `path`) selects tests for the changes in one file or directory only; a path without changes is refused with the list of changed files.
 - `gograph tests <symbol>` without `--transitive` says, when no test calls the symbol directly, how many tests reach it through other functions and which command lists them.
+- `gograph skeleton a.go b.go` (MCP `files`) prints one block per file, headed by its path; a file that fails makes the command fail naming it.
+- `gograph usages <variable or constant>` no longer lists functions whose parameter merely shares the name (`errUnavailable bool` for `ErrUnavailable`), and a type with exactly that spelling is matched case-sensitively in signatures, fields and interface methods (`Use(config int)` is not a use of `Config`).
+- `gograph session audit` lists each failed command with its time, arguments and intention (JSON `failed_commands`), and MCP calls are recorded with their arguments in CLI form; they used to be recorded without a selector.
+- The `source ... --lines` refusal for a range outside a declaration names a per-declaration selector (`file.go:START-END`).
 
 ## v1.7.32 — 2026-12-02
 

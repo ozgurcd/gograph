@@ -521,7 +521,7 @@ func NewServer(
 						}
 					}
 					telemetryMu.Lock()
-					_ = session.LogCallerCommandStartedAt(serverRoot, callerID, decided, strings.TrimPrefix(toolName, "gograph_"), nil, intention, time.Since(start), status)
+					_ = session.LogCallerCommandStartedAt(serverRoot, callerID, decided, strings.TrimPrefix(toolName, "gograph_"), mcpArgsAsCommandLine(req), intention, time.Since(start), status)
 					telemetryMu.Unlock()
 				}()
 			}
@@ -2871,12 +2871,28 @@ func initNewTools(
 
 	// Tool: gograph_skeleton
 	skeletonTool := mcp.NewTool("gograph_skeleton",
-		mcp.WithDescription("Emit API signatures with function bodies stripped — struct definitions, interface declarations, and function/method signatures only. Supply file for one exact repository-relative indexed file (its output also starts with the file's import block); omit it for the full repository. Unknown files return an error. WARNING: whole-repository output can be very large. WHEN TO USE: For a file's declarations or a compact map of the entire codebase's shape. NOT TO USE: For full implementations (use gograph_source); for a single package (use gograph_public). RETURNS: Multi-line text of stripped declarations and package names."),
-		mcp.WithString("file", mcp.Description("Optional repository-relative indexed file; selects only that file's package, import block and declarations. Unknown files are errors, never a repository fallback.")),
+		mcp.WithDescription("Emit API signatures with function bodies stripped — struct definitions, interface declarations, and function/method signatures only. file (or files) selects indexed files, each with its import block; omit both for the whole repository (can be very large). WHEN TO USE: For a file's declarations or a map of the codebase. NOT TO USE: For full implementations (use gograph_source); for a single package (use gograph_public). RETURNS: Multi-line text of stripped declarations and package names."),
+		mcp.WithString("file", mcp.Description("Optional repository-relative indexed file; only its package, imports and declarations. Unknown files are errors, never a repository fallback.")),
+		mcp.WithArray("files", mcp.Description("Several indexed files, each block headed by its path"), mcp.WithStringItems()),
 	)
 	addTool(skeletonTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		g := graphForRequest(ctx)
 		if args, ok := request.Params.Arguments.(map[string]any); ok {
+			if raw, provided := args["files"].([]any); provided && len(raw) > 0 {
+				var blocks []string
+				for _, value := range raw {
+					file, ok := value.(string)
+					if !ok || file == "" {
+						return mcp.NewToolResultError("files must be non-empty strings"), nil
+					}
+					text, err := search.SkeletonFile(g, file)
+					if err != nil {
+						return mcp.NewToolResultError(file + ": " + err.Error()), nil
+					}
+					blocks = append(blocks, "// "+file+"\n"+text)
+				}
+				return mcp.NewToolResultText(strings.Join(blocks, "\n---\n")), nil
+			}
 			if value, provided := args["file"]; provided {
 				file, ok := value.(string)
 				if !ok || file == "" {
