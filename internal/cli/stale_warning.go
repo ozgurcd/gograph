@@ -28,7 +28,11 @@ func staleGraphWarning(stale search.StaleResult) string {
 	if stale.BuildContextChanged {
 		// A graph built for another GOOS, GOARCH or tag set is deliberate,
 		// so it is never rebuilt automatically for this command's context.
-		return "WARNING: the graph is stale for this command: it was built for a different Go build context (GOOS, GOARCH, build tags or Go version), so its files and symbols follow that context; it is not refreshed automatically. Run `gograph build .` in this context, or rerun with the build's GOOS/GOARCH/--tags."
+		context := "(GOOS, GOARCH, build tags or Go version)"
+		if len(stale.BuildContextChanges) > 0 {
+			context = "(" + strings.Join(stale.BuildContextChanges, "; ") + ")"
+		}
+		return "WARNING: the graph is stale for this command: it was built for a different Go build context " + context + ", so its files and symbols follow that context; it is not refreshed automatically. Run `gograph build .` in this context, or rerun with the build's GOOS/GOARCH/--tags."
 	}
 	reason := "the Go build context changed since the last build"
 	if count := len(stale.ChangedFiles); count > 0 {
@@ -57,4 +61,13 @@ func warnIfStaleGraph(command string) {
 	if warning := staleGraphWarning(loadedGraphStale(g)); warning != "" {
 		fmt.Fprintln(os.Stderr, "gograph: "+warning)
 	}
+}
+
+// contextChangesSuffix renders the changed build-context inputs, for example
+// " (GOPATH was /home/a/go, now /tmp/b/go)".
+func contextChangesSuffix(changes []string) string {
+	if len(changes) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(changes, "; ") + ")"
 }

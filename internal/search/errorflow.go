@@ -13,6 +13,7 @@ type ErrorFlowReport struct {
 	ReturnSites     []Result
 	Paths           []TraceResult
 	RelatedTests    []Result
+	Notes           []string
 }
 
 // ErrorFlowPayload is the shared JSON representation used by the CLI and both
@@ -45,6 +46,7 @@ func NewErrorFlowPayload(report *ErrorFlowReport) ErrorFlowPayload {
 	for _, test := range report.RelatedTests {
 		payload.Tests = append(payload.Tests, test.Name)
 	}
+	payload.Limitations = append(payload.Limitations, report.Notes...)
 	return payload
 }
 
@@ -77,8 +79,13 @@ func (r *ErrorFlowReport) String() string {
 	sb.WriteString("   Highly useful for navigation, not proof. No SSA/data-flow tracking performed.\n")
 	sb.WriteString("==================================================\n\n")
 
+	section := 0
+	heading := func(title string) {
+		section++
+		fmt.Fprintf(&sb, "%d. %s:\n", section, title)
+	}
 	if len(r.DefinitionSites) > 0 {
-		sb.WriteString("1. Definition Sites:\n")
+		heading("Definition Sites")
 		for _, s := range r.DefinitionSites {
 			fmt.Fprintf(&sb, "   - %s (%s:%d) -> %s\n", s.Name, s.File, s.Line, s.Detail)
 		}
@@ -86,15 +93,15 @@ func (r *ErrorFlowReport) String() string {
 	}
 
 	if len(r.ReturnSites) > 0 {
-		sb.WriteString("2. Return / Wrap / Check Sites:\n")
+		heading("Return / Wrap / Check / Reference Sites")
 		for _, s := range r.ReturnSites {
 			fmt.Fprintf(&sb, "   - %s (%s:%d) -> %s\n", s.Name, s.File, s.Line, s.Detail)
 		}
 		sb.WriteString("\n")
 	}
 
+	heading("Likely Route / Entrypoint Paths")
 	if len(r.Paths) > 0 {
-		sb.WriteString("3. Likely Route / Entrypoint Paths:\n")
 		for i, p := range r.Paths {
 			confidence := "MEDIUM"
 			if len(r.DefinitionSites) > 0 {
@@ -107,15 +114,18 @@ func (r *ErrorFlowReport) String() string {
 			sb.WriteString("\n")
 		}
 	} else {
-		sb.WriteString("3. Likely Route / Entrypoint Paths:\n   - No complete path to an HTTP route or main entrypoint found.\n\n")
+		sb.WriteString("   - No complete path to an HTTP route or main entrypoint found.\n\n")
 	}
 
 	if len(r.RelatedTests) > 0 {
-		sb.WriteString("4. Related Tests:\n")
+		heading("Related Tests")
 		for _, s := range r.RelatedTests {
 			fmt.Fprintf(&sb, "   - %s (%s:%d) -> %s\n", s.Name, s.File, s.Line, s.Detail)
 		}
 		sb.WriteString("\n")
+	}
+	for _, note := range r.Notes {
+		fmt.Fprintf(&sb, "note: %s\n", note)
 	}
 
 	return sb.String()
@@ -129,9 +139,11 @@ func ErrorFlow(g *graph.Graph, term string, includeTests bool) *ErrorFlowReport 
 	nl := strings.ToLower(term)
 
 	// 1. Find Definition Sites (var ErrInvalidToken)
+	defined := make(map[string]bool)
 	for _, s := range g.Symbols {
 		if s.Kind == "var" || s.Kind == "const" {
 			if strings.EqualFold(s.Name, term) {
+				defined[s.ID] = true
 				report.DefinitionSites = append(report.DefinitionSites, Result{
 					Kind:   "definition",
 					Name:   s.Name,
@@ -171,6 +183,39 @@ func ErrorFlow(g *graph.Graph, term string, includeTests bool) *ErrorFlowReport 
 		}
 	}
 
+	// 2b. A sentinel or error-code constant is often returned by name
+	// (return ErrX, fail(E_CODE)) rather than through a matching message.
+	// Precise graphs record each reference, so every function that names it
+	// is a site and a path start.
+	for _, use := range g.VariableUses {
+		if !defined[use.SymbolID] {
+			continue
+		}
+		if isTestFile(use.File) {
+			if includeTests {
+				report.RelatedTests = append(report.RelatedTests, Result{
+					Kind:   "test",
+					Name:   use.Function,
+					File:   use.File,
+					Line:   use.Line,
+					Detail: "test references " + use.Name,
+				})
+			}
+			continue
+		}
+		matches = append(matches, graph.ErrorEdge{Message: use.Name, Function: use.Function, File: use.File, Line: use.Line})
+		report.ReturnSites = append(report.ReturnSites, Result{
+			Kind:   "reference",
+			Name:   use.Function,
+			File:   use.File,
+			Line:   use.Line,
+			Detail: "references " + use.Name,
+		})
+	}
+	if len(defined) > 0 && len(g.VariableUses) == 0 && (g.Build == nil || !g.Build.PreciseRequested()) {
+		report.Notes = append(report.Notes, "this AST-only graph records no variable or constant references; run gograph build . --precise to list the sites that use "+term)
+	}
+
 	// 3. Find Likely Paths using reverse BFS
 	entryPoints := make(map[string]string)
 	for _, r := range g.Routes {
@@ -178,7 +223,9 @@ func ErrorFlow(g *graph.Graph, term string, includeTests bool) *ErrorFlowReport 
 	}
 	for _, s := range g.Symbols {
 		if s.Name == "main" && !isTestFile(s.File) {
+			// The walk below visits caller names, so key main by name too.
 			entryPoints[s.ID] = "CLI Entrypoint"
+			entryPoints[s.Name] = "CLI Entrypoint"
 		}
 	}
 

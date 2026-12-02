@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/ozgurcd/gograph/internal/sourcefs"
@@ -766,3 +767,28 @@ type wireModuleContext struct {
 // values interpolated here are restricted Go identifiers or booleans;
 // printf %q therefore produces valid JSON strings while retaining all tags.
 const goListContextTemplate = `{"goos":{{printf "%q" context.GOOS}},"goarch":{{printf "%q" context.GOARCH}},"cgo_enabled":{{context.CgoEnabled}},"use_all_files":{{context.UseAllFiles}},"compiler":{{printf "%q" context.Compiler}},"goroot":{{printf "%q" context.GOROOT}},"gopath":{{printf "%q" context.GOPATH}},"build_tags":[{{range $index, $tag := context.BuildTags}}{{if $index}},{{end}}{{printf "%q" $tag}}{{end}}],"tool_tags":[{{range $index, $tag := context.ToolTags}}{{if $index}},{{end}}{{printf "%q" $tag}}{{end}}],"release_tags":[{{range $index, $tag := context.ReleaseTags}}{{if $index}},{{end}}{{printf "%q" $tag}}{{end}}],"install_suffix":{{printf "%q" context.InstallSuffix}}}`
+
+// FingerprintInputs returns the named inputs of Fingerprint as display
+// strings (lists joined with commas), so a context change can name what
+// differs. It is diagnostic only; Fingerprint stays the identity.
+func (c Config) FingerprintInputs() map[string]string {
+	ctx := c.BuildContext()
+	join := func(values []string) string { return strings.Join(sortedCopy(values), ",") }
+	return map[string]string{
+		"GOOS":          ctx.GOOS,
+		"GOARCH":        ctx.GOARCH,
+		"CGO_ENABLED":   strconv.FormatBool(ctx.CgoEnabled),
+		"compiler":      ctx.Compiler,
+		"GOROOT":        ctx.GOROOT,
+		"GOPATH":        ctx.GOPATH,
+		"installsuffix": ctx.InstallSuffix,
+		"build tags":    join(ctx.BuildTags),
+		"tool tags":     join(ctx.ToolTags),
+		"release tags":  join(ctx.ReleaseTags),
+		"exclude dirs":  join(c.ExcludeDirs()),
+		"modules":       strconv.FormatBool(c.ModulesEnabled()),
+		"module root":   c.ModuleRoot(),
+		"module path":   c.ModulePath(),
+		"all files":     strconv.FormatBool(ctx.UseAllFiles),
+	}
+}

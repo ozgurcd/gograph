@@ -28,7 +28,7 @@ const CurrentSourcePolicyVersion = 2
 // CurrentAnalysisCacheVersion identifies graphs whose file-level records can
 // be decomposed back into parser output and safely reused by an incremental
 // build. Bump this whenever parser/precise provenance changes.
-const CurrentAnalysisCacheVersion = 14
+const CurrentAnalysisCacheVersion = 15
 
 // MaxArtifactBytes bounds whole-artifact JSON decoding. Repository graphs are
 // intentionally in-memory query artifacts; accepting an unbounded serialized
@@ -139,6 +139,10 @@ type BuildMetadata struct {
 	// inputs, including nested module boundaries. The historical JSON field
 	// name is retained for schema-v2 compatibility.
 	BuildContextFingerprint string `json:"build_context_fingerprint,omitempty"`
+	// BuildContextInputs records the named inputs behind
+	// BuildContextFingerprint for diagnostics only, so a stale context can
+	// name what changed. Absent on graphs built before this field existed.
+	BuildContextInputs map[string]string `json:"build_context_inputs,omitempty"`
 	// Selection reproduces Go file selection for declaration comparisons without
 	// trusting serialized roots, environment values, or filesystem callbacks.
 	Selection *BuildSelection `json:"selection,omitempty"`

@@ -1003,3 +1003,41 @@ func (index *unresolvedTargetIndex) qualifierMayCall(raw, file string, symbol gr
 	}
 	return imports[symbolPackagePath(symbol.ID)] == qualifier
 }
+
+// ResolveTestHelpers returns the functions and methods declared in _test.go
+// files that are not test entry points (Test, Benchmark, Fuzz, Example) and
+// match term exactly. Exact-case matches win. packageName, when set, keeps
+// only helpers of that package.
+func ResolveTestHelpers(g *graph.Graph, term, packageName string) []graph.SymbolNode {
+	if g == nil || strings.TrimSpace(term) == "" {
+		return nil
+	}
+	file, name, hasFile := splitFileSelector(term)
+	for _, match := range []func(graph.SymbolNode, string) bool{exactCaseSymbolMatch, matchSymbolExact} {
+		var helpers []graph.SymbolNode
+		for _, symbol := range g.Symbols {
+			if symbol.Kind != graph.KindFunction && symbol.Kind != graph.KindMethod {
+				continue
+			}
+			if !isTestFile(symbol.File) || isTestEntrySymbol(symbol) {
+				continue
+			}
+			if packageName != "" && symbol.PackageName != packageName {
+				continue
+			}
+			if hasFile {
+				if (symbol.File == file || strings.HasSuffix(symbol.File, "/"+file)) && (symbol.Name == name || matchSymbolExact(symbol, name)) {
+					helpers = append(helpers, symbol)
+				}
+				continue
+			}
+			if match(symbol, term) {
+				helpers = append(helpers, symbol)
+			}
+		}
+		if len(helpers) > 0 || hasFile {
+			return helpers
+		}
+	}
+	return nil
+}

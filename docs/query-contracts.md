@@ -11,7 +11,12 @@ interfaces, implementers, mocks, tests (direct and transitive), and coverage.
 method, so the selector printed for a function stays unique when the same file
 declares a method with that name; a bare name that matches only methods returns
 a hint naming the `file.go:Receiver.Method` selectors. `source` prefers a
-case-sensitive name match (`SymbolIdentity` versus `symbolIdentity`).
+case-sensitive name match (`SymbolIdentity` versus `symbolIdentity`); when the
+only match differs in letter case it prints a `// note:` line saying so. A bare
+file selector (`path/to/file.go` or a unique base name) in `plan` plans every
+declaration in that file; `tests <test helper>` with `--format` (MCP
+`select=true`) selects the tests that reach a non-test function in a `_test.go`
+file.
 
 The receiver may also be written `(*Receiver).Method` or `(Receiver).Method`.
 A selector without a directory (`provider_hooks.go:Manager.Run`) matches by
@@ -69,7 +74,7 @@ references are lexical. This avoids presenting an empty answer as a complete
 identity-based census. These limits also appear in capabilities.
 
 Package selectors (focus, public, imports, deps, dependents, globals; globals
-takes a package name or a path such as `internal/app`), route/SQL
+and fixtures take a package name or a path such as `internal/app`), route/SQL
 filters, and lexical filters (envs, concurrency `[term]`, errors, errorflow/trace, flow,
 httpcalls) are not declaration selectors. The external `doc` command accepts
 Go import/symbol syntax, not repository file selectors. Workspace selectors
@@ -259,7 +264,7 @@ comparisons, switch cases, composite values, and function arguments. `usages`
 accepts their name, package-qualified name, stable ID, or supported file selector.
 Broad `query` includes the same reference evidence as `usage` rows with stable
 identity and source location. Typed enum-like constants remain distinct from
-local shadows. AST-only builds do not claim these type-resolved references.
+local shadows. AST-only builds do not claim these type-resolved references. `errorflow <Name>` lists the functions that reference such a constant or variable as reference sites and path starts.
 
 ## HTTP extraction and workspace resolution
 

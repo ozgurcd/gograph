@@ -62,6 +62,16 @@ func collectValueRefs(fset *token.FileSet, info *types.Info, file *ast.File, rel
 		}
 	}
 	var walk func(pos token.Position, expression ast.Expr)
+	walkValues := func(values []ast.Expr, walk func(token.Position, ast.Expr)) {
+		// Keyed at each value's position, as the parser emits them; a call
+		// value's arguments are keyed at the call instead.
+		for _, value := range values {
+			if _, isCall := value.(*ast.CallExpr); isCall {
+				continue
+			}
+			walk(fset.Position(value.Pos()), value)
+		}
+	}
 	walk = func(pos token.Position, expression ast.Expr) {
 		switch value := expression.(type) {
 		case *ast.Ident:
@@ -102,6 +112,12 @@ func collectValueRefs(fset *token.FileSet, info *types.Info, file *ast.File, rel
 			for _, rhs := range value.Rhs {
 				walk(pos, rhs)
 			}
+		case *ast.ReturnStmt:
+			walkValues(value.Results, walk)
+		case *ast.ValueSpec:
+			walkValues(value.Values, walk)
+		case *ast.SendStmt:
+			walkValues([]ast.Expr{value.Value}, walk)
 		}
 		return true
 	})

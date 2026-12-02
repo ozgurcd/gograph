@@ -45,8 +45,15 @@ func TestSourceSelectorRequests(t *testing.T) {
 		t.Fatalf("wrong receiver: %s", stderr)
 	}
 	// usages of a called function points at callers.
-	if out, _, _ := run("usages", "os/exec::Command"); !strings.Contains(out, "is a called function, not a type: gograph callers") {
+	if out, _, _ := run("usages", "os/exec::Command"); !strings.Contains(out, "is a called function, not a type. gograph callers") {
 		t.Fatalf("usages of a function: %s", out)
+	}
+	// usages of a repository function or method names its kind and callers.
+	if out, _, _ := run("usages", "Store.Checkpoint"); !strings.Contains(out, "is a function or method") || !strings.Contains(out, "gograph callers Store.Checkpoint") {
+		t.Fatalf("usages of a method: %s", out)
+	}
+	if out, _, _ := run("usages", "NoSuchName"); !strings.Contains(out, "no declaration matches") {
+		t.Fatalf("usages of an unknown name: %s", out)
 	}
 	// A file left out by build constraints is printed from disk, whole or
 	// by range; a name inside it cannot be resolved and is explained.

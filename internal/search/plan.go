@@ -2,6 +2,7 @@ package search
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/ozgurcd/gograph/internal/graph"
@@ -180,10 +181,34 @@ func (snapshot *Snapshot) Plan(symbolNames []string, title string) *PlanResult {
 	}
 
 	readSet := make(map[string]bool)
+	// testTerms holds the stable IDs of the declarations each selector
+	// resolved to, so tests are attributed to those declarations and not to
+	// every test whose name or target merely contains the selector text.
+	var testTerms []string
+
+	// A file selector plans every declaration in that file.
+	var expanded []string
+	for _, symName := range symbolNames {
+		if len(FindSymbols(g, symName)) == 0 {
+			if declarations := fileSelectorSymbols(g, symName); len(declarations) > 0 {
+				for _, declaration := range declarations {
+					expanded = append(expanded, declaration.ID)
+				}
+				continue
+			}
+		}
+		expanded = append(expanded, symName)
+	}
+	symbolNames = expanded
 
 	for _, symName := range symbolNames {
 		// Find symbol
 		matches := FindSymbols(g, symName)
+		for _, s := range matches {
+			if s.ID != "" {
+				testTerms = append(testTerms, s.ID)
+			}
+		}
 		for _, s := range matches {
 			line := fmt.Sprintf("%s:%d %s", s.File, s.Line, s.Name)
 			if !readSet[line] {
@@ -208,8 +233,8 @@ func (snapshot *Snapshot) Plan(symbolNames []string, title string) *PlanResult {
 	}
 
 	testFiles := make(map[string]bool)
-	for _, symName := range symbolNames {
-		ts := Tests(g, symName)
+	for _, term := range testTerms {
+		ts := Tests(g, term)
 		for _, t := range ts {
 			testFiles[t.File] = true
 		}
@@ -217,6 +242,7 @@ func (snapshot *Snapshot) Plan(symbolNames []string, title string) *PlanResult {
 	for tf := range testFiles {
 		res.Tests = append(res.Tests, tf)
 	}
+	sort.Strings(res.Tests)
 
 	// Check Public API
 	for _, symName := range symbolNames {
@@ -281,4 +307,25 @@ func (snapshot *Snapshot) Plan(symbolNames []string, title string) *PlanResult {
 	}
 
 	return res
+}
+
+// fileSelectorSymbols returns the declarations of an indexed Go file named by
+// a repository-relative path or a unique base name, so plan accepts a file
+// selector and plans every declaration in it.
+func fileSelectorSymbols(g *graph.Graph, term string) []graph.SymbolNode {
+	resolved, err := ResolveFileBasename(g, term)
+	if err != nil {
+		return nil
+	}
+	file, ok := indexedGoFile(g, resolved)
+	if !ok {
+		return nil
+	}
+	var symbols []graph.SymbolNode
+	for _, symbol := range g.Symbols {
+		if symbol.File == file {
+			symbols = append(symbols, symbol)
+		}
+	}
+	return symbols
 }
