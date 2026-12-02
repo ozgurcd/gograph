@@ -24,6 +24,7 @@ Fixed:
 - `TestMain(*testing.M)` is no longer emitted or counted as a selected test (`-run '^(TestMain)$'` ran nothing). A change to it, or `gograph tests TestMain`, selects every test of its package.
 - A function value inside a call on the right of an assignment (`m.hooks = append(m.hooks, m.history)`) is one caller row instead of two.
 - When automatic refresh waited for a concurrent build and reused its graph, the note now says a concurrent build rebuilt it instead of claiming this command rebuilt it; a refresh caused only by files excluded by build constraints says so.
+- Literal `t.Run` subtests are indexed (graph `subtests`, nested ones by full path): `gograph query <name>` finds them with their `-run` selector, `query --path x_test.go` lists them, and `gograph tests TestName/sub --format go-test|run` prints the command for that one subtest (`-run '^TestName$/^sub$'`; spaces become `_` as in go test). Rebuild the index to record them.
 
 ## v1.7.32 — 2026-12-02
 

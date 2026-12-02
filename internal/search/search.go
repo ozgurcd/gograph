@@ -142,6 +142,9 @@ func Query(g *graph.Graph, terms []string) []Result {
 			}
 		}
 	}
+	for _, subtest := range subtestMatches(g, terms) {
+		add(subtest)
+	}
 	// Declarations of files the build context leaves out are found by name
 	// and labelled; they are never in the call graph.
 	for _, file := range g.InactiveFiles {

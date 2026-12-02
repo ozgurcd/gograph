@@ -71,6 +71,8 @@ type Graph struct {
 	FlowFunctions   []FlowFunction    `json:"flow_functions,omitempty"`
 	Baseline        *GraphBaseline    `json:"baseline,omitempty"`
 	Build           *BuildMetadata    `json:"build,omitempty"`
+	// Subtests are t.Run subtests with a literal name, per test function.
+	Subtests []Subtest `json:"subtests,omitempty"`
 	// TypeRefs are type spellings used in expressions that no signature,
 	// field or literal records: type assertions and type switch cases.
 	TypeRefs []TypeRef `json:"type_refs,omitempty"`
@@ -321,6 +323,20 @@ type HTTPCallEdge struct {
 	URLSuffixStatic bool   `json:"urlSuffixStatic,omitempty"`
 	// RequestOnly records construction without proof of dispatch.
 	RequestOnly bool `json:"requestOnly,omitempty"`
+}
+
+// Subtest is one t.Run("name", func(t *testing.T){...}) inside a test
+// function. Path is the subtest's name below the test as go test reports it
+// (nested subtests joined by "/", spaces rewritten to "_"); Dynamic marks a
+// t.Run whose name is not a string literal (Path is then empty).
+type Subtest struct {
+	TestID   string `json:"test_id"`
+	TestName string `json:"test_name"`
+	Path     string `json:"path,omitempty"`
+	Dynamic  bool   `json:"dynamic,omitempty"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
+	EndLine  int    `json:"end_line"`
 }
 
 // TypeRef is a lexical type spelling inside a function body: x.(T) is a

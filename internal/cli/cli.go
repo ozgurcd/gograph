@@ -1536,6 +1536,7 @@ func appendFileResult(g *graph.Graph, result *parser.FileResult) {
 	g.Mutations = append(g.Mutations, result.Mutations...)
 	g.Literals = append(g.Literals, result.Literals...)
 	g.TypeRefs = append(g.TypeRefs, result.TypeRefs...)
+	g.Subtests = append(g.Subtests, result.Subtests...)
 	g.HTTPCalls = append(g.HTTPCalls, result.HTTPCalls...)
 	g.FlowFunctions = append(g.FlowFunctions, result.FlowFunctions...)
 }
@@ -1666,6 +1667,11 @@ func indexReusableFileAnalysis(previous *graph.Graph) map[string]*parser.FileRes
 	for _, ref := range previous.TypeRefs {
 		if result := lookup(ref.File); result != nil {
 			result.TypeRefs = append(result.TypeRefs, ref)
+		}
+	}
+	for _, subtest := range previous.Subtests {
+		if result := lookup(subtest.File); result != nil {
+			result.Subtests = append(result.Subtests, subtest)
 		}
 	}
 	for _, edge := range previous.HTTPCalls {
@@ -2356,6 +2362,7 @@ func runConcurrency(args []string) int {
 
 const testsUsage = "usage: gograph tests [symbol] [--transitive [--package name] [--exact-only]]\n" +
 	"       gograph tests <symbol> --format run|go-test [--package name] [--exact-only]\n" +
+	"       gograph tests <TestName>/<subtest> --format run|go-test   (one literal t.Run subtest)\n" +
 	"       gograph tests --uncommitted|--since <ref> [--format run|go-test] [--exact-only]\n" +
 	"       add --skip-passed [--go-flags '<flags>'] [--input <path>] [--trust-env] to leave out tests that passed on identical inputs\n" +
 	"       add --run [--max-time <duration>] [--stop-on-fail] to run the selection with go test and record each package as it finishes\n" +
@@ -2637,6 +2644,20 @@ func printDeclarationTestsHint(g *graph.Graph, term, packageName string) {
 }
 
 func runTestSelectionForSymbol(g *graph.Graph, term, packageName, format string, exactOnly bool, maxDepth int) int {
+	// TestName/sub/path selects one literal subtest.
+	if test, subtest, ok, err := search.ResolveSubtest(g, term); ok {
+		if err != nil {
+			return failCommand("tests", err.Error())
+		}
+		importPath := strings.SplitN(test.ID, "::", 2)[0]
+		command := fmt.Sprintf("go test %s -run '%s'", importPath, search.SubtestRunPattern(subtest.TestName, subtest.Path))
+		if format == "run" {
+			fmt.Printf("Subtest %s/%s (%s:%d) of %s:\n  %s\n", subtest.TestName, subtest.Path, subtest.File, subtest.Line, test.ID, command)
+			return 0
+		}
+		fmt.Println(command)
+		return 0
+	}
 	snapshot := search.NewSnapshot(g)
 	report := snapshot.TransitiveTests(term, packageName, false)
 	switch report.Status {
@@ -4634,8 +4655,8 @@ EXTRACTION
                              an anchored -run pattern (gograph.test_selection.v1 with --json);
                              --format go-test prints one runnable go test line per package,
                              with the graph's -tags. A test function name selects that
-                             test; a _test.go helper selects the tests reaching it. A type,
-                             variable or constant selects the tests of the
+                             test, Test/sub one t.Run subtest; a _test.go helper selects
+                             the tests reaching it. A type, variable or constant selects the tests of the
                              functions that use it (methods, signatures, literals, precise
                              field/variable uses; variables and constants need --precise).
                              A change reaching a main package's main adds its tests that

@@ -324,6 +324,7 @@ Performs a broad, case-insensitive substring search across multiple entities.
 - **`--path` with `--rev`**: a directory or file that exists only at the revision is accepted and checked against the revision's graph; a path present in neither is refused. The same applies to `strings --path`.
 - **`--package P`**: keeps only rows in that package. `P` is a package name (`cli`), a repository-relative directory (`internal/cli`, `./internal/cli`) or an import path. A name declared in several directories keeps all of them and stderr names each; a value that matches no indexed package is refused, and a filter that removes every row says how many matching rows lie outside it. `strings` accepts it too; MCP `gograph_query`/`gograph_strings` take `package`.
 - **Scope without a term**: `query --path FILE|DIR` or `query --package P` with no term lists every declaration there (MCP: `package` without `term`). `strings` still needs a term.
+- **Subtests**: literal `t.Run("name", func(t *testing.T){...})` subtests are found by name as `subtest` rows carrying their `-run` selector (nested subtests by full path); `query --path x_test.go` lists them. Subtests named by a computed value are not listed.
 
 ### focus
 ```bash
@@ -848,7 +849,11 @@ go test example.com/app/api
 
 A package whose every test is selected runs without `-run`, and long patterns
 are split at 16 KiB. Changed tests select themselves; `TestMain(*testing.M)` is not a selectable
-test, and a change to it (or `tests TestMain`) selects every test of its package; tests deleted by the
+test, and a change to it (or `tests TestMain`) selects every test of its package;
+`tests TestName/sub/path --format go-test|run` selects one literal `t.Run`
+subtest (`-run '^TestName$/^sub$/^path$'`, spaces written as `_` like go test;
+an unknown name lists the recorded subtests). Change-based selection stays at
+test-function level; tests deleted by the
 change are never listed; a deleted function still in the pre-change graph
 selects the tests that reached it. A changed type (or `tests <Type>`) selects
 the tests of the functions that use it: its methods (exact), functions whose

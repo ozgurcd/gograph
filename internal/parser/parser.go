@@ -34,6 +34,7 @@ type FileResult struct {
 	Mutations     []graph.MutationEdge
 	Literals      []graph.LiteralEdge
 	TypeRefs      []graph.TypeRef
+	Subtests      []graph.Subtest
 	HTTPCalls     []graph.HTTPCallEdge
 	FlowFunctions []graph.FlowFunction
 }
@@ -1525,6 +1526,10 @@ func extractFuncDecl(fset *token.FileSet, d *ast.FuncDecl, relPath, pkgName, pkg
 			return true
 		})
 
+		if kind == graph.KindFunction && strings.HasSuffix(relPath, "_test.go") && strings.HasPrefix(d.Name.Name, "Test") {
+			collectSubtests(fset, d.Body, id, d.Name.Name, relPath, "", result)
+		}
+
 		// Type assertions and type switch cases name types that no
 		// signature, field or literal records.
 		addTypeRef := func(expr ast.Expr, context string) {
@@ -2381,4 +2386,62 @@ func expressionAt(values []ast.Expr, index, names int) (ast.Expr, bool) {
 		return values[0], true
 	}
 	return nil, false
+}
+
+// collectSubtests records each t.Run(name, func(t *testing.T){...}) in body,
+// descending into a subtest's own body with its name as the prefix so nested
+// subtests get their full path. Names follow go test's rewriting: spaces
+// become underscores.
+func collectSubtests(fset *token.FileSet, body ast.Node, testID, testName, relPath, prefix string, result *FileResult) {
+	ast.Inspect(body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) != 2 {
+			return true
+		}
+		selector, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || selector.Sel.Name != "Run" {
+			return true
+		}
+		fn, ok := call.Args[1].(*ast.FuncLit)
+		if !ok || !testingTParam(fn.Type) {
+			return true
+		}
+		subtest := graph.Subtest{
+			TestID: testID, TestName: testName, File: relPath,
+			Line: fset.Position(call.Pos()).Line, EndLine: fset.Position(call.End()).Line,
+		}
+		name, literal := stringLiteral(call.Args[0])
+		if !literal {
+			subtest.Dynamic = true
+			result.Subtests = append(result.Subtests, subtest)
+			return false // a dynamic parent hides its children's full path
+		}
+		subtest.Path = prefix + strings.ReplaceAll(name, " ", "_")
+		result.Subtests = append(result.Subtests, subtest)
+		collectSubtests(fset, fn.Body, testID, testName, relPath, subtest.Path+"/", result)
+		return false
+	})
+}
+
+// testingTParam reports whether a function literal takes one *testing.T.
+func testingTParam(fn *ast.FuncType) bool {
+	if fn == nil || fn.Params == nil || len(fn.Params.List) != 1 {
+		return false
+	}
+	star, ok := fn.Params.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	selector, ok := star.X.(*ast.SelectorExpr)
+	return ok && selector.Sel.Name == "T"
+}
+
+// stringLiteral returns the value of a string literal expression.
+func stringLiteral(expr ast.Expr) (string, bool) {
+	lit, ok := expr.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return "", false
+	}
+	value, err := strconv.Unquote(lit.Value)
+	return value, err == nil
 }

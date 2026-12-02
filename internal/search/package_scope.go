@@ -125,6 +125,11 @@ func Declarations(g *graph.Graph, keep func(file string) bool) []Result {
 			results = append(results, inactiveResult(s, file))
 		}
 	}
+	for _, subtest := range g.Subtests {
+		if !subtest.Dynamic && keep(subtest.File) {
+			results = append(results, subtestResult(subtest))
+		}
+	}
 	sortResults(results)
 	return results
 }
