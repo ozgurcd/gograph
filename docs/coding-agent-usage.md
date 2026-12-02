@@ -113,7 +113,7 @@ gograph skeleton                 # output the whole repository's API signatures 
 gograph constructors <struct>    # find factory functions returning a named struct
 gograph literals <struct> [--no-tests] # all Foo{...} composite literal sites — run before adding/removing a required field
 gograph strings <term...>        # Go string literals (raw route strings, URLs, messages) with enclosing function
-gograph usages <type>            # indexed signature/field/interface-method/composite-literal uses (a function selector points at callers)
+gograph usages <type>            # indexed signature/field/interface-method/composite-literal/type-assertion uses (a function selector points at callers)
 gograph returnusage <function>   # how each caller uses the return value (discarded/assigned/partially_ignored/returned/passed) — run before changing a return signature
 gograph schema <table>           # find structs mapped to a database table or schema via tags
 gograph globals <pkg|dir>        # find pkg-level vars, consts, and functions mutating them

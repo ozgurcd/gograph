@@ -1532,6 +1532,7 @@ func appendFileResult(g *graph.Graph, result *parser.FileResult) {
 	g.TestEdges = append(g.TestEdges, result.TestEdges...)
 	g.Mutations = append(g.Mutations, result.Mutations...)
 	g.Literals = append(g.Literals, result.Literals...)
+	g.TypeRefs = append(g.TypeRefs, result.TypeRefs...)
 	g.HTTPCalls = append(g.HTTPCalls, result.HTTPCalls...)
 	g.FlowFunctions = append(g.FlowFunctions, result.FlowFunctions...)
 }
@@ -1657,6 +1658,11 @@ func indexReusableFileAnalysis(previous *graph.Graph) map[string]*parser.FileRes
 	for _, edge := range previous.Literals {
 		if result := lookup(edge.File); result != nil {
 			result.Literals = append(result.Literals, edge)
+		}
+	}
+	for _, ref := range previous.TypeRefs {
+		if result := lookup(ref.File); result != nil {
+			result.TypeRefs = append(result.TypeRefs, ref)
 		}
 	}
 	for _, edge := range previous.HTTPCalls {
@@ -2837,7 +2843,7 @@ func printPossibleSelectionHint(selection search.TestSelection) {
 	if selection.ExactCount == 0 {
 		keeps = "--exact-only keeps none"
 	}
-	fmt.Fprintf(os.Stderr, "note: %d of %d selected test(s) in %d package(s) are possible matches only (interface dispatch, or a signature or literal naming a type); %s\n",
+	fmt.Fprintf(os.Stderr, "note: %d of %d selected test(s) in %d package(s) are possible matches only (interface dispatch, a signature or literal naming a type, or a package variable holding the function); %s\n",
 		selection.PossibleCount, selection.TestCount, len(selection.Packages), keeps)
 }
 
@@ -4373,9 +4379,8 @@ INTERFACES & TYPES
                              discard a value that will carry different semantics after the change.
   usages <type> [--no-tests] Find every place a type is referenced in a function signature
                              (param or return type), struct field, interface method signature,
-                             or composite-literal construction. Use 'literals <type>' when
-                             only Foo{...} sites are needed.
-                             Run before changing an interface — shows the full consumption blast radius.
+                             composite literal, type assertion or type switch case.
+                             Run before changing an interface (full consumption blast radius).
                              A function or method has no usage rows; the empty answer says so
                              and names the gograph callers query that lists its calls.
   usages <Type.Field|Field>  Struct-field uses: declaration plus every read, write, address-of,

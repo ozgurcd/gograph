@@ -539,7 +539,9 @@ Traces how each caller handles the return values of the specified function.
 gograph usages <type> [--no-tests]
 ```
 Finds every place where a named type appears in parameter/return lists, struct
-fields, interface methods, or composite-literal construction. Use
+fields, interface methods, composite-literal construction, type assertions
+(`x.(T)`, rows `type_assertion`) and type switch cases (`type_switch`); a bare
+`T` also matches another package's `pkg.T` assertion. Use
 `gograph literals <type>` for the focused `Foo{...}` construction-only subset.
 Essential for tracing the impact of a type change. `--no-tests` (MCP
 `no_tests`) drops rows located in test files.
@@ -556,7 +558,7 @@ is not a type) answers struct fields: the declaration plus every `field_read`,
 attributed to the struct that declares the field, so promoted fields through
 embedding resolve to their embedded struct, and a same-named field of another
 struct is not included. A precise build records these type-checked rows for
-production packages in the `field_uses` graph section. An AST-only graph
+production packages and their `_test.go` files in the `field_uses` graph section. An AST-only graph
 returns a `limit` row and name-only `possible_field_use` rows instead.
 
 When nothing matches, the message names what the selector is: a function or
@@ -858,8 +860,10 @@ the `main` function of a package, that package's tests that start a process
 added as possible: they usually run the built binary. Tests in other packages
 that run a binary are not linked. New functions missing from a stale graph are
 reported under `unselected` (status `partial`). When every path to some selected
-tests is possible (interface dispatch, or a signature or literal naming a
-type), stderr notes how many and what `--exact-only` keeps; a type whose method
+tests is possible (interface dispatch, a signature or literal naming a type, or
+a package-level variable such as a registry whose initializer stores the
+function: on precise graphs a test that reads the variable reaches every
+function stored there), stderr notes how many and what `--exact-only` keeps; a type whose method
 satisfies a common interface (`Error`, `String`) is a possible target of every
 call through that interface. `--max-depth N` keeps tests whose shortest call path is at
 most N, `--exact-only` drops paths through dynamic dispatch. `--json` returns

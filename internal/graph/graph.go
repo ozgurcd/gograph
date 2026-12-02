@@ -28,7 +28,7 @@ const CurrentSourcePolicyVersion = 2
 // CurrentAnalysisCacheVersion identifies graphs whose file-level records can
 // be decomposed back into parser output and safely reused by an incremental
 // build. Bump this whenever parser/precise provenance changes.
-const CurrentAnalysisCacheVersion = 15
+const CurrentAnalysisCacheVersion = 16
 
 // MaxArtifactBytes bounds whole-artifact JSON decoding. Repository graphs are
 // intentionally in-memory query artifacts; accepting an unbounded serialized
@@ -71,6 +71,9 @@ type Graph struct {
 	FlowFunctions   []FlowFunction    `json:"flow_functions,omitempty"`
 	Baseline        *GraphBaseline    `json:"baseline,omitempty"`
 	Build           *BuildMetadata    `json:"build,omitempty"`
+	// TypeRefs are type spellings used in expressions that no signature,
+	// field or literal records: type assertions and type switch cases.
+	TypeRefs []TypeRef `json:"type_refs,omitempty"`
 	// InactiveFiles are Go files of an indexed package that the build
 	// context's constraints leave out (another GOOS or GOARCH, cgo, tags).
 	// Only their declarations are kept: they are found by name, never by
@@ -318,6 +321,16 @@ type HTTPCallEdge struct {
 	URLSuffixStatic bool   `json:"urlSuffixStatic,omitempty"`
 	// RequestOnly records construction without proof of dispatch.
 	RequestOnly bool `json:"requestOnly,omitempty"`
+}
+
+// TypeRef is a lexical type spelling inside a function body: x.(T) is a
+// "type_assertion", a type switch case is a "type_switch".
+type TypeRef struct {
+	TypeName string `json:"type_name"`
+	Context  string `json:"context"`
+	Function string `json:"function"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
 }
 
 // FlowFunction contains the compact, AST-derived facts used by security-flow

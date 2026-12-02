@@ -33,6 +33,7 @@ type FileResult struct {
 	TestEdges     []graph.TestEdge
 	Mutations     []graph.MutationEdge
 	Literals      []graph.LiteralEdge
+	TypeRefs      []graph.TypeRef
 	HTTPCalls     []graph.HTTPCallEdge
 	FlowFunctions []graph.FlowFunction
 }
@@ -1518,7 +1519,61 @@ func extractFuncDecl(fset *token.FileSet, d *ast.FuncDecl, relPath, pkgName, pkg
 			})
 			return true
 		})
+
+		// Type assertions and type switch cases name types that no
+		// signature, field or literal records.
+		addTypeRef := func(expr ast.Expr, context string) {
+			if name := typeRefName(expr); name != "" {
+				result.TypeRefs = append(result.TypeRefs, graph.TypeRef{
+					TypeName: name, Context: context, Function: callerName,
+					File: relPath, Line: fset.Position(expr.Pos()).Line,
+				})
+			}
+		}
+		ast.Inspect(d.Body, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.TypeAssertExpr:
+				if node.Type != nil { // x.(type) in a switch has no type
+					addTypeRef(node.Type, "type_assertion")
+				}
+			case *ast.TypeSwitchStmt:
+				for _, stmt := range node.Body.List {
+					if clause, ok := stmt.(*ast.CaseClause); ok {
+						for _, expr := range clause.List {
+							addTypeRef(expr, "type_switch")
+						}
+					}
+				}
+			}
+			return true
+		})
 	}
+}
+
+// typeRefName spells a type expression the way composite literals are
+// recorded (T, pkg.T, without pointers or type arguments); "" for anything
+// else, such as nil or a function type.
+func typeRefName(expr ast.Expr) string {
+	switch e := expr.(type) {
+	case *ast.StarExpr:
+		return typeRefName(e.X)
+	case *ast.ParenExpr:
+		return typeRefName(e.X)
+	case *ast.IndexExpr:
+		return typeRefName(e.X)
+	case *ast.IndexListExpr:
+		return typeRefName(e.X)
+	case *ast.Ident:
+		if e.Name == "nil" {
+			return ""
+		}
+		return e.Name
+	case *ast.SelectorExpr:
+		if pkg, ok := e.X.(*ast.Ident); ok {
+			return pkg.Name + "." + e.Sel.Name
+		}
+	}
+	return ""
 }
 
 func functionContextNames(d *ast.FuncDecl) map[string]bool {

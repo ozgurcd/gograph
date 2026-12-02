@@ -1,6 +1,7 @@
 package search
 
 import (
+	"path/filepath"
 	"strings"
 
 	"github.com/ozgurcd/gograph/internal/graph"
@@ -118,8 +119,45 @@ func Usages(g *graph.Graph, typeName string) []Result {
 	// command, but merge its rows here so a broad usages query does not omit
 	// dependency-injection/config structs initialized as Foo{...}.
 	results = append(results, Literals(g, typeName)...)
+	results = append(results, typeRefUsages(g, typeName)...)
 
 	sortResults(results)
+	return results
+}
+
+// typeRefUsages lists type assertions and type switch cases that spell
+// typeName (T, or pkg.T; a bare T also matches another package's pkg.T).
+func typeRefUsages(g *graph.Graph, typeName string) []Result {
+	nl := strings.ToLower(typeName)
+	parts := strings.Split(nl, ".")
+	var results []Result
+	for _, ref := range g.TypeRefs {
+		refType := strings.ToLower(ref.TypeName)
+		matched := refType == nl
+		if !matched && len(parts) == 2 && refType == parts[1] {
+			matched = strings.EqualFold(filepath.Base(filepath.Dir(ref.File)), parts[0])
+		}
+		if !matched && len(parts) == 1 {
+			if dot := strings.LastIndex(refType, "."); dot >= 0 && refType[dot+1:] == nl {
+				matched = true
+			}
+		}
+		if !matched {
+			continue
+		}
+		label := "type assertion"
+		if ref.Context == "type_switch" {
+			label = "type switch case"
+		}
+		results = append(results, Result{
+			Kind:   ref.Context,
+			Name:   ref.TypeName,
+			File:   ref.File,
+			Line:   ref.Line,
+			Detail: label + " in " + ref.Function,
+			Score:  10,
+		})
+	}
 	return results
 }
 

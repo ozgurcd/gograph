@@ -596,6 +596,7 @@ func buildAttributionGraph(g *graph.Graph) attributionGraphData {
 		seen[key] = struct{}{}
 		links = append(links, attributionLink{from: from, to: to, resolution: resolution})
 	}
+	addPackageVariableLinks(g, symbols, testsBySite, add)
 
 	for _, call := range g.Calls {
 		if call.CallerSymbolID == "" {
