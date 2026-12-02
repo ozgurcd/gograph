@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v1.7.32 — 2026-12-02
 
 Fixed:
 
