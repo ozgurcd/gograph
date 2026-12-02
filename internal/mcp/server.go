@@ -1199,11 +1199,12 @@ func NewServer(
 
 	// Tool: gograph_impact
 	impactTool := mcp.NewTool("gograph_impact",
-		mcp.WithDescription("Traverse the call graph backwards to find every symbol that transitively calls the target — the full upstream blast radius of a change. Three modes: (1) single symbol via `symbol`; (2) uncommitted changes via `uncommitted=true`; (3) git-ref changes via `since`. WHEN TO USE: Before refactoring a core function to see what breaks. NOT TO USE: For direct one-hop callers only (use gograph_callers). RETURNS: Transitive upstream affected symbols; with mermaid=true, Mermaid flowchart text; a bounded native page (including empty pages). Exact and possible paths remain distinct; Mermaid uses dotted edges for possible evidence."),
+		mcp.WithDescription("Traverse the call graph backwards to find every symbol that transitively calls the target — the full upstream blast radius of a change. Three modes: (1) single symbol via `symbol`; (2) uncommitted changes via `uncommitted=true`; (3) git-ref changes via `since`. WHEN TO USE: Before refactoring a core function to see what breaks. NOT TO USE: For direct one-hop callers only (use gograph_callers). RETURNS: Transitive upstream symbols, a bounded page (exact and possible kept distinct); mermaid=true gives a flowchart (dotted edges are possible)."),
 		mcp.WithString("symbol", mcp.Description("Symbol name for single-symbol blast radius (supports short name 'ValidateToken', dot-notation 'graph.Graph', or fully-qualified ID)")),
 		mcp.WithBoolean("exact_only", mcp.Description("Exclude any path that depends on possible call evidence; default false retains explicitly labeled possible results")),
 		mcp.WithBoolean("uncommitted", mcp.Description("If true, compute blast radius of all uncommitted modified symbols")),
 		mcp.WithString("since", mcp.Description("Git ref (e.g. 'main', 'HEAD~5'): blast radius of all symbols changed since this ref")),
+		mcp.WithString("calls", mcp.Description("With symbol: keep upstream functions that call this one directly")),
 		mcp.WithBoolean("mermaid", mcp.Description("Return Mermaid flowchart text instead of the normal response")),
 	)
 	addTool(impactTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -1284,6 +1285,9 @@ func NewServer(
 			return mcp.NewToolResultText(queriesForRequest(ctx).ImpactMermaid([]string{sym}, options)), nil
 		}
 		results := queriesForRequest(ctx).Impact([]string{sym}, "downstream impact of "+sym, options)
+		if calls, _ := args["calls"].(string); calls != "" {
+			results = search.UpstreamCallersOf(g, results, calls, sym, options.IncludeTests)
+		}
 		return formatResults(g, results), nil
 	})
 

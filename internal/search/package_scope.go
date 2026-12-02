@@ -203,3 +203,20 @@ func SourceInPackage(g *graph.Graph, rootDir, symbolName string, scope PackageSc
 	}
 	return sourceBlocks(g, rootDir, symbolName, kept)
 }
+
+// UpstreamCallersOf keeps the impact results (upstream callers of some
+// symbol) that call target directly, matched by declaration position.
+func UpstreamCallersOf(g *graph.Graph, results []Result, target, upstreamOf string, includeTests bool) []Result {
+	direct := map[string]bool{}
+	for _, caller := range Callers(g, target, includeTests, true) {
+		direct[fmt.Sprintf("%s:%d", caller.File, caller.Line)] = true
+	}
+	kept := results[:0:0]
+	for _, result := range results {
+		if direct[fmt.Sprintf("%s:%d", result.File, result.Line)] {
+			result.Detail = "calls " + target + " and is upstream of " + upstreamOf
+			kept = append(kept, result)
+		}
+	}
+	return kept
+}

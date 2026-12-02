@@ -326,6 +326,7 @@ selected project root.)*
     "test_coverage": "warn",
     "no_orphans": "error",
     "new_globals": "warn",
+    "unbounded_make": "warn",
     "max_arity": {
       "level": "warn",
       "value": 6
@@ -343,7 +344,10 @@ selected project root.)*
 `"main"` or `"v1.0"`, or a saved graph path ending in `.json`, for checks that
 compare against earlier state. Saved graphs have the same in-project,
 regular-file, no-linked-component, current-source-policy requirements as
-`--since`; their serialized root is not trusted.)*
+`--since`; their serialized root is not trusted. `unbounded_make` reports
+`make(T, n)` in production code whose size or capacity is not a literal, a
+package constant, `len()`/`cap()` or arithmetic of those, such as `n` from a
+request; rebuild the index once so make calls are recorded.)*
 
 ### 1. Onboarding to an unfamiliar repo
 Instead of `ls -R` + reading 10 random files, the agent reads `.gograph/GRAPH_REPORT.md` and immediately knows: packages, entry points, hottest files, hottest symbols, what imports what.

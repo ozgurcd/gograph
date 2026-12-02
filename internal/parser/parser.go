@@ -10,6 +10,7 @@ import (
 	"go/parser"
 	"go/printer"
 	"go/token"
+	"go/types"
 	"maps"
 	"net/url"
 	"strconv"
@@ -35,6 +36,7 @@ type FileResult struct {
 	Literals      []graph.LiteralEdge
 	TypeRefs      []graph.TypeRef
 	Subtests      []graph.Subtest
+	MakeCalls     []graph.MakeCall
 	HTTPCalls     []graph.HTTPCallEdge
 	FlowFunctions []graph.FlowFunction
 }
@@ -1529,6 +1531,7 @@ func extractFuncDecl(fset *token.FileSet, d *ast.FuncDecl, relPath, pkgName, pkg
 		if kind == graph.KindFunction && strings.HasSuffix(relPath, "_test.go") && strings.HasPrefix(d.Name.Name, "Test") {
 			collectSubtests(fset, d.Body, id, d.Name.Name, relPath, "", result)
 		}
+		collectMakeCalls(fset, d.Body, callerName, relPath, result)
 
 		// Type assertions and type switch cases name types that no
 		// signature, field or literal records.
@@ -2444,4 +2447,73 @@ func stringLiteral(expr ast.Expr) (string, bool) {
 	}
 	value, err := strconv.Unquote(lit.Value)
 	return value, err == nil
+}
+
+// collectMakeCalls records make(T, size[, cap]) calls whose size or capacity
+// is not a literal, len()/cap() call or arithmetic of those, with the
+// identifiers the expression depends on.
+func collectMakeCalls(fset *token.FileSet, body ast.Node, function, relPath string, result *FileResult) {
+	ast.Inspect(body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) < 2 {
+			return true
+		}
+		if fn, ok := call.Fun.(*ast.Ident); !ok || fn.Name != "make" {
+			return true
+		}
+		for _, size := range call.Args[1:] {
+			idents, bounded := sizeExprIdents(size)
+			if bounded && len(idents) == 0 {
+				continue
+			}
+			result.MakeCalls = append(result.MakeCalls, graph.MakeCall{
+				Function: function, File: relPath, Line: fset.Position(call.Pos()).Line,
+				Type: types.ExprString(call.Args[0]), Size: types.ExprString(size), Idents: idents,
+			})
+		}
+		return true
+	})
+}
+
+// sizeExprIdents returns the identifiers a size expression depends on and
+// whether its shape is bounded given those identifiers are constants:
+// literals, identifiers, len()/cap() calls, parentheses, unary and binary
+// arithmetic and conversions. Anything else (a field, an index, a call) is
+// unbounded.
+func sizeExprIdents(expr ast.Expr) ([]string, bool) {
+	switch e := expr.(type) {
+	case *ast.BasicLit:
+		return nil, true
+	case *ast.Ident:
+		return []string{e.Name}, true
+	case *ast.ParenExpr:
+		return sizeExprIdents(e.X)
+	case *ast.UnaryExpr:
+		return sizeExprIdents(e.X)
+	case *ast.BinaryExpr:
+		left, okLeft := sizeExprIdents(e.X)
+		right, okRight := sizeExprIdents(e.Y)
+		return append(left, right...), okLeft && okRight
+	case *ast.CallExpr:
+		if fn, ok := e.Fun.(*ast.Ident); ok && (fn.Name == "len" || fn.Name == "cap") {
+			return nil, true
+		}
+		if fn, ok := e.Fun.(*ast.Ident); ok && len(e.Args) == 1 && isBasicIntType(fn.Name) {
+			return sizeExprIdents(e.Args[0]) // int(n) is as bounded as n
+		}
+	case *ast.SelectorExpr:
+		// pkg.Const may be a constant of another package; keep it.
+		if pkg, ok := e.X.(*ast.Ident); ok {
+			return []string{pkg.Name + "." + e.Sel.Name}, true
+		}
+	}
+	return nil, false
+}
+
+func isBasicIntType(name string) bool {
+	switch name {
+	case "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr":
+		return true
+	}
+	return false
 }

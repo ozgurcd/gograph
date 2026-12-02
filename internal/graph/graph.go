@@ -71,6 +71,9 @@ type Graph struct {
 	FlowFunctions   []FlowFunction    `json:"flow_functions,omitempty"`
 	Baseline        *GraphBaseline    `json:"baseline,omitempty"`
 	Build           *BuildMetadata    `json:"build,omitempty"`
+	// MakeCalls are make(...) calls whose size or capacity is not a literal,
+	// len()/cap() or arithmetic of those (the unbounded_make check).
+	MakeCalls []MakeCall `json:"make_calls,omitempty"`
 	// Subtests are t.Run subtests with a literal name, per test function.
 	Subtests []Subtest `json:"subtests,omitempty"`
 	// TypeRefs are type spellings used in expressions that no signature,
@@ -323,6 +326,18 @@ type HTTPCallEdge struct {
 	URLSuffixStatic bool   `json:"urlSuffixStatic,omitempty"`
 	// RequestOnly records construction without proof of dispatch.
 	RequestOnly bool `json:"requestOnly,omitempty"`
+}
+
+// MakeCall is a make(Type, size[, capacity]) whose size expression Size may
+// be unbounded; Idents are the identifiers it depends on (outside len/cap),
+// which the check treats as bounded only when they are package constants.
+type MakeCall struct {
+	Function string   `json:"function"`
+	File     string   `json:"file"`
+	Line     int      `json:"line"`
+	Type     string   `json:"type"`
+	Size     string   `json:"size"`
+	Idents   []string `json:"idents,omitempty"`
 }
 
 // Subtest is one t.Run("name", func(t *testing.T){...}) inside a test

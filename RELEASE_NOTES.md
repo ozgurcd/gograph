@@ -31,6 +31,9 @@ Fixed:
 - `gograph usages <variable or constant>` no longer lists functions whose parameter merely shares the name (`errUnavailable bool` for `ErrUnavailable`), and a type with exactly that spelling is matched case-sensitively in signatures, fields and interface methods (`Use(config int)` is not a use of `Config`).
 - `gograph session audit` lists each failed command with its time, arguments and intention (JSON `failed_commands`), and MCP calls are recorded with their arguments in CLI form; they used to be recorded without a selector.
 - The `source ... --lines` refusal for a range outside a declaration names a per-declaration selector (`file.go:START-END`).
+- Test selection for a type counts functions that convert to it (`T(x)`) or assert it (`x.(T)`, type switch cases) as exact users: `tests <ErrorCodeType>` now selects the tests of a function returning `ErrorCode("x")`, which it used to miss while selecting only tests reached through `err.Error()` dispatch (possible, dropped by `--exact-only`).
+- New `check` rule `unbounded_make` (`gograph/checks.json`): reports `make(T, n)` in production code whose size or capacity is not a literal, a package constant, `len()`/`cap()` or arithmetic of those. Rebuild the index to record make calls.
+- `gograph impact <symbol> --calls <function>` (MCP `calls`) keeps the functions upstream of the symbol that call the function directly, answering whether any caller chain above a symbol also calls another function, without the 10-hop limit of `callers --depth`.
 
 ## v1.7.32 — 2026-12-02
 

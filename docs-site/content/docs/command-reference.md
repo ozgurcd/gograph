@@ -421,9 +421,11 @@ Finds all functions or methods called from within the target function.
 ### impact
 ```bash
 gograph impact <symbol>
+gograph impact <symbol> --calls <function>
 gograph impact --uncommitted
 gograph impact --since <ref>
 ```
+`--calls F` keeps only the functions upstream of the symbol that call `F` directly, answering "does any caller chain above S also call F" without a depth limit (`gograph impact writeIndex --calls queueIndexAfterWrite`).
 Calculates the transitive upstream blast radius (all functions that eventually call the target).
 - **Options**:
   - `<symbol>`: Performs impact analysis for a specific function.
@@ -857,7 +859,8 @@ an unknown name lists the recorded subtests). Change-based selection stays at
 test-function level; tests deleted by the
 change are never listed; a deleted function still in the pre-change graph
 selects the tests that reached it. A changed type (or `tests <Type>`) selects
-the tests of the functions that use it: its methods (exact), functions whose
+the tests of the functions that use it: its methods (exact), functions that convert to it (`T(x)`) or
+assert it (`x.(T)`, type switch cases) (exact), functions whose
 signatures name it and composite literals of it (possible), and, on precise
 graphs, its field uses (exact); its root reports `users`. A changed variable or
 constant selects the tests of its uses on precise graphs only; on AST graphs it

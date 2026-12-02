@@ -1537,6 +1537,7 @@ func appendFileResult(g *graph.Graph, result *parser.FileResult) {
 	g.Literals = append(g.Literals, result.Literals...)
 	g.TypeRefs = append(g.TypeRefs, result.TypeRefs...)
 	g.Subtests = append(g.Subtests, result.Subtests...)
+	g.MakeCalls = append(g.MakeCalls, result.MakeCalls...)
 	g.HTTPCalls = append(g.HTTPCalls, result.HTTPCalls...)
 	g.FlowFunctions = append(g.FlowFunctions, result.FlowFunctions...)
 }
@@ -1672,6 +1673,11 @@ func indexReusableFileAnalysis(previous *graph.Graph) map[string]*parser.FileRes
 	for _, subtest := range previous.Subtests {
 		if result := lookup(subtest.File); result != nil {
 			result.Subtests = append(result.Subtests, subtest)
+		}
+	}
+	for _, call := range previous.MakeCalls {
+		if result := lookup(call.File); result != nil {
+			result.MakeCalls = append(result.MakeCalls, call)
 		}
 	}
 	for _, edge := range previous.HTTPCalls {
@@ -4389,8 +4395,8 @@ CALL GRAPH
                              Blast radius of all uncommitted modified symbols.
   impact --since <ref> [--exact-only]
                              Blast radius of all symbols changed since a git ref (e.g. main, HEAD~5).
-                             Results retain canonical identities and exact/possible certainty.
                              --exact-only excludes every path depending on possible evidence.
+                             <name> --calls F keeps the upstream functions that call F.
                              Mermaid uses dotted edges for possible paths; no silent hop cutoff.
   path <from> <to>           Best ranked call chain between two symbols.
                              For callers/callees/impact/path: the symbol argument can be a short
@@ -6094,7 +6100,17 @@ func runImports(args []string) int {
 func runImpact(args []string) int {
 	options := search.ImpactOptions{IncludeTests: true}
 	filtered := make([]string, 0, len(args))
-	for _, arg := range args {
+	callsTarget := ""
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		if arg == "--calls" {
+			if index+1 >= len(args) || strings.HasPrefix(args[index+1], "-") {
+				return failCommand("impact", "--calls requires a function or method")
+			}
+			callsTarget = args[index+1]
+			index++
+			continue
+		}
 		if arg == "--exact-only" {
 			if options.ExactOnly {
 				return failCommand("impact", "--exact-only must not be repeated")
@@ -6107,6 +6123,9 @@ func runImpact(args []string) int {
 	args = filtered
 	if len(args) == 0 {
 		return failCommand("impact", "usage: gograph impact <symbol>\n       gograph impact --uncommitted\n       gograph impact --since <ref>")
+	}
+	if callsTarget != "" && (mermaidMode || args[0] == "--uncommitted" || args[0] == "--since") {
+		return failCommand("impact", "--calls filters the upstream callers of one symbol: gograph impact <symbol> --calls <function>")
 	}
 	if args[0] == "--uncommitted" && len(args) != 1 {
 		return failCommand("impact", "impact --uncommitted does not accept additional arguments")
@@ -6141,6 +6160,13 @@ func runImpact(args []string) int {
 		return 0
 	}
 	results := search.ImpactWithOptions(g, []string{term}, "downstream impact of "+term, options)
+	if callsTarget != "" {
+		// Which functions above term in its call chain also call
+		// callsTarget directly: the intersection of term's upstream set
+		// with callsTarget's direct callers, by declaration.
+		kept := search.UpstreamCallersOf(g, results, callsTarget, term, options.IncludeTests)
+		return printResults("impact", term+" --calls "+callsTarget, kept, fmt.Sprintf("No function upstream of %q calls %q directly.", term, callsTarget))
+	}
 	return printResults("impact", term, results, fmt.Sprintf("No callers found in blast radius of %q.", args[0]))
 }
 
