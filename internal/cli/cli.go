@@ -5778,14 +5778,18 @@ func runChanges(args []string) int {
 	for _, symbol := range result.Symbols {
 		counts[symbol.Status]++
 	}
-	fmt.Printf("\nAffected symbols: %d modified, %d new, %d deleted, %d excluded, %d unknown\n\n",
-		counts[search.ChangeModified], counts[search.ChangeNew], counts[search.ChangeDeleted], counts[search.ChangeExcluded], counts[search.ChangeUnknown])
+	fmt.Printf("\nAffected symbols: %d modified, %d new, %d moved, %d deleted, %d excluded, %d unknown\n\n",
+		counts[search.ChangeModified], counts[search.ChangeNew], counts[search.ChangeMoved], counts[search.ChangeDeleted], counts[search.ChangeExcluded], counts[search.ChangeUnknown])
 	for _, symbol := range result.Symbols {
 		name := symbol.StableID
 		if name == "" {
 			name = symbol.Name
 		}
-		fmt.Printf("[%-8s] %s  (%s:%d)\n", strings.ToUpper(string(symbol.Status)), name, symbol.File, symbol.Line)
+		from := ""
+		if symbol.Status == search.ChangeMoved {
+			from = fmt.Sprintf(", from %s:%d", symbol.FromFile, symbol.FromLine)
+		}
+		fmt.Printf("[%-8s] %s  (%s:%d%s)\n", strings.ToUpper(string(symbol.Status)), name, symbol.File, symbol.Line, from)
 	}
 	return exitCode
 }
@@ -7100,7 +7104,16 @@ func runReview(args []string) int {
 		if sinceRef != "" {
 			title, ref, empty = "Changes since "+sinceRef, sinceRef, "No modified symbols since "+sinceRef+" found in the graph."
 		}
-		report, reviewErr := search.ReviewSinceContext(context.Background(), g, ref, title)
+		loadBase := func(_ context.Context, ref string) (*graph.Graph, error) {
+			// Deleted declarations' former callers live in the compared
+			// revision's graph (a cached --rev tree).
+			root, err := revisionRoot(graphRoot(g), ref)
+			if err != nil {
+				return nil, err
+			}
+			return loadGraphIgnoringRev(root)
+		}
+		report, reviewErr := search.ReviewSinceWithBaseContext(context.Background(), g, ref, title, loadBase)
 		if reviewErr != nil {
 			return failCommand("review", reviewErr.Error())
 		}

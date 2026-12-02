@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -95,7 +96,11 @@ func TestDeletedChangesCannotBecomeEmptyCLIMCPImpact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handlers := exposeMCPRefreshHandlers(t, g, func() (*graph.Graph, error) { return g, nil })
+	// The MCP baseline is unavailable here, so MCP review states its limits;
+	// the CLI reads the HEAD graph from a --rev tree.
+	handlers := exposeMCPRefreshHandlersWithBaseline(t, g, func() (*graph.Graph, error) { return g, nil }, func(context.Context, string) (*graph.Graph, error) {
+		return nil, errors.New("baseline unavailable in this test")
+	})
 	for _, command := range []string{"impact", "context", "plan", "review", "risk"} {
 		for _, since := range []bool{false, true} {
 			if since && command != "impact" {
@@ -125,14 +130,21 @@ func TestDeletedChangesCannotBecomeEmptyCLIMCPImpact(t *testing.T) {
 				if err := json.Unmarshal([]byte(mcpResultText(t, result)), &mcpReview); err != nil {
 					t.Fatal(err)
 				}
-				for _, review := range []search.ReviewResult{envelope.Results, mcpReview} {
+				for i, review := range []search.ReviewResult{envelope.Results, mcpReview} {
 					evidence := review.DeclarationEvidence
 					if evidence == nil || evidence.Evaluation != "complete" || len(evidence.Symbols) != 1 || evidence.Symbols[0].StableID != "example.com/deleted::Gone" || evidence.Symbols[0].Status != search.ChangeDeleted {
 						t.Fatalf("missing exact deleted declaration: %+v", evidence)
 					}
 					notes := strings.Join(review.Limitations, " ")
-					if !strings.Contains(notes, "changes --git HEAD") || !strings.Contains(notes, "historical callers, tests and risk are not evaluated") {
-						t.Fatalf("missing historical limits: %s", notes)
+					if !strings.Contains(notes, "changes --git HEAD") {
+						t.Fatalf("missing deletion evidence note: %s", notes)
+					}
+					if i == 0 {
+						if len(review.Deleted) != 1 || review.Deleted[0].StableID != "example.com/deleted::Gone" || !strings.Contains(notes, "read from the graph of HEAD") {
+							t.Fatalf("CLI review reads former callers from the HEAD graph: %+v %s", review.Deleted, notes)
+						}
+					} else if !strings.Contains(notes, "historical callers, tests and risk are not evaluated") {
+						t.Fatalf("MCP review without a baseline states its limits: %s", notes)
 					}
 				}
 				continue

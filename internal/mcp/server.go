@@ -165,6 +165,9 @@ type MCPResponse struct {
 	Globals             []string              `json:"globals,omitempty"`
 	Risk                map[string]any        `json:"risk,omitempty"`
 	Limitations         []string              `json:"limitations,omitempty"`
+	// Deleted carries review's deleted declarations with their former
+	// callers and tests from the compared revision's graph.
+	Deleted []search.DeletedDeclaration `json:"deleted,omitempty"`
 }
 
 type symbolContext = search.ContextPayload
@@ -1675,13 +1678,13 @@ func NewServer(
 			}
 			title = "Changes since " + since
 			var err error
-			revRes, err = search.ReviewSinceContext(ctx, g, since, title)
+			revRes, err = search.ReviewSinceWithBaseContext(ctx, g, since, title, reviewBaseLoader(buildBaseline))
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 		} else if u, ok := args["uncommitted"].(bool); ok && u {
 			var err error
-			revRes, err = search.ReviewUncommittedContext(ctx, g)
+			revRes, err = search.ReviewSinceWithBaseContext(ctx, g, "HEAD", "Uncommitted Changes", reviewBaseLoader(buildBaseline))
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
@@ -1701,6 +1704,7 @@ func NewServer(
 			Summary:             "Code Review for " + revRes.Title,
 			DeclarationEvidence: revRes.DeclarationEvidence,
 			Limitations:         revRes.Limitations,
+			Deleted:             revRes.Deleted,
 			ChangedSymbols:      revRes.Changes,
 			Tests:               revRes.Tests,
 			Routes:              revRes.Routes,
@@ -3427,4 +3431,15 @@ func repositoryCoverProfile(g *graph.Graph, name string) (*search.CoverageProfil
 		return nil, fmt.Errorf("read coverage profile %q (repository-relative regular file): %w", name, err)
 	}
 	return search.ParseCoverProfile(data, g)
+}
+
+// reviewBaseLoader adapts the server's baseline builder for review's
+// deleted-declaration evidence; nil when the server has none.
+func reviewBaseLoader(buildBaseline func(context.Context, string) (*graph.Graph, error)) search.BaseGraphLoader {
+	if buildBaseline == nil {
+		return nil
+	}
+	return func(ctx context.Context, ref string) (*graph.Graph, error) {
+		return buildBaseline(ctx, ref)
+	}
 }

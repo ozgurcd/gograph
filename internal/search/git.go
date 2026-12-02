@@ -17,7 +17,7 @@ import (
 var safeGitRef = regexp.MustCompile(`^[A-Za-z0-9._/\-~^]+$`)
 
 // CurrentChangeSelectionContract is shared by CLI help and MCP discovery.
-const CurrentChangeSelectionContract = "Uncommitted modes compare declarations against HEAD, including selected untracked Go files. Traversal consumers refuse deleted declarations requiring historical caller evidence. Review instead includes changes --git HEAD declaration evidence and names unavailable historical callers, tests and risk. Incomplete comparisons and missing/ambiguous current identities remain errors. Rebuild before traversing newly added symbols."
+const CurrentChangeSelectionContract = "Uncommitted modes compare declarations against HEAD, including selected untracked Go files. Traversal consumers refuse deleted declarations requiring historical caller evidence. Review instead lists deleted declarations' former callers and tests from the HEAD graph. Incomplete comparisons and missing/ambiguous current identities remain errors. Rebuild before traversing newly added symbols."
 
 // ChangesByGitRef compares current declarations to a confined historical
 // baseline, including additions and deletions inside surviving files. It uses
@@ -107,7 +107,7 @@ func CurrentChangedSymbolIDs(g *graph.Graph, changes *ChangesResult) ([]string, 
 		if change.Status == ChangeDeleted {
 			return nil, fmt.Errorf("deleted declaration %q requires historical caller evidence; inspect changes --git HEAD (or the selected ref); current-graph traversal cannot evaluate deletions", change.StableID)
 		}
-		if change.Status != ChangeNew && change.Status != ChangeModified {
+		if change.Status != ChangeNew && change.Status != ChangeModified && change.Status != ChangeMoved {
 			return nil, fmt.Errorf("cannot traverse %s declaration %q", change.Status, change.StableID)
 		}
 		matches := present[change.StableID]

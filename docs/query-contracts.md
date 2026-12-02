@@ -233,7 +233,10 @@ declaration. A changed file does not make every symbol in it modified. Removed
 declarations can be detected inside a surviving file. Const-group fingerprints
 are conservative because implicit values and `iota` depend on their group.
 
-Statuses are `new`, `modified`, `deleted`, `excluded`, or `unknown`. An existing
+Statuses are `new`, `modified`, `moved`, `deleted`, `excluded`, or `unknown`.
+A declaration whose stable ID left one file and appeared in another is one
+`moved` change with `from_file` and `from_line`; it is treated like a modified
+declaration. An existing
 file no longer selected for analysis is excluded, not deleted. Unsafe paths and
 parse failures are diagnostics, not evidence of deletion. Legacy baselines
 without declaration digests cannot prove which declarations changed and report
@@ -267,8 +270,12 @@ the complete declaration census. Rebuild before traversing newly added symbols;
 rebuilding does not recover historical caller evidence for deletions.
 
 `review --uncommitted` is a scoped exception: it includes the declaration census
-from `changes --git HEAD`, names deleted declarations, and states that historical
-callers, tests and risk are not evaluated. Surviving declarations retain their
+from `changes --git HEAD` and, for each deleted declaration, its former callers
+(for constants and variables on a precise graph, the functions that referenced
+them), what became of each caller (`changed`, `deleted`, `unchanged`) and its
+former tests, read from the HEAD graph (a cached `--rev` tree; MCP uses its
+baseline builder). When that graph is unavailable it says so and states that
+historical callers, tests and risk are not evaluated. Surviving declarations retain their
 normal current-graph review. Incomplete comparisons still fail.
 
 Blank-identifier declarations do not bind addressable symbols. Uncommitted

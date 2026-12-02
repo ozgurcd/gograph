@@ -643,6 +643,21 @@ func exposeMCPRefreshHandlers(
 	refresh func() (*graph.Graph, error),
 ) map[string]func(context.Context, mcpprotocol.CallToolRequest) (*mcpprotocol.CallToolResult, error) {
 	t.Helper()
+	return exposeMCPRefreshHandlersWithBaseline(t, initial, refresh, func(context.Context, string) (*graph.Graph, error) {
+		t.Fatal("unexpected baseline graph build")
+		return nil, nil
+	})
+}
+
+// exposeMCPRefreshHandlersWithBaseline is exposeMCPRefreshHandlers with a
+// chosen baseline builder.
+func exposeMCPRefreshHandlersWithBaseline(
+	t *testing.T,
+	initial *graph.Graph,
+	refresh func() (*graph.Graph, error),
+	baseline func(context.Context, string) (*graph.Graph, error),
+) map[string]func(context.Context, mcpprotocol.CallToolRequest) (*mcpprotocol.CallToolResult, error) {
+	t.Helper()
 	previous := mcpserver.ExposeToolsForTesting
 	handlers := make(map[string]func(context.Context, mcpprotocol.CallToolRequest) (*mcpprotocol.CallToolResult, error))
 	mcpserver.ExposeToolsForTesting = handlers
@@ -654,10 +669,7 @@ func exposeMCPRefreshHandlers(
 			t.Fatal("unexpected directory graph build")
 			return nil, nil
 		},
-		func(context.Context, string) (*graph.Graph, error) {
-			t.Fatal("unexpected baseline graph build")
-			return nil, nil
-		},
+		baseline,
 		"test",
 	)
 	return handlers

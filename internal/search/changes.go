@@ -28,6 +28,11 @@ const (
 	ChangeUnknown ChangeStatus = "unknown"
 	// ChangeExcluded is a file that exists but left the selected source inventory.
 	ChangeExcluded ChangeStatus = "excluded"
+	// ChangeMoved is a declaration whose stable identity left one file and
+	// appeared in another of the same package (FromFile/FromLine name where it
+	// was). Its body may also have changed; it is treated like a modified
+	// declaration.
+	ChangeMoved ChangeStatus = "moved"
 )
 
 type ChangedSymbol struct {
@@ -38,6 +43,8 @@ type ChangedSymbol struct {
 	File        string       `json:"file"`
 	Line        int          `json:"line,omitempty"`
 	Status      ChangeStatus `json:"status"`
+	FromFile    string       `json:"from_file,omitempty"`
+	FromLine    int          `json:"from_line,omitempty"`
 }
 
 type ChangesResult struct {
@@ -304,6 +311,7 @@ func compareDeclarations(result *ChangesResult, before, after []graph.SymbolNode
 }
 
 func finalizeChanges(result *ChangesResult) {
+	pairMovedDeclarations(result)
 	sort.Strings(result.ChangedFiles)
 	sort.Strings(result.Diagnostics)
 	sort.Slice(result.Symbols, func(i, j int) bool {
@@ -372,4 +380,47 @@ func graphFileRelative(root, path string) string {
 		}
 	}
 	return filepath.Clean(path)
+}
+
+// pairMovedDeclarations turns a deletion and an addition of the same stable
+// ID in different files into one moved declaration. Only unambiguous pairs
+// (one deletion, one addition) are joined; anything else stays as reported.
+func pairMovedDeclarations(result *ChangesResult) {
+	deleted := map[string][]int{}
+	added := map[string][]int{}
+	for i, symbol := range result.Symbols {
+		if symbol.StableID == "" || symbol.Name == "_" {
+			continue
+		}
+		switch symbol.Status {
+		case ChangeDeleted:
+			deleted[symbol.StableID] = append(deleted[symbol.StableID], i)
+		case ChangeNew:
+			added[symbol.StableID] = append(added[symbol.StableID], i)
+		}
+	}
+	drop := map[int]bool{}
+	for id, from := range deleted {
+		to := added[id]
+		if len(from) != 1 || len(to) != 1 {
+			continue
+		}
+		old, current := result.Symbols[from[0]], &result.Symbols[to[0]]
+		if old.File == current.File {
+			continue
+		}
+		current.Status = ChangeMoved
+		current.FromFile, current.FromLine = old.File, old.Line
+		drop[from[0]] = true
+	}
+	if len(drop) == 0 {
+		return
+	}
+	kept := result.Symbols[:0]
+	for i, symbol := range result.Symbols {
+		if !drop[i] {
+			kept = append(kept, symbol)
+		}
+	}
+	result.Symbols = kept
 }
