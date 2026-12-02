@@ -152,7 +152,8 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 	cfg := &packages.Config{
 		Context: ctx,
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
-			packages.NeedImports | packages.NeedDeps | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedSyntax,
+			packages.NeedImports | packages.NeedDeps | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedSyntax |
+			packages.NeedModule,
 		Dir:        analysisRoot,
 		Env:        config.Environment(),
 		BuildFlags: flags,
@@ -169,7 +170,7 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 	if err != nil {
 		return fmt.Errorf("packages.Load failed: %w", err)
 	}
-	if err := packageLoadError(initial); err != nil {
+	if err := packageLoadErrorIn(initial, analysisRoot, cfg.Env); err != nil {
 		return err
 	}
 	if err := validateLoadedSourcePaths(analysisRoot, initial); err != nil {
@@ -781,40 +782,7 @@ func preciseSiteKey(callee, file string, line, column int) string {
 // SSA construction keeps precise enrichment all-or-nothing and lets callers
 // accurately record an AST fallback instead of publishing partial precision.
 func packageLoadError(initial []*packages.Package) error {
-	seen := make(map[string]struct{})
-	var problems []string
-	packages.Visit(initial, nil, func(pkg *packages.Package) {
-		name := pkg.PkgPath
-		if name == "" {
-			name = pkg.ID
-		}
-		for _, pkgErr := range pkg.Errors {
-			message := strings.Join(strings.Fields(pkgErr.Msg), " ")
-			if message == "" {
-				message = "unknown package error"
-			}
-			problem := name + ": " + message
-			if _, ok := seen[problem]; ok {
-				continue
-			}
-			seen[problem] = struct{}{}
-			problems = append(problems, problem)
-		}
-	})
-	if len(problems) == 0 {
-		return nil
-	}
-	sort.Strings(problems)
-	const detailLimit = 3
-	details := problems
-	if len(details) > detailLimit {
-		details = details[:detailLimit]
-	}
-	message := strings.Join(details, "; ")
-	if remaining := len(problems) - len(details); remaining > 0 {
-		message += fmt.Sprintf("; and %d more", remaining)
-	}
-	return fmt.Errorf("precise package loading reported %d error(s): %s", len(problems), message)
+	return packageLoadErrorIn(initial, "", nil)
 }
 
 // invokeCallGroup accumulates all concrete CHA targets for one interface call

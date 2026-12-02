@@ -140,7 +140,7 @@ cross-package method sets and dispatch targets remain correct.
     Automatic refreshes repeat the recorded tags; an explicit `build` without
     `--tags` (or `GOFLAGS -tags`) that replaces a tagged graph prints a note
     naming the tags it drops.
-  - `--precise`: Attempts type-checked CHA/SSA enrichment after a repository preflight that rejects source-tree links `cmd/go` may inspect across the selected root plus its effective module root, or the workspace root and member trees; `.git` and `.gograph` are excluded from that walk. It also rejects special recognized build inputs, unsafe workspace members, and linked/non-regular module/workspace metadata entries. Enrichment needs compilable, build-selected production packages; on unsafe input, failure, or an incomplete non-test package load gograph warns and publishes the unchanged AST graph unless a fresh successful precise artifact already covers the same safely selected sources. Graph metadata records `precise`, `precise_fallback`, or `ast`. Precise interface calls retain one parallel call edge per valid named in-repository target; promoted methods add an explicitly marked traversal-only forwarding edge. A separate typed pass resolves compiling test packages without making test compilation a prerequisite for production precision. Broken or omitted test packages produce `typed_partial` test-call attribution rather than a production precision fallback.
+  - `--precise`: Attempts type-checked CHA/SSA enrichment after a repository preflight that rejects source-tree links `cmd/go` may inspect across the selected root plus its effective module root, or the workspace root and member trees; `.git` and `.gograph` are excluded from that walk. It also rejects special recognized build inputs, unsafe workspace members, and linked/non-regular module/workspace metadata entries. Enrichment needs compilable, build-selected production packages; on unsafe input, failure, or an incomplete non-test package load gograph warns and publishes the unchanged AST graph unless a fresh successful precise artifact already covers the same safely selected sources. A package-loading failure names each error with its position (`main.go:3:8: example.com/app: ...`, the first three plus a count). When an import's files declare a different package name (`"golang.org/x/sys/unix" imported as agy`), the warning also names the directory those files came from (the repository, its vendor directory, the module cache, or elsewhere), the module and any replacement, whether the analyzed tree is a `--rev` tree, and the loader's `GOMODCACHE`, `GOFLAGS`, `GOWORK`, `GOOS` and `GOARCH`; such errors come from the environment (a damaged or different module cache, a replace directive, a workspace or an overlay), not from gograph's caches. Graph metadata records `precise`, `precise_fallback`, or `ast`. Precise interface calls retain one parallel call edge per valid named in-repository target; promoted methods add an explicitly marked traversal-only forwarding edge. A separate typed pass resolves compiling test packages without making test compilation a prerequisite for production precision. Broken or omitted test packages produce `typed_partial` test-call attribution rather than a production precision fallback.
   - `--strict`: Requires `--precise`. Precise enrichment failure keeps the same
     publication/retention behavior and diagnostic metadata, then exits non-zero.
     Without this flag, precise fallback keeps its compatible exit-zero behavior.
@@ -181,7 +181,7 @@ dependency that included code imports.
 ```bash
 gograph stale [--tags=integration[,tag...]] [--exclude-dirs=dir1,dir2] [--json]
 ```
-Compares the selected-file inventory, effective Go build context, and SHA-256 source-content digests with `.gograph/graph.json`. Modification times remain diagnostic fields only. It reports added, deleted, newly active, newly inactive, and byte-modified selected files plus build-context changes.
+Compares the selected-file inventory, effective Go build context, and SHA-256 source-content digests with `.gograph/graph.json`. Modification times remain diagnostic fields only. It reports added, deleted, newly active, newly inactive, and byte-modified selected files plus build-context changes. A build-context change names the inputs that differ (for example `GOPATH was /home/a/go, now /tmp/b/go`, or `GOOS was darwin, now linux`); JSON carries them as `build_context_changes`. Graphs built before v1.7.32 do not record these inputs, so only the change itself is reported until they are rebuilt.
 Without `--tags`, a graph built with tags is checked against those recorded
 tags unless `GOFLAGS` sets `-tags`; an explicit `--tags` or `GOFLAGS -tags`
 that differs is reported as a build-context change. Query commands (`source`,
@@ -311,6 +311,8 @@ Performs a broad, case-insensitive substring search across multiple entities.
 - **Scans**: Symbol names, struct fields, file paths, package names, import paths, and call sites.
 - **Test filter**: `--no-tests` excludes test-file rows before pagination; MCP uses `no_tests=true`.
 - **Logic**: Performs OR-matching if multiple terms are provided.
+- **Qualified names**: `Receiver.Method` (`Config.Validate`, `(*Manager).Run`) also matches the methods of that receiver type, and `pkg.Name` the declaration in that package, ignoring case like the substring search.
+- **`--path` with `--rev`**: a directory or file that exists only at the revision is accepted and checked against the revision's graph; a path present in neither is refused. The same applies to `strings --path`.
 
 ### focus
 ```bash
@@ -321,9 +323,10 @@ Extracts targeted package orientation context.
 
 ### node
 ```bash
-gograph node <name>
+gograph node <name>...
 ```
-Displays detailed AST metadata for a single named symbol, package, or file.
+Displays detailed AST metadata for a named symbol, package, or file. Several
+names print each one's matches; names with no match are listed on stderr.
 An exact, case-sensitive name or selector (`Manager`, `Manager.Run`, `pkg.Manager`)
 selects only that declaration; a case-insensitive exact match comes next, and a
 substring match only when neither finds anything.
@@ -364,7 +367,10 @@ graph's build context leaves out (build constraints such as another `GOOS`, or
 an excluded directory) is printed from disk, whole, as `file.go:START-END` or
 with `--lines`, under a header saying its declarations are not indexed; a name
 inside it is refused with the platform to build for (`GOOS=linux gograph build
-.` for `x_linux.go`). MCP:
+.` for `x_linux.go`). A name that matches a declaration only when letter case
+is ignored (`newlauncher` for `newLauncher`) prints a `// note:` line above the
+block saying so. A declaration over the 64 KiB budget is refused with its span
+and a first line range that fits (`gograph source big.go:3-1570`). MCP:
 `gograph_source` with `lines`.
 - **Note**: This is the preferred way for AI agents to view symbol declarations and bodies, avoiding reading entire files.
 
@@ -538,6 +544,11 @@ struct is not included. A precise build records these type-checked rows for
 production packages in the `field_uses` graph section. An AST-only graph
 returns a `limit` row and name-only `possible_field_use` rows instead.
 
+When nothing matches, the message names what the selector is: a function or
+method (usages lists types, fields, variables and constants; `callers` lists its
+call sites and function-value references), a constant or variable with no
+recorded uses, a type, or no declaration at all.
+
 Uncommitted `plan` and `review` omit blank-identifier declarations from symbol
 traversal. Review preserves the declaration evidence and names that limit;
 `changes --git HEAD` still includes the blank assertions.
@@ -566,7 +577,8 @@ gograph fixtures <pkg>
 ```
 Finds helper types, factory functions, and other non-test symbols within
 `*_test.go` files in a specific package. Functions named `Test*`, `Benchmark*`,
-or `Example*` are excluded.
+or `Example*` are excluded. `<pkg>` is a package name (substring match), a
+directory such as `internal/app`, or an import path.
 
 ---
 
@@ -803,7 +815,10 @@ gograph tests <symbol> --format run|go-test [--package name] [--exact-only] [--m
 reaches the changed (or named) functions and print, per import path, an anchored
 and regex-escaped `-run` pattern of top-level test names (benchmarks get a
 `-bench` pattern). Naming a test function (`gograph tests TestRun --format
-go-test`) selects that test itself. `--format go-test` prints only runnable
+go-test`) selects that test itself, and naming a test helper (a non-test
+function or method in a `_test.go` file, `gograph tests helperRun --format
+go-test`, MCP `select=true`) selects the tests that reach it; without
+`--format` such names are explained instead of reported missing. `--format go-test` prints only runnable
 commands, one per package, with the graph's `-tags`:
 
 ```text
@@ -834,7 +849,10 @@ most N, `--exact-only` drops paths through dynamic dispatch. `--json` returns
 
 Default mode lists direct attributed test edges for compatibility and accepts
 `Receiver.Method` (including pointer-receiver stable targets) or a full stable
-symbol ID without conflating another receiver's same-named method. Transitive
+symbol ID without conflating another receiver's same-named method; a selector
+that resolves to one declaration lists only tests whose recorded target is that
+declaration (or an unresolved call that can name it), never tests that merely
+share part of its name. Transitive
 mode requires one product symbol and returns `gograph.tests.v1`: a `summary` of
 every reaching test by depth and resolution (and `next_command`), then one page
 of tests sorted nearest first (depth, then `exact` before `possible`), each with
@@ -952,7 +970,8 @@ Generates a complete vertical slice report for a single HTTP endpoint.
 gograph errorflow <term> [--no-tests]
 ```
 Traces the lifetime of an error up to the HTTP/entrypoint layer.
-- **Algorithm**: Resolves the error's declaration site, return/wrapping locations (including `%w` format strings), and traverses the call graph upwards to find entry points.
+- **Algorithm**: Resolves the error's declaration site, return/wrapping locations (including `%w` format strings), and traverses the call graph upwards to find entry points (HTTP routes and `main`).
+- **Error constants and variables**: on a precise index every function that references the named constant or variable (`return ErrX`, `fail(E_CODE)`) is listed as a reference site and used as a path start; tests that reference it are related tests. An AST-only index records no such references and says so.
 - **JSON/MCP shape**: CLI JSON, MCP `gograph_errorflow`, and `trace` share
   `definitions`, return `sites`, propagation `paths`, test names, structured
   `test_results`, and the static-analysis limitation.
@@ -976,6 +995,8 @@ Generates a comprehensive change-impact plan prior to editing.
 - **Flags**:
   - `--with-context`: Inlines the complete `context` for every symbol listed in the plan, avoiding sequential lookup calls.
   - `--uncommitted`: Generates a joint change plan for all currently modified uncommitted symbols.
+- **File selectors**: `gograph plan internal/app/store.go` (or a unique base name) plans every declaration in that file.
+- **Tests**: tests are attributed to the declarations the selector resolved to (by stable ID), so `plan Read` lists tests that reach a `Read` method, not tests whose names contain "Read".
 - **Empty plans**: a file-qualified selector that matches nothing prints a hint, as `source`, `callers`, `explain`, `context` and `tests` do: a method needs its receiver (`store.go:Store.Load`, not `store.go:Load`), or the file or name is wrong. `review` of a selector that matches nothing says so above the empty review. JSON and MCP carry the plan hint as `hint`.
 - **Next commands**: the plan ends with the exact follow-ups to run (`next: gograph tests <symbol> --format go-test --max-depth 3`, `--transitive`, and `impact`); JSON carries them as `next_commands` and MCP `gograph_plan` as `next` tool calls.
 
@@ -1139,7 +1160,7 @@ Identifies structural hotspots by ranking functions by their incoming call count
 ```bash
 gograph godobj [--methods N] [--fields N] [--calls N] [--top N]
 ```
-Ranks structs that exceed any enabled method, field, or outgoing-call threshold; combined excess determines severity.
+Ranks structs that exceed any enabled method, field, or outgoing-call threshold; combined excess determines severity. Methods and outgoing calls are counted per declared type (package and name), with pointer and value receivers together; a threshold of `0` disables that criterion.
 
 ### skeleton
 ```bash
@@ -1496,7 +1517,7 @@ gograph session cleanup
 that word together (plan in one session, review in another). A session word
 keeps only letters, digits, and underscores: other characters are dropped
 (`fix-parser` is stored as `fixparser`), `create` prints a note naming the
-stored word when it differs, and `audit` accepts the word as typed.
+stored word when it differs, and `audit` accepts the word as typed. In a repository where no session was created yet, `audit` says so and names `gograph session create`.
 Manages local workflow metadata under `.gograph/sessions/`. Session IDs contain
 only letters, digits, and underscores. The `.gograph`/sessions directories must
 be real, and markers/logs must be regular non-linked entries. Audit reads and

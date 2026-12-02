@@ -113,13 +113,13 @@ gograph skeleton                 # output the whole repository's API signatures 
 gograph constructors <struct>    # find factory functions returning a named struct
 gograph literals <struct>        # all Foo{...} composite literal sites — run before adding/removing a required field
 gograph strings <term...>        # Go string literals (raw route strings, URLs, messages) with enclosing function
-gograph usages <type>            # indexed signature/field/interface-method/composite-literal uses
+gograph usages <type>            # indexed signature/field/interface-method/composite-literal uses (a function selector points at callers)
 gograph returnusage <function>   # how each caller uses the return value (discarded/assigned/partially_ignored/returned/passed) — run before changing a return signature
 gograph schema <table>           # find structs mapped to a database table or schema via tags
 gograph globals <pkg|dir>        # find pkg-level vars, consts, and functions mutating them
 gograph implementers <interface> --test-only  # find structs implementing an interface in test or mock files
 gograph mocks <interface>        # alias for implementers --test-only (kept for compatibility)
-gograph fixtures <pkg>           # find test helper structs and functions in test files
+gograph fixtures <pkg|dir>       # find test helper structs and functions in test files (package name, directory or import path)
 gograph endpoint <route>         # full vertical slice for one HTTP endpoint: handler, call chain, SQL, env reads [--depth N] [--json]
 gograph capabilities             # print token-optimized AI agent cheat sheet
 gograph wiki [--output dir]      # generate llm-wiki/ — curated, machine-first markdown pages (overview, architecture,
@@ -475,7 +475,7 @@ analysis fell back, verify with `gopls` or a targeted source search.
 `gograph orphans` performs a BFS from runtime roots (`main`, `init`), test/benchmark/fuzz roots, HTTP handlers, and exported symbols that can serve as external roots (excluding exports confined under `internal/`). A function called only by other dead code is also reported.
 
 ### 11. God-object detection
-`gograph godobj` scans the graph for struct types that exceed configurable thresholds across three dimensions: method count, field count, and total outgoing calls from their methods. It produces a ranked, severity-labeled list so an agent can quickly identify candidates for refactoring.
+`gograph godobj` scans the graph for struct types that exceed configurable thresholds across three dimensions: method count, field count, and total outgoing calls from their methods. Methods and calls are counted per declared type (package and name, pointer and value receivers together), so same-named types in different packages stay separate. It produces a ranked, severity-labeled list so an agent can quickly identify candidates for refactoring.
 
 Thresholds are all overridable:
 ```
@@ -717,7 +717,7 @@ Metrics:
 
 `gograph trace` is an alias for `errorflow` kept for compatibility — always prefer `errorflow` directly. `errorflow` searches for:
 1. **Definition sites**: Where the sentinel error is declared (`var ErrInvalidToken = errors.New(...)`).
-2. **Return/wrap sites**: Where the error string is created or wrapped (`fmt.Errorf("... %w", ErrInvalidToken)`).
+2. **Return/wrap/reference sites**: Where the error string is created or wrapped (`fmt.Errorf("... %w", ErrInvalidToken)`), and, on a `--precise` index, every function that references a named error constant or variable (`return ErrInvalidToken`, `fail(E_CODE)`); those functions also start the upward paths.
 3. **Upward Paths**: It traverses the AST call graph upwards until it hits an entrypoint (like an HTTP route or `main`).
 
 **⚠️ Important Disclaimer:** `gograph errorflow` uses a pure **AST (Abstract Syntax Tree) call-graph heuristic**. It does **NOT** use SSA (Static Single Assignment) or data-flow/taint tracking. This means it is highly useful for navigating likely error paths, but it cannot mathematically prove that an error flows to a specific route if it is swallowed by complex middleware or interface indirection. The command assigns a `HIGH`, `MEDIUM`, or `LOW` confidence rating to each path based on its findings.
@@ -1153,7 +1153,7 @@ The current suite registers 70 MCP endpoints: 66 query, analysis, and workflow t
 - **`gograph_dependents`**: All packages that import the named package (inverse of `gograph_deps`). Essential before any package-level refactor; accepts `mermaid=true`.
 - **`gograph_hotspot`**: Functions ranked by fan-in (incoming call count). High fan-in = highest-risk change target. Optional `top` parameter (default: 10); `include_tests` adds test-file call edges.
 - **`gograph_concurrency`**: Map goroutine spawns, channel sends, and calls on mutex/RWMutex, WaitGroup, and sync.Once. Channel receives and `select` statements are not indexed. Optional filter by kind. Pass `function` instead for the lock scopes of one function (each Lock/RLock, its release, and the calls under it).
-- **`gograph_fixtures`**: Find test helper structs and functions in test files for a package.
+- **`gograph_fixtures`**: Find test helper structs and functions in test files for a package (name, directory such as internal/app, or import path).
 - **`gograph_godobj`**: Find god-object struct candidates. Optional thresholds: `methods`, `fields`, `calls`, `top`.
 - **`gograph_skeleton`**: Full repository API signatures with bodies stripped. Large output — use on small repos or targeted packages.
 - **`gograph_schema`**

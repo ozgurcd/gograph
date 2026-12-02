@@ -686,7 +686,7 @@ FINDING THINGS — four different scopes:
   explore <term>    bounded first call; add --compact for counts/identity or --deep for depth-3 evidence
   query <term> [--no-tests] broad: searches symbols, struct fields, files, packages, imports, call sites, routes
   strings <term>    literal: Go string literals (raw route strings, URLs, messages) with enclosing function
-  node <sym>       exact: AST metadata for one named symbol (kind, file, line, signature, doc)
+  node <sym>...    exact: AST metadata for named symbols (kind, file, line, signature, doc)
   source <sym>      body: extracts the actual source code block — use instead of reading the file
 
 CALL GRAPH — two different depths:
@@ -736,7 +736,7 @@ PACKAGE vs SYMBOL scope:
 
 ERRORS — two different questions:
   errors              where are all errors defined and returned in the codebase?
-  errorflow <term>    how does this specific error reach the HTTP layer? (definition → return sites → entry point)
+  errorflow <term>    how does this specific error reach the HTTP layer? (definition → return/reference sites → entry point)
 
 SECURITY FLOW — potential untrusted data paths:
   flow [term]         HTTP request / decoded JSON / environment → SQL query text,
@@ -1317,6 +1317,7 @@ func buildGraphWithConfigContext(ctx context.Context, absRoot string, buildConfi
 		SourcePolicyVersion:     graph.CurrentSourcePolicyVersion,
 		AnalysisCacheVersion:    graph.CurrentAnalysisCacheVersion,
 		BuildContextFingerprint: selectionFingerprint,
+		BuildContextInputs:      buildConfig.FingerprintInputs(),
 		SourceFingerprint:       sourceIdentity.Fingerprint,
 		Selection:               graph.CaptureBuildSelection(buildConfig.BuildContext()),
 	}
@@ -1921,7 +1922,12 @@ func termsAndPath(command string, args []string) (terms []string, path string, n
 		return nil, "", false, fmt.Errorf("usage: gograph %s [--path DIR|FILE] [--no-tests] [--] <term...>", command)
 	}
 	if explicit {
-		if info, statErr := os.Stat(path); statErr != nil || (!info.IsDir() && !info.Mode().IsRegular()) {
+		info, statErr := os.Stat(path)
+		switch {
+		case statErr != nil && queryRev != "":
+			// The path may exist only at the revision; requirePathAtRevision
+			// checks it against that revision's graph once it is loaded.
+		case statErr != nil || (!info.IsDir() && !info.Mode().IsRegular()):
 			return nil, "", false, fmt.Errorf("--path %q is not a directory or file", path)
 		}
 	}
@@ -1937,6 +1943,11 @@ func pathScope(path string) (root, scope string) {
 		return ".", ""
 	}
 	root = projectRoot(path)
+	if _, err := os.Stat(path); err != nil {
+		// A --rev path absent from the working tree is scoped from the
+		// current project root.
+		root = projectRoot(".")
+	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return root, ""
@@ -1946,6 +1957,27 @@ func pathScope(path string) (root, scope string) {
 		return root, ""
 	}
 	return root, filepath.ToSlash(rel)
+}
+
+// requirePathAtRevision refuses a --path that exists neither in the working
+// tree nor among the Go files of the --rev graph, so a mistyped path is not
+// answered with an empty result.
+func requirePathAtRevision(g *graph.Graph, path, scope string) error {
+	if queryRev == "" || path == "." {
+		return nil
+	}
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	}
+	if scope != "" {
+		for _, file := range g.Files {
+			name := filepath.ToSlash(file.Path)
+			if name == scope || strings.HasPrefix(name, scope+"/") {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("--path %q is not in the working tree and names no Go file or directory of the --rev %s graph", path, queryRev)
 }
 
 // resultsUnder keeps results whose file is scope or lies below it.
@@ -1980,6 +2012,9 @@ func runQuery(args []string) int {
 	if err != nil {
 		return failCommand("query", err.Error())
 	}
+	if err := requirePathAtRevision(g, path, scope); err != nil {
+		return failCommand("query", err.Error())
+	}
 	results := resultsUnder(search.Query(g, terms), scope)
 	if noTests {
 		results = search.WithoutTestResults(results)
@@ -1995,6 +2030,9 @@ func runStrings(args []string) int {
 	root, scope := pathScope(path)
 	g, err := loadGraphAt(root)
 	if err != nil {
+		return failCommand("strings", err.Error())
+	}
+	if err := requirePathAtRevision(g, path, scope); err != nil {
 		return failCommand("strings", err.Error())
 	}
 	// A stale graph does not list Go files added since the build; search
@@ -2029,13 +2067,25 @@ func runFocus(args []string) int {
 
 func runNode(args []string) int {
 	if len(args) == 0 {
-		return failCommand("node", "usage: gograph node <name>")
+		return failCommand("node", "usage: gograph node <name>...")
 	}
 	g, err := loadGraph(".")
 	if err != nil {
 		return failCommand("node", err.Error())
 	}
-	results := search.Node(g, strings.Join(args, " "))
+	// Each argument is its own selector; names never contain spaces.
+	var results []search.Result
+	var missing []string
+	for _, name := range args {
+		found := search.Node(g, name)
+		if len(found) == 0 {
+			missing = append(missing, name)
+		}
+		results = append(results, found...)
+	}
+	if len(missing) > 0 && len(missing) < len(args) {
+		fmt.Fprintf(os.Stderr, "node: no results for %s\n", strings.Join(missing, ", "))
+	}
 	return printResults("node", strings.Join(args, " "), results, "no results")
 }
 
@@ -2441,11 +2491,18 @@ func runTests(args []string) int {
 		}
 		switch report.Status {
 		case "not_found":
-			fmt.Printf("Product symbol %q was not found. Use gograph identity <name> to resolve its stable ID.\n", term)
-			if len(search.ResolveTestEntries(g, term)) > 0 {
-				fmt.Printf("%s is a test function: gograph tests %s --format go-test prints its run command; gograph coverage %s lists what it exercises.\n", term, term, term)
+			// Name what the selector is when it is not a function or method,
+			// instead of reporting it as missing.
+			switch {
+			case len(search.ResolveTestEntries(g, term)) > 0:
+				fmt.Printf("%s is a test function, not a product symbol: gograph tests %s --format go-test prints its run command; gograph coverage %s lists what it exercises.\n", term, term, term)
+			case len(search.ResolveTestHelpers(g, term, packageName)) > 0:
+				fmt.Printf("%s is a test helper, not a product symbol: gograph tests %s --format go-test selects the tests that call it; gograph callers %s lists them.\n", term, term, term)
+			case len(search.ResolveDeclarations(g, term, packageName)) > 0:
+				printDeclarationTestsHint(g, term, packageName)
+			default:
+				fmt.Printf("Product symbol %q was not found. Use gograph identity <name> to resolve its stable ID.\n", term)
 			}
-			printDeclarationTestsHint(g, term, packageName)
 			return 0
 		case "ambiguous":
 			fmt.Printf("Product symbol %q is ambiguous; retry with a stable ID and, when IDs collide, --package:\n", term)
@@ -2547,6 +2604,19 @@ func runTestSelectionForSymbol(g *graph.Graph, term, packageName, format string,
 				}
 				sort.Strings(candidates)
 				return failCommandf("tests", "%q is ambiguous; retry with a stable ID, a file selector or --package: %s", term, strings.Join(candidates, "; "))
+			}
+			// A test helper selects the tests that reach it.
+			if helpers := search.ResolveTestHelpers(g, term, packageName); len(helpers) == 1 {
+				helper := helpers[0]
+				selection := snapshot.SelectTestsWithin(term, []search.SelectionInput{{StableID: helper.ID, Name: helper.Name, File: helper.File}}, exactOnly, maxDepth)
+				return printTestSelection(selection, format)
+			} else if len(helpers) > 1 {
+				var candidates []string
+				for _, helper := range helpers {
+					candidates = append(candidates, fmt.Sprintf("%s [package=%s] %s:%d selector %s", helper.ID, helper.PackageName, helper.File, helper.Line, search.FileSelector(helper)))
+				}
+				sort.Strings(candidates)
+				return failCommandf("tests", "test helper %q is ambiguous; retry with a file selector or --package: %s", term, strings.Join(candidates, "; "))
 			}
 			if hint := search.FileSelectorHint(g, term); hint != "" {
 				return failCommandf("tests", "product symbol %q was not found; %s", term, hint)
@@ -3954,9 +4024,8 @@ USAGE
 OUTPUT FLAGS
   --json                     Structured JSON for query, validation, version, doctor, and composed-analysis commands.
                              Workspace build/status/query/path/impact also support it.
-                             Other operational commands such as repository build, wiki,
-                             gate, snapshot, plugin installation, and help remain text;
-                             session audit returns its native JSON object.
+                             Repository build, wiki, gate, snapshot, plugin installation and
+                             help stay text; session audit returns its native JSON object.
   --files-only               Flat, deduplicated paths for supported result-list commands;
                              empty results write zero lines.
   --mermaid                  Output visual dependency/call diagrams in Mermaid format.
@@ -3971,17 +4040,13 @@ OUTPUT FLAGS
   --tags <a,b>               Build tags for a query command's freshness check. Without it
                              (and without GOFLAGS -tags) the graph's recorded build tags
                              are used, so a --tags=integration build stays current.
-  --rev <ref>                Read the tree of a Git commit, branch or tag instead of the
-                             working tree. The first query extracts it with git archive
-                             into a cache shared by every worktree of the repository and
-                             builds an AST graph there (working graph's recorded tags unless
-                             --tags/GOFLAGS); later queries reuse it. Not with --uncommitted
-                             or --since. CLI only. Details: gograph help caches
+  --rev <ref>                Read a Git commit, branch or tag instead of the working tree,
+                             extracted once into a cache shared by every worktree (AST graph,
+                             recorded tags unless --tags/GOFLAGS). Not with --uncommitted or
+                             --since. CLI only. Details: gograph help caches
   --no-refresh              Answer from a stale graph (with a warning) instead of
-                             rebuilding it first. By default a graph query rebuilds a
-                             stale graph (changed packages; recorded precision, tags and
-                             excluded dirs) and notes it on stderr. GOGRAPH_NO_REFRESH=1
-                             sets this for every call.
+                             rebuilding it first (changed packages; recorded precision, tags
+                             and excluded dirs). GOGRAPH_NO_REFRESH=1 sets this for every call.
                              Request only one of --json, --files-only, or --mermaid.
   -i, --intention <msg>      Explain the technical rationale for executing the command.
                              MANDATORY for all analytical commands when a session is active,
@@ -3999,9 +4064,8 @@ INDEXING
                              Run after any major code change. Default path: .
                              An unchanged graph (same source, build context and
                              precision) is kept without rewriting; --force rebuilds.
-                             Supports --precise to perform type-checked Class
-                             Hierarchy/SSA enrichment over selected repository package
-                             bodies, without dependency-body call graphs. If enrichment fails, warns,
+                             --precise adds type-checked CHA/SSA enrichment of repository
+                             package bodies, without dependency-body call graphs. If enrichment fails, warns,
                              publishes the AST graph and records precise_fallback, unless
                              a fresh precise artifact from the same sources is retained.
                              Test packages are resolved separately; broken tests record
@@ -4013,11 +4077,10 @@ INDEXING
                              --tags selects a comma-separated tagged build context,
                              replacing GOFLAGS -tags; omission preserves GOFLAGS
                              and notes tags the replaced graph had.
-                             --memory-mode=low prioritizes lower heap use through aggressive GC and
-                             phase-boundary reclamation without changing precision.
-                             --max-memory=<size> (for example 1GiB) adds a
-                             soft Go runtime memory target in low mode. It is not a hard RSS cap;
-                             mapped files and toolchain subprocesses can exceed it.
+                             --memory-mode=low lowers heap use (aggressive GC, phase-boundary
+                             reclamation) without changing precision. --max-memory=<size>
+                             (e.g. 1GiB) sets a soft Go runtime memory target in low mode, not
+                             an RSS cap: mapped files and toolchain subprocesses can exceed it.
                              Artifacts over 512 MiB are rejected before allocation;
                              build reconstructs oversized previous state from source.
                              Inactive build-constrained files, cmd/go wildcard-excluded
@@ -4034,6 +4097,7 @@ INDEXING
                              text and --json report persisted/current, complete/partial,
                              and ast/precise/fallback graph state; --json uses the same exit contract.
                              Agents should run this before structural analysis.
+                             Context changes name the differing inputs.
   stats                      Compact index health summary: schema version, build
                              timestamp, and counts of packages, files, symbols,
                              calls, imports, routes, SQL queries, env reads, and
@@ -4099,9 +4163,8 @@ MACHINE VALIDATION
 INSTALL DIAGNOSTICS
   doctor [--json]            Report installations plus the current repository graph's
                              freshness, analysis mode, capabilities, and diagnostic.
-                             Executable versions are read safely from Go build metadata. Emits
-                             gograph.doctor.v1 with --json and never executes alternate
-                             binaries. Warnings do not make the diagnostic fail.
+                             Reads executable versions from Go build metadata (never runs
+                             them); --json emits gograph.doctor.v1; warnings do not fail it.
 
 CLI / MCP TRANSPORT COVERAGE
   Project server             Every repository query, analysis, and workflow command
@@ -4146,7 +4209,8 @@ SEARCH & NAVIGATION
                              (:id, {id}, *id). A trailing directory argument (., .., or a
                              path with /) or --path selects another repository; a
                              --path file or subdirectory also keeps only results in it.
-                             Terms after -- may start with "-".
+                             Terms after -- may start with "-". Receiver.Method matches those
+                             methods; with --rev, --path may exist only at that revision.
   strings <term...> [--no-tests] [--path DIR|FILE]
                              Search Go string literals in indexed source files, with the
                              enclosing function. Use for raw route strings, URLs, SQL
@@ -4159,7 +4223,7 @@ SEARCH & NAVIGATION
                              Supports --json and --files-only.
   focus <package>           Show all symbols, imports, and call edges for one
                              package. Token-efficient alternative to reading files.
-  node <name>                Show indexed AST metadata for a symbol, package, or file.
+  node <name>...             Show indexed AST metadata for symbols, packages, or files.
                              Constants show their declared value. An exact,
                              case-sensitive name selects only that declaration;
                              substring matching applies only when nothing matches.
@@ -4173,8 +4237,9 @@ SEARCH & NAVIGATION
                              --lines START-END limits each declaration (or path/file.go) to
                              those lines. Stale files are refused. An ambiguous name lists
                              each candidate's exact selector.
-                             A name spelled with the exact letter case wins over names that
-                             differ only by case. A method asked on the wrong receiver names
+                             An exact-case name wins over names differing only by case
+                             (a case-only match gets a // note:); oversize refusals name a
+                             range that fits. A method asked on the wrong receiver names
                              the receivers that declare it. A .go file left out by build
                              constraints is printed from disk (whole, START-END, --lines),
                              unindexed; a name in it is explained (GOOS=<os> or --tags).
@@ -4255,8 +4320,8 @@ INTERFACES & TYPES
                              or composite-literal construction. Use 'literals <type>' when
                              only Foo{...} sites are needed.
                              Run before changing an interface — shows the full consumption blast radius.
-                             A function name (os/exec::Command) has no usage rows; the empty
-                             answer names the gograph callers query that lists its calls.
+                             A function or method has no usage rows; the empty answer says so
+                             and names the gograph callers query that lists its calls.
   usages <Type.Field|Field>  Struct-field uses: declaration plus every read, write, address-of,
                              and keyed-literal site (field_read/field_write/field_address/
                              field_literal), attributed to the declaring struct, so promoted
@@ -4268,7 +4333,7 @@ INTERFACES & TYPES
                              with "/" (internal/app) selects that package path;
                              otherwise it matches package names.
   mocks <interface>          Alias for 'implementers --test-only'. Kept for compatibility.
-  fixtures <pkg>             Find test helper structs and functions in test files.
+  fixtures <pkg|dir>         Find test helper structs and functions in test files.
 
 CODE QUALITY
   check [--config]           Run static policy checks using gograph/checks.json (committable),
@@ -4414,6 +4479,7 @@ CODE QUALITY
   plan <symbol> [--with-context]
                              Generate an operational change plan (callers, tests, risk profile)
                              before editing a symbol. --with-context bundles each inspect-first symbol.
+                             A .go path plans its declarations; tests follow resolved IDs.
   plan --uncommitted [--with-context]
                              Generate a change plan for all currently uncommitted modified symbols.
   review <symbol>            Generate a post-edit final review report for a modified symbol.
@@ -4478,6 +4544,7 @@ EXTRACTION
   errorflow <term> [--no-tests]
                              Trace likely error paths up to entry points (AST heuristic, NO SSA).
                              --no-tests excludes test-file references from related-test collection.
+                             Precise: lists functions referencing an error constant.
   trace <term> [--no-tests]  Alias for errorflow. Kept for compatibility.
   errors [term] [--no-tests] errors.New/fmt.Errorf/sentinel/panic sites mapped to source.
   envs [term]                Every os.Getenv / os.LookupEnv / supported Viper Get* read.
@@ -4502,7 +4569,8 @@ EXTRACTION
                              an anchored -run pattern (gograph.test_selection.v1 with --json);
                              --format go-test prints one runnable go test line per package,
                              with the graph's -tags. A test function name selects that
-                             test. A type, variable or constant selects the tests of the
+                             test; a _test.go helper selects the tests reaching it. A type,
+                             variable or constant selects the tests of the
                              functions that use it (methods, signatures, literals, precise
                              field/variable uses; variables and constants need --precise).
                              A change reaching a main package's main adds its tests that
@@ -4990,7 +5058,7 @@ func runStale(rawArgs []string) int {
 	}
 	fmt.Printf("Graph is STALE (generated: %s).\n", sr.GraphAge)
 	if sr.BuildContextChanged {
-		fmt.Println("  effective Go build context changed")
+		fmt.Println("  effective Go build context changed" + contextChangesSuffix(sr.BuildContextChanges))
 	}
 	if len(sr.ChangedFiles) > 0 {
 		fmt.Printf("  %d selected file(s) changed:\n", len(sr.ChangedFiles))
@@ -6282,55 +6350,7 @@ func runErrorFlowCommand(command string, args []string) int {
 		return PrintJSON(okEnvelope(command, term, payload, payload.Count()))
 	}
 
-	fmt.Printf("ErrorFlow Report for %q\n", term)
-	fmt.Println("==================================================")
-	fmt.Println("⚠️  DISCLAIMER: Likely error path based on static call graph and AST references.")
-	fmt.Println("   Highly useful for navigation, not proof. No SSA/data-flow tracking performed.")
-	fmt.Println("==================================================")
-	fmt.Println()
-
-	if len(report.DefinitionSites) > 0 {
-		fmt.Println("1. Definition Sites:")
-		for _, r := range report.DefinitionSites {
-			fmt.Printf("   - %s (%s:%d) -> %s\n", r.Name, r.File, r.Line, r.Detail)
-		}
-		fmt.Println()
-	}
-
-	if len(report.ReturnSites) > 0 {
-		fmt.Println("2. Return / Wrap / Check Sites:")
-		for _, r := range report.ReturnSites {
-			fmt.Printf("   - %s (%s:%d) -> %s\n", r.Name, r.File, r.Line, r.Detail)
-		}
-		fmt.Println()
-	}
-
-	if len(report.Paths) > 0 {
-		fmt.Println("3. Likely Route / Entrypoint Paths:")
-		for i, p := range report.Paths {
-			confidence := "MEDIUM"
-			if len(report.DefinitionSites) > 0 {
-				confidence = "HIGH"
-			}
-			fmt.Printf("   Path %d [Confidence: %s] (Originates in %s):\n", i+1, confidence, p.Error.Function)
-			for j, step := range p.Path {
-				fmt.Printf("      %d. %s (%s:%d) - %s\n", j+1, step.Name, step.File, step.Line, step.Detail)
-			}
-			fmt.Println()
-		}
-	} else {
-		fmt.Println("3. Likely Route / Entrypoint Paths:\n   - No complete path to an HTTP route or main entrypoint found.")
-		fmt.Println()
-	}
-
-	if len(report.RelatedTests) > 0 {
-		fmt.Println("4. Related Tests:")
-		for _, r := range report.RelatedTests {
-			fmt.Printf("   - %s (%s:%d) -> %s\n", r.Name, r.File, r.Line, r.Detail)
-		}
-		fmt.Println()
-	}
-
+	fmt.Print(report.String())
 	return 0
 }
 
@@ -6373,13 +6393,35 @@ func runUsages(args []string) int {
 	if jsonMode {
 		return PrintJSON(okEnvelope("usages", args[0], results, len(results)))
 	}
-	empty := fmt.Sprintf("No usage sites found for type %q.", args[0])
-	if len(results) == 0 {
-		if spelled, ok := calledFunctionSpelling(g, args[0]); ok {
-			empty += fmt.Sprintf(" %s is a called function, not a type: gograph callers %s lists its call sites.", args[0], shellQuoteArg(spelled))
-		}
+	return printResults("usages", args[0], results, usagesEmptyMessage(g, args[0]))
+}
+
+// usagesEmptyMessage names what the selector resolved to when usages found
+// nothing: usages lists uses of types, fields, variables and constants, so a
+// function or method selector is pointed at callers instead.
+func usagesEmptyMessage(g *graph.Graph, term string) string {
+	kinds := map[graph.SymbolKind]bool{}
+	for _, symbol := range search.FindSymbols(g, term) {
+		kinds[symbol.Kind] = true
 	}
-	return printResults("usages", args[0], results, empty)
+	quoted := shellQuoteArg(term)
+	switch {
+	case kinds[graph.KindFunction] || kinds[graph.KindMethod]:
+		if spelled, ok := calledFunctionSpelling(g, term); ok {
+			quoted = shellQuoteArg(spelled)
+		}
+		return fmt.Sprintf("No usage sites found: %q is a function or method, and usages lists uses of types, fields, variables and constants. gograph callers %s lists its call sites and function-value references.", term, quoted)
+	case kinds[graph.KindConst]:
+		return fmt.Sprintf("No recorded uses of constant %q.", term)
+	case kinds[graph.KindVar]:
+		return fmt.Sprintf("No recorded uses of variable %q.", term)
+	case len(kinds) > 0:
+		return fmt.Sprintf("No usage sites found for type %q.", term)
+	}
+	if spelled, ok := calledFunctionSpelling(g, term); ok {
+		return fmt.Sprintf("No usage sites found: %q is a called function, not a type. gograph callers %s lists its call sites.", term, shellQuoteArg(spelled))
+	}
+	return fmt.Sprintf("No usage sites found: no declaration matches %q; gograph query %s finds similar names.", term, quoted)
 }
 
 // unindexedGoFile explains a .go file selector (optionally with :LINE or

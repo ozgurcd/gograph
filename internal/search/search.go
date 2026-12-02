@@ -124,6 +124,8 @@ func Query(g *graph.Graph, terms []string) []Result {
 		for _, term := range terms {
 			if matched, qualified := qualifiedSymbolMatch(s, term); qualified && matched {
 				score++
+			} else if dottedSymbolMatch(s, term) {
+				score++
 			}
 		}
 		if score > 0 {
@@ -1173,7 +1175,27 @@ func Source(g *graph.Graph, rootDir, symbolName string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return sourceBlocks(g, rootDir, symbolName, targets)
+	out, err := sourceBlocks(g, rootDir, symbolName, targets)
+	if err == nil && len(targets) == 1 {
+		if note := caseMatchNote(symbolName, targets[0]); note != "" {
+			out = note + "\n" + out
+		}
+	}
+	return out, err
+}
+
+// caseMatchNote says so when a selector matched a declaration whose name
+// differs only in letter case, since Go names are case-sensitive and the
+// caller may have meant a different, nonexistent declaration.
+func caseMatchNote(selector string, target graph.SymbolNode) string {
+	name := strings.TrimSpace(selector)
+	if position := strings.LastIndexAny(name, ":."); position >= 0 {
+		name = name[position+1:]
+	}
+	if name == "" || name == target.Name || !strings.EqualFold(name, target.Name) {
+		return ""
+	}
+	return fmt.Sprintf("// note: no declaration is named %s; showing %s, whose name differs only in letter case", name, target.Name)
 }
 
 // sourceTargets resolves the declarations a source selector names, preferring
@@ -1307,9 +1329,28 @@ func sourceBlocks(g *graph.Graph, rootDir, symbolName string, targets []graph.Sy
 	code := strings.Join(results, "\n\n---\n\n")
 	const maxSourceBytes = 64 * 1024
 	if len(code) > maxSourceBytes {
-		return "", fmt.Errorf("source for %q is %d bytes, exceeding the %d byte budget", symbolName, len(code), maxSourceBytes)
+		return "", fmt.Errorf("source for %q is %d bytes, exceeding the %d byte budget%s", symbolName, len(code), maxSourceBytes, oversizeSourceHint(targets, len(code), maxSourceBytes))
 	}
 	return code, nil
+}
+
+// oversizeSourceHint names the declaration's span and a first line range that
+// fits the budget, so an oversized declaration can be read in parts.
+func oversizeSourceHint(targets []graph.SymbolNode, size, budget int) string {
+	if len(targets) != 1 {
+		return "; select one declaration (file.go:Name) or read a range with gograph source FILE:START-END"
+	}
+	target := targets[0]
+	lines := target.EndLine - target.Line + 1
+	if lines <= 1 || size <= 0 {
+		return ""
+	}
+	perChunk := lines * budget * 9 / 10 / size
+	if perChunk < 1 {
+		perChunk = 1
+	}
+	end := target.Line + perChunk - 1
+	return fmt.Sprintf("; it spans %s:%d-%d (%d lines); read it in ranges, starting with gograph source %s:%d-%d", target.File, target.Line, target.EndLine, lines, target.File, target.Line, end)
 }
 
 // Orphans finds functions and methods that are never explicitly called in the codebase.
@@ -1772,9 +1813,17 @@ func Tests(g *graph.Graph, term string) []Result {
 	var results []Result
 	seen := make(map[string]bool)
 	for _, te := range g.TestEdges {
-		unresolvedMatch := selected != nil && te.TargetSymbolID == "" &&
-			selected.rawCallMayTarget(graph.CallEdge{CalleeRaw: te.Target, QualifierType: te.QualifierType, File: te.File}, "", selectedSymbol)
-		if unresolvedMatch || matchTestTarget(te.Target, te.TestFunc, term) || te.TargetSymbolID != "" && matchTestTarget(te.TargetSymbolID, te.TestFunc, term) {
+		var matched bool
+		if selected != nil {
+			// A resolved declaration matches its own stable ID and unresolved
+			// calls that can name it; substring matches on test or target
+			// names would add unrelated tests (TestStoreRead for Manager.Read).
+			matched = te.TargetSymbolID == term || te.TargetSymbolID == "" &&
+				selected.rawCallMayTarget(graph.CallEdge{CalleeRaw: te.Target, QualifierType: te.QualifierType, File: te.File}, "", selectedSymbol)
+		} else {
+			matched = matchTestTarget(te.Target, te.TestFunc, term) || te.TargetSymbolID != "" && matchTestTarget(te.TargetSymbolID, te.TestFunc, term)
+		}
+		if matched {
 			key := fmt.Sprintf("%s|%s|%s", te.TestFunc, te.Target, te.TargetSymbolID)
 			if seen[key] {
 				continue
@@ -1982,13 +2031,15 @@ func Mocks(g *graph.Graph, interfaceName string) []Result {
 // Fixtures finds test helper types and factory functions in test files for a package.
 func Fixtures(g *graph.Graph, pkgName string) []Result {
 	var results []Result
-	nl := strings.ToLower(pkgName)
+	// A package name matches by substring; a path (internal/app or an
+	// import path) matches that package's directory or import path.
+	inPackage := globalsPackageMatcher(pkgName)
 
 	for _, s := range g.Symbols {
 		if !isTestFile(s.File) {
 			continue
 		}
-		if !strings.Contains(strings.ToLower(s.PackageName), nl) {
+		if !inPackage(s) {
 			continue
 		}
 		if strings.HasPrefix(s.Name, "Test") || strings.HasPrefix(s.Name, "Benchmark") || strings.HasPrefix(s.Name, "Example") {
@@ -2292,4 +2343,26 @@ func indexedFileDigest(g *graph.Graph, path string) string {
 		}
 	}
 	return ""
+}
+
+// dottedSymbolMatch reports whether a Receiver.Method or package.Name query
+// names s, ignoring case like the rest of query: Config.Validate matches the
+// Validate methods of every Config type and main.main matches package main's
+// main function.
+func dottedSymbolMatch(s graph.SymbolNode, term string) bool {
+	if strings.ContainsAny(term, "/:") {
+		return false
+	}
+	qualifier, name, ok := strings.Cut(term, ".")
+	qualifier = strings.Trim(qualifier, "(*)")
+	if !ok || qualifier == "" || name == "" || strings.Contains(name, ".") {
+		return false
+	}
+	if !strings.EqualFold(s.Name, name) {
+		return false
+	}
+	if s.Receiver != "" {
+		return strings.EqualFold(receiverBaseName(s.Receiver), qualifier)
+	}
+	return strings.EqualFold(s.PackageName, qualifier)
 }

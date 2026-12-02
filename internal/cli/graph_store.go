@@ -185,6 +185,7 @@ func loadStoredGraph(store *graphstore.Store, key, absRoot string, ast *graph.Gr
 	// location-bound context so freshness is judged against this checkout.
 	stored.Root = absRoot
 	stored.Build.BuildContextFingerprint = ast.Build.BuildContextFingerprint
+	stored.Build.BuildContextInputs = ast.Build.BuildContextInputs
 	stored.Build.Selection = ast.Build.Selection
 	if search.StaleWithConfig(&stored, absRoot, config).IsStale {
 		return nil, false

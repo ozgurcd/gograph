@@ -1,6 +1,7 @@
 package search
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -461,6 +462,10 @@ type StaleResult struct {
 	NewestSourceFile    string   `json:"newest_source_file,omitempty"`
 	ChangedFiles        []string `json:"changed_files"`
 	BuildContextChanged bool     `json:"build_context_changed"`
+	// BuildContextChanges names the build-context inputs that differ, as
+	// "NAME was <graph value>, now <current value>". Empty when the graph predates
+	// recorded inputs or only module ignore directives changed.
+	BuildContextChanges []string `json:"build_context_changes,omitempty"`
 }
 
 // ChangeCount returns the number of independent stale signals represented by
@@ -504,8 +509,10 @@ func Stale(g *graph.Graph, root string) StaleResult {
 	if g != nil && g.Build != nil && g.Build.Selection != nil && len(g.Build.Selection.ExcludeDirs) > 0 {
 		return staleWithRecordedExclusions(g, root)
 	}
-	files, buildContextFingerprint, _ := scanner.WalkWithFingerprint(root)
-	return staleWithSelection(g, root, files, buildContextFingerprint)
+	// Same selection as scanner.WalkWithFingerprint; StaleWithConfig also
+	// names the build-context inputs that changed.
+	config, _ := buildctx.ResolveOrDefault(context.Background(), root)
+	return StaleWithConfig(g, root, config)
 }
 
 // StaleWithConfig compares a graph with source selected by an already-resolved
@@ -514,7 +521,34 @@ func Stale(g *graph.Graph, root string) StaleResult {
 // back to the process's ambient GOFLAGS.
 func StaleWithConfig(g *graph.Graph, root string, config buildctx.Config) StaleResult {
 	files, buildContextFingerprint, _ := scanner.WalkWithConfigAndFingerprint(root, config)
-	return staleWithSelection(g, root, files, buildContextFingerprint)
+	result := staleWithSelection(g, root, files, buildContextFingerprint)
+	if result.BuildContextChanged && g.Build != nil {
+		result.BuildContextChanges = BuildContextChanges(g.Build.BuildContextInputs, config.FingerprintInputs())
+	}
+	return result
+}
+
+// BuildContextChanges lists the inputs whose values differ between a graph's
+// recorded build context and the current one, sorted by name.
+func BuildContextChanges(recorded, current map[string]string) []string {
+	if len(recorded) == 0 {
+		return nil
+	}
+	var changes []string
+	for name, now := range current {
+		if before, ok := recorded[name]; ok && before != now {
+			changes = append(changes, fmt.Sprintf("%s was %s, now %s", name, displayContextValue(before), displayContextValue(now)))
+		}
+	}
+	sort.Strings(changes)
+	return changes
+}
+
+func displayContextValue(value string) string {
+	if value == "" {
+		return "(empty)"
+	}
+	return value
 }
 
 func staleWithSelection(g *graph.Graph, root string, files []string, buildContextFingerprint string) StaleResult {
@@ -663,25 +697,24 @@ func severity(methodCount, fieldCount, outgoingCalls int, p GodObjectParams) (st
 // and returns them sorted by severity score descending.
 // Results are best-effort: only structs visible in the AST are considered.
 func GodObjects(g *graph.Graph, p GodObjectParams) []GodObjectCandidate {
-	// 1. Count methods per receiver name.
+	// 1. Count methods per receiver type. Keys are "pkg::Type" so same-named
+	//    types in different packages stay separate, and pointer and value
+	//    receivers count toward the same type.
 	methodCount := make(map[string]int)
 	for _, s := range g.Symbols {
-		if s.Kind == graph.KindMethod && s.Receiver != "" {
-			methodCount[s.Receiver]++
+		if s.Kind != graph.KindMethod || s.Receiver == "" {
+			continue
+		}
+		if key, ok := receiverOwnerKey(s.ID); ok {
+			methodCount[key]++
 		}
 	}
 
-	// 2. Count total outgoing calls per receiver (sum across all its methods).
-	//    CallerName for methods is typically "(ReceiverType).MethodName".
+	// 2. Count total outgoing calls per receiver type (sum across its methods).
 	outgoingCalls := make(map[string]int)
 	for _, c := range sourceCallSites(g.Calls) {
-		// Strip "(ReceiverType)." prefix to get receiver name.
-		if strings.HasPrefix(c.CallerName, "(") {
-			end := strings.Index(c.CallerName, ")")
-			if end > 1 {
-				receiver := c.CallerName[1:end]
-				outgoingCalls[receiver]++
-			}
+		if key, ok := receiverOwnerKey(c.CallerSymbolID); ok {
+			outgoingCalls[key]++
 		}
 	}
 
@@ -691,9 +724,9 @@ func GodObjects(g *graph.Graph, p GodObjectParams) []GodObjectCandidate {
 		if s.Kind != graph.KindStruct {
 			continue
 		}
-		mc := methodCount[s.Name]
+		mc := methodCount[s.ID]
 		fc := len(s.StructFields)
-		oc := outgoingCalls[s.Name]
+		oc := outgoingCalls[s.ID]
 
 		// Must exceed at least one threshold to be considered.
 		exceeds := (p.MinMethods > 0 && mc > p.MinMethods) ||
@@ -751,4 +784,23 @@ func pathBareCallerName(name string) string {
 		return name[position+1:]
 	}
 	return name
+}
+
+// receiverOwnerKey maps a method's stable ID, "pkg::(*T).M" or "pkg::(T).M",
+// to its receiver type's stable ID "pkg::T". Generic type parameters are
+// dropped. It reports false for IDs that do not name a method.
+func receiverOwnerKey(id string) (string, bool) {
+	pkg, rest, ok := strings.Cut(id, "::")
+	if !ok || !strings.HasPrefix(rest, "(") {
+		return "", false
+	}
+	end := strings.Index(rest, ")")
+	if end <= 1 {
+		return "", false
+	}
+	receiver := receiverBaseName(rest[1:end])
+	if receiver == "" {
+		return "", false
+	}
+	return pkg + "::" + receiver, true
 }

@@ -446,7 +446,7 @@ func FindMostRecentSessionIDAt(root string) (string, error) {
 func (s *sessionStore) findMostRecentSessionID() (string, error) {
 	files, err := s.files.ReadDirectory(relSessionsDir)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("no sessions directory exists yet")
+		return "", fmt.Errorf("no session has been created in this repository yet (gograph session create starts one)")
 	}
 	if err != nil {
 		return "", fmt.Errorf("read sessions directory: %w", err)
@@ -958,6 +958,9 @@ func (s *sessionStore) auditSessionIDs(selector string) ([]string, error) {
 		return nil, err
 	}
 	files, err := s.files.ReadDirectory(relSessionsDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("no session matches %q: no session has been created in this repository yet (gograph session create starts one)", selector)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read sessions directory: %w", err)
 	}

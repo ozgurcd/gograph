@@ -61,6 +61,10 @@ code, not the excluded trees. Rebuild without the flag to restore the full
 selection. Excluded source edits alone do not invalidate the selected graph;
 as with other unindexed dependencies, rebuild after modifying an excluded package
 that included code imports. Required module/build metadata remains fingerprinted.
+The inputs behind the build-context fingerprint (GOOS, GOARCH, cgo, GOROOT,
+GOPATH, tags, exclusions, module root) are also recorded in
+`build.build_context_inputs`, so `stale` and the stale-graph warning name the
+inputs that changed (`GOPATH was /home/a/go, now /tmp/b/go`).
 
 CLI queries and ordinary `stale` checks describe the persisted selection. A
 CLI query that finds the graph stale rebuilds it with that selection (and its

@@ -80,6 +80,8 @@ Packaged and generated registrations keep refresh persistence off by default.
 4. **Before editing any Go symbol**, invoke `gograph_plan` with
    `symbol=<symbol>`. The plan returns callers, tests connected to the symbol,
    and a blast-radius estimate. Edit decisions should reference the plan.
+   `symbol` may be a Go file path, which plans every declaration in it; tests
+   are those reaching the resolved declarations, not tests that share a name.
 5. **To understand a function or method**, invoke `gograph_context` with
    `symbol=<symbol>`. This single call combines node + source + callers +
    callees + statically mapped tests; inspect source or `gopls` when the
@@ -93,7 +95,7 @@ Packaged and generated registrations keep refresh persistence off by default.
    and run only the per-package `go test -run` commands it returns; add
    `max_depth=3` (`--max-depth 3`) to keep nearby tests when the selection is
    broad, and `exact_only=true` to drop dynamic-dispatch paths. For one symbol
-   use `symbol=<symbol>` with `select=true`, or `transitive=true` to list
+   use `symbol=<symbol>` with `select=true` (a test helper in a `_test.go` file selects the tests that reach it), or `transitive=true` to list
    reaching tests in bounded pages. CLI `gograph tests --uncommitted
    --skip-passed --run` also skips tests that already passed on identical
    inputs (`gograph help test-memory`). Still run the repository's required

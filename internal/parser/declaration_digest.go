@@ -52,3 +52,42 @@ func declarationDigest(fset *token.FileSet, node ast.Node) string {
 	}
 	return graph.SourceDigest(tokens.Bytes())
 }
+
+// constDeclarationDigest fingerprints one constant spec of a group. A spec
+// with no type and no values repeats the previous spec's type and values, and
+// a value that mentions iota depends on the spec's index. Those inputs are
+// part of the digest; unrelated siblings are not, so adding or editing another
+// constant in the same group leaves this constant's digest unchanged.
+func constDeclarationDigest(fset *token.FileSet, spec, previous *ast.ValueSpec, iota int) string {
+	own := declarationDigest(fset, spec)
+	if own == "" {
+		return ""
+	}
+	parts := "spec:" + own
+	source := spec
+	if len(spec.Values) == 0 && spec.Type == nil && previous != nil {
+		repeated := declarationDigest(fset, previous)
+		if repeated == "" {
+			return ""
+		}
+		parts += ";repeats:" + repeated
+		source = previous
+	}
+	if valuesUseIota(source.Values) {
+		parts += fmt.Sprintf(";iota:%d", iota)
+	}
+	return graph.SourceDigest([]byte(parts))
+}
+
+func valuesUseIota(values []ast.Expr) bool {
+	found := false
+	for _, value := range values {
+		ast.Inspect(value, func(node ast.Node) bool {
+			if ident, ok := node.(*ast.Ident); ok && ident.Name == "iota" {
+				found = true
+			}
+			return !found
+		})
+	}
+	return found
+}

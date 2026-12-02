@@ -1,5 +1,27 @@
 # Release Notes
 
+## Unreleased
+
+Fixed:
+
+- `gograph godobj` (and the god-object counts in `summary`, `snapshot`, wiki hotspots and MCP `gograph_godobj`) counts methods and outgoing calls per declared type: same-named types in different packages no longer share one count, and pointer-receiver methods are counted (a type with only `*T` methods used to show 0 methods).
+- Adding or editing one constant of a grouped `const (...)` block no longer marks its unchanged siblings as modified in `tests --uncommitted`/`--since`, `review` and `changes`. A constant's declaration digest now covers its own spec, the spec it repeats, and its iota index, so inserting an earlier iota sibling still marks the constants whose values shift. Rebuild the index to refresh stored digests.
+- `gograph plan path/file.go` (or a unique base name; MCP `gograph_plan`) plans every declaration in that file instead of printing an empty plan.
+- `gograph plan Read` and direct `gograph tests <symbol>` attribute tests to the declarations the selector resolves to: a selector that resolves to one declaration lists only tests whose recorded target is that declaration (or an unresolved call that can name it), and `plan` with a name shared by several methods no longer adds tests whose names or targets merely contain the name (`TestStoreRead` for `Manager.Read`). Plan test files are sorted.
+- `gograph tests <test helper> --format go-test` (MCP `select=true`) selects the tests that reach a non-test function in a `_test.go` file; it used to fail with "product symbol not found". Without `--format`, `tests` names a test function, test helper, type, variable or constant instead of reporting it missing alongside a contradicting hint.
+- `gograph fixtures internal/app` (a directory or import path, MCP `package`) finds the package's helpers; only a package name used to match.
+- `gograph --rev <ref> query|strings --path P` accepts a path that exists only at that revision and checks it against the revision's graph; a path present in neither is refused.
+- Function values that leave a function through `return`, a local `var x = f` or a channel send are recorded as references, like assignments and call arguments: `return launcher{start: startWeb}` now gives `startWeb` a caller, and tests that reach it through the value are selected.
+- `gograph usages <function|method|constant>` says what the name is when nothing is found (a function points at `callers`, a constant or variable has no recorded uses, or no declaration matches) instead of "No usage sites found for type".
+- `gograph node A B` looks up each name; several names used to be joined into one search that matched nothing. Names without a match are listed on stderr.
+- `gograph query Config.Validate` (also `(*Manager).Run`, `pkg.Name`) matches that receiver's methods or that package's declaration.
+- `gograph source` notes when it shows a declaration whose name differs from the selector only in letter case (`newlauncher` showing `newLauncher`).
+- `gograph stale` and the stale-graph warning name the build-context inputs that changed (`GOPATH was /home/a/go, now /tmp/b/go`, `GOOS was darwin, now linux`); JSON adds `build_context_changes`. Graphs now record `build.build_context_inputs`; graphs built earlier report only the change until rebuilt.
+- `gograph source` refuses an oversized declaration with its span and a first `file.go:START-END` range that fits the 64 KiB budget.
+- `gograph errorflow <ErrorConstant>` (MCP `gograph_errorflow`, `trace`) lists, on a precise index, every function that references the named constant or variable as a reference site and path start, and tests that reference it as related tests; an AST-only index says it records no such references. Paths now reach `main` entry points, and report sections are numbered in order.
+- `gograph session audit` in a repository with no sessions says that none was created yet and names `gograph session create`, instead of a raw file-system error.
+- A precise package-loading failure names each error's position (`main.go:3:8: example.com/app: ...`). When an import's files declare another package name (`"golang.org/x/sys/unix" imported as agy`), the warning names the directory those files came from (the repository, its vendor directory, the module cache or elsewhere), the module and any replacement, whether the analyzed tree is a `--rev` tree, and the loader's `GOMODCACHE`, `GOFLAGS`, `GOWORK`, `GOOS` and `GOARCH`. Such errors come from the environment, not from gograph's caches.
+
 ## v1.7.31 — 2026-12-01
 
 New:

@@ -904,8 +904,9 @@ func extractGenDecl(fset *token.FileSet, d *ast.GenDecl, relPath, pkgName, pkgIm
 						Doc:               strings.TrimSpace(doc),
 					}
 					if d.Tok == token.CONST {
-						// iota and omitted expressions depend on the enclosing group.
-						sym.DeclarationDigest = declarationDigest(fset, d)
+						// iota and omitted expressions depend on the enclosing group,
+						// but only through the repeated spec and the iota index.
+						sym.DeclarationDigest = constDeclarationDigest(fset, vs, previousConst, specIndex)
 						sym.Value = constValue(vs, previousConst, nameIndex, specIndex)
 					}
 					result.Symbols = append(result.Symbols, sym)
@@ -1395,6 +1396,50 @@ func extractFuncDecl(fset *token.FileSet, d *ast.FuncDecl, relPath, pkgName, pkg
 					Column:         callPos.Column,
 					Potential:      true,
 				})
+			}
+			return true
+		})
+
+		// Function values that leave the function through a return value,
+		// a local var initializer or a channel send are invoked later by
+		// another code path, like the assignment and argument forms below
+		// and above:
+		//   return launcher{start: startWeb}
+		//   var handler = h.method
+		//   ready <- onReady
+		// Each value is keyed at its own expression position; precise
+		// enrichment (collectValueRefs) uses the same coordinates.
+		ast.Inspect(d.Body, func(n ast.Node) bool {
+			var values []ast.Expr
+			switch statement := n.(type) {
+			case *ast.ReturnStmt:
+				values = statement.Results
+			case *ast.ValueSpec:
+				values = statement.Values
+			case *ast.SendStmt:
+				values = []ast.Expr{statement.Value}
+			default:
+				return true
+			}
+			for _, value := range values {
+				if _, isCall := value.(*ast.CallExpr); isCall {
+					// Arguments of a call already produce edges at the call.
+					continue
+				}
+				var refs []string
+				collectFuncRefs(value, &refs)
+				valuePos := fset.Position(value.Pos())
+				for _, ref := range refs {
+					result.Calls = append(result.Calls, graph.CallEdge{
+						CallerSymbolID: sym.ID,
+						CallerName:     callerName,
+						CalleeRaw:      ref,
+						File:           relPath,
+						Line:           valuePos.Line,
+						Column:         valuePos.Column,
+						Potential:      true,
+					})
+				}
 			}
 			return true
 		})
