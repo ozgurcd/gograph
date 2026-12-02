@@ -339,6 +339,9 @@ func (snapshot *Snapshot) Coverage(query, packageName string, exactOnly bool) Co
 				enqueue(coverageState{id: edge.CalleeSymbolID, resolution: resolution, depth: state.depth + 1, parent: state.id})
 				continue
 			}
+			if edge.Resolution == graph.CallResolutionFuncValue {
+				continue
+			}
 			for _, id := range snapshot.unresolvedTargets().receiverTargetIDs(edge.CalleeRaw, symbols[state.id].PackageName, edge.QualifierType, edge.File) {
 				enqueue(coverageState{id: id, resolution: "possible", depth: state.depth + 1, parent: state.id})
 			}
@@ -521,7 +524,7 @@ func reverseAttributionPath(best map[string]reverseAttributionState, tests map[s
 }
 
 func isTestEntrySymbol(symbol graph.SymbolNode) bool {
-	if symbol.Kind != graph.KindFunction || !isTestFile(symbol.File) {
+	if symbol.Kind != graph.KindFunction || !isTestFile(symbol.File) || isTestMainSymbol(symbol) {
 		return false
 	}
 	return isGoTestEntryName(symbol.Name, "Test") ||
@@ -593,6 +596,7 @@ func buildAttributionGraph(g *graph.Graph) attributionGraphData {
 		seen[key] = struct{}{}
 		links = append(links, attributionLink{from: from, to: to, resolution: resolution})
 	}
+	addPackageVariableLinks(g, symbols, testsBySite, add)
 
 	for _, call := range g.Calls {
 		if call.CallerSymbolID == "" {
@@ -607,6 +611,10 @@ func buildAttributionGraph(g *graph.Graph) attributionGraphData {
 			for _, from := range fromIDs {
 				add(from, call.CalleeSymbolID, resolution)
 			}
+			continue
+		}
+		if call.Resolution == graph.CallResolutionFuncValue {
+			// A function-value call names no declaration.
 			continue
 		}
 		for _, from := range fromIDs {
@@ -1040,4 +1048,12 @@ func ResolveTestHelpers(g *graph.Graph, term, packageName string) []graph.Symbol
 		}
 	}
 	return nil
+}
+
+// isTestMainSymbol reports whether symbol is a package's TestMain(*testing.M):
+// the test binary's entry point, not a test that -run can select. A change to
+// it affects every test of its package.
+func isTestMainSymbol(symbol graph.SymbolNode) bool {
+	return symbol.Kind == graph.KindFunction && symbol.Name == "TestMain" && isTestFile(symbol.File) &&
+		(symbol.Signature == "" || strings.Contains(symbol.Signature, "testing.M"))
 }

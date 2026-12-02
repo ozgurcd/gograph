@@ -162,13 +162,27 @@ func TestBuildContextMatchesPrecisePackageLoading(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, inactive := range []string{"HiddenDotSentinel", "HiddenUnderscoreSentinel", "HiddenTestdataSentinel", "TestInactive"} {
-		if strings.Contains(string(encoded), inactive) {
-			t.Fatalf("inactive symbol %q leaked into precise graph", inactive)
+	for _, hidden := range []string{"HiddenDotSentinel", "HiddenUnderscoreSentinel", "HiddenTestdataSentinel"} {
+		if strings.Contains(string(encoded), hidden) {
+			t.Fatalf("hidden directory symbol %q leaked into precise graph", hidden)
 		}
 	}
 	if !strings.Contains(string(encoded), "TestActive") {
 		t.Fatal("active constrained test symbol was not indexed")
+	}
+	// A constraint-excluded declaration is kept only in InactiveFiles: never
+	// a symbol of the build context.
+	for _, symbol := range g.Symbols {
+		if symbol.Name == "TestInactive" {
+			t.Fatalf("inactive symbol leaked into the active symbols: %+v", symbol)
+		}
+	}
+	inactive := map[string]string{}
+	for _, file := range g.InactiveFiles {
+		inactive[filepath.Base(file.Path)] = file.Constraint
+	}
+	if inactive["inactive_test.go"] != "issue30_inactive" || inactive["platform_windows.go"] != "windows" {
+		t.Fatalf("constraint-excluded files are recorded with their constraint: %+v", inactive)
 	}
 }
 

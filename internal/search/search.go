@@ -142,6 +142,24 @@ func Query(g *graph.Graph, terms []string) []Result {
 			}
 		}
 	}
+	for _, subtest := range subtestMatches(g, terms) {
+		add(subtest)
+	}
+	// Declarations of files the build context leaves out are found by name
+	// and labelled; they are never in the call graph.
+	for _, file := range g.InactiveFiles {
+		for _, s := range file.Symbols {
+			score := match(s.Name) + match(s.Receiver)
+			for _, term := range terms {
+				if matched, qualified := qualifiedSymbolMatch(s, term); qualified && matched {
+					score++
+				}
+			}
+			if score > 0 {
+				add(inactiveResult(s, file))
+			}
+		}
+	}
 	for _, imp := range g.Imports {
 		if match(imp.ImportPath) > 0 {
 			add(Result{Kind: "import", Name: imp.ImportPath, File: imp.FromFile, Detail: "imported by " + imp.FromPackage, Score: 1})
@@ -1173,11 +1191,22 @@ func Source(g *graph.Graph, rootDir, symbolName string) (string, error) {
 	}
 	targets, err := sourceTargetsOrField(g, rootDir, symbolName)
 	if err != nil {
+		if len(targets) == 0 {
+			// Not declared in the build context: a file it excludes may.
+			if out, ok, inactiveErr := InactiveSource(g, rootDir, symbolName); ok {
+				return out, inactiveErr
+			}
+		}
 		return "", err
 	}
 	out, err := sourceBlocks(g, rootDir, symbolName, targets)
 	if err == nil && len(targets) == 1 {
 		if note := caseMatchNote(symbolName, targets[0]); note != "" {
+			out = note + "\n" + out
+		}
+	}
+	if err == nil {
+		if note := InactiveVariantsNote(g, symbolName); note != "" {
 			out = note + "\n" + out
 		}
 	}
@@ -1221,6 +1250,16 @@ func sourceTargetsOrField(g *graph.Graph, rootDir, symbolName string) ([]graph.S
 }
 
 func sourceTargets(g *graph.Graph, symbolName string) ([]graph.SymbolNode, error) {
+	targets, err := sourceCandidates(g, symbolName)
+	if err != nil {
+		return nil, err
+	}
+	return singleSourceTarget(g, symbolName, targets)
+}
+
+// sourceCandidates returns the declarations a source name selects, narrowed
+// to exact and same-case matches, before any ambiguity check.
+func sourceCandidates(g *graph.Graph, symbolName string) ([]graph.SymbolNode, error) {
 	if err := validateQualifiedSelector(symbolName); err != nil {
 		return nil, err
 	}
@@ -1248,7 +1287,12 @@ func sourceTargets(g *graph.Graph, symbolName string) ([]graph.SymbolNode, error
 			targets = sameCase
 		}
 	}
+	return targets, nil
+}
 
+// singleSourceTarget fails with a hint when targets is empty and with the
+// candidate selectors when it holds more than one declaration.
+func singleSourceTarget(g *graph.Graph, symbolName string, targets []graph.SymbolNode) ([]graph.SymbolNode, error) {
 	if len(targets) == 0 {
 		if strings.HasSuffix(symbolName, ".go") {
 			return nil, fmt.Errorf("no indexed file is named or located at %s; use the repository-relative path (gograph query <declaration> prints it)", symbolName)

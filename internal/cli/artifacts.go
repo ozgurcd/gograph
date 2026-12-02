@@ -95,41 +95,32 @@ func publishGraphArtifactsWithFreshnessContext(parent context.Context, root stri
 	if err := validateArtifactLock(lockPath); err != nil {
 		return graphPublication{}, err
 	}
-	lock := flock.New(lockPath, flock.SetPermissions(0o640))
-	ctx, cancel := context.WithTimeout(parent, artifactLockTimeout)
-	defer cancel()
-	locked, lockErr := lock.TryLockContext(ctx, artifactLockRetry)
-	if lockErr != nil {
-		return graphPublication{}, fmt.Errorf("acquiring artifact publication lock: %w", lockErr)
-	}
-	if !locked {
-		return graphPublication{}, fmt.Errorf("acquiring artifact publication lock: %w", ctx.Err())
-	}
-	defer func() {
-		if unlockErr := lock.Unlock(); unlockErr != nil && err == nil {
-			err = fmt.Errorf("releasing artifact publication lock: %w", unlockErr)
-		}
-	}()
 
+	// Everything that scales with the graph (loading the previous graph,
+	// its baseline, rendering and staging the reports) runs before the
+	// publication lock, so concurrent publishers (CLI builds, MCP refreshes)
+	// hold it only to re-check freshness and rename the staged files.
 	if stale := freshness(candidate, absRoot); stale.IsStale {
 		return graphPublication{}, fmt.Errorf("refusing to publish stale graph (%d freshness changes)", stale.ChangeCount())
 	}
-
-	previous, loadErr := loadGraph(absRoot)
-	if loadErr != nil {
-		previous = nil
-	}
-	if previous != nil && !freshness(previous, absRoot).IsStale {
+	keepPrevious := func(previous *graph.Graph) bool {
+		if previous == nil || freshness(previous, absRoot).IsStale {
+			return false
+		}
 		quality := compareGraphPublicationQuality(previous, candidate)
 		keepForRefresh := mode == refreshArtifactPublication && quality >= 0
 		keepPreciseAfterFailedManualRetry := mode == manualArtifactPublication &&
 			previous.Build.EffectivePrecision() == graph.PrecisionPrecise &&
 			candidate.Build.EffectivePrecision() == graph.PrecisionFallback
-		if keepForRefresh || keepPreciseAfterFailedManualRetry {
-			return graphPublication{Graph: previous}, nil
-		}
+		return keepForRefresh || keepPreciseAfterFailedManualRetry
 	}
-
+	previous, loadErr := loadGraph(absRoot)
+	if loadErr != nil {
+		previous = nil
+	}
+	if keepPrevious(previous) {
+		return graphPublication{Graph: previous}, nil
+	}
 	candidate.Baseline = graphBaseline(previous)
 	if err := parent.Err(); err != nil {
 		return graphPublication{}, err
@@ -147,10 +138,38 @@ func publishGraphArtifactsWithFreshnessContext(parent context.Context, root stri
 	}
 	defer cleanupStagedArtifacts(staged)
 
+	lock := flock.New(lockPath, flock.SetPermissions(0o640))
+	ctx, cancel := context.WithTimeout(parent, artifactLockTimeout)
+	defer cancel()
+	locked, lockErr := lock.TryLockContext(ctx, artifactLockRetry)
+	if lockErr != nil {
+		return graphPublication{}, fmt.Errorf("acquiring artifact publication lock: %w", lockErr)
+	}
+	if !locked {
+		return graphPublication{}, fmt.Errorf("acquiring artifact publication lock: another gograph process held %s for over %s (a build or MCP refresh publishing this checkout): %w", lockPath, artifactLockTimeout, ctx.Err())
+	}
+	defer func() {
+		if unlockErr := lock.Unlock(); unlockErr != nil && err == nil {
+			err = fmt.Errorf("releasing artifact publication lock: %w", unlockErr)
+		}
+	}()
+
 	// Sources can change while reports are rendered and staged. Do not make a
 	// known-stale candidate visible; the caller can rebuild and retry.
 	if stale := freshness(candidate, absRoot); stale.IsStale {
 		return graphPublication{}, fmt.Errorf("source changed while staging graph artifacts (%d freshness changes)", stale.ChangeCount())
+	}
+	// Another publisher may have committed while this one rendered. The meta
+	// sidecar says so cheaply; only then is the published graph read again
+	// and the keep-or-replace decision repeated.
+	if publishedGraphChanged(absRoot, previous) {
+		current, currentErr := loadGraph(absRoot)
+		if currentErr != nil {
+			current = nil
+		}
+		if keepPrevious(current) {
+			return graphPublication{Graph: current}, nil
+		}
 	}
 	// Once the commit starts, finish the artifact set. Cancellation must not
 	// intentionally leave only a prefix of the staged set installed.
@@ -366,4 +385,17 @@ func writeJSON(path string, v any) error {
 		return err
 	}
 	return syncDirectory(filepath.Dir(path))
+}
+
+// publishedGraphChanged reports whether the graph published at absRoot is no
+// longer the one read as previous (nil when there was none), judged by the
+// meta sidecar's generation time; a missing or unreadable sidecar counts as
+// changed whenever a graph exists, so the caller reads it again.
+func publishedGraphChanged(absRoot string, previous *graph.Graph) bool {
+	meta := loadGraphMeta(absRoot)
+	if meta == nil {
+		_, err := os.Lstat(filepath.Join(absRoot, graphFile))
+		return err == nil || previous != nil
+	}
+	return previous == nil || !meta.GeneratedAt.Equal(previous.GeneratedAt)
 }

@@ -2,6 +2,7 @@ package search
 
 import (
 	"fmt"
+	"path"
 	"strings"
 
 	"github.com/ozgurcd/gograph/internal/graph"
@@ -100,6 +101,7 @@ func RunChecks(p *CheckParams) (*CheckReport, error) {
 		"max_arity":      true,
 		"max_complexity": true,
 		"new_globals":    true,
+		"unbounded_make": true,
 	}
 
 	for checkName := range p.Config.Checks {
@@ -256,6 +258,14 @@ func RunChecks(p *CheckParams) (*CheckReport, error) {
 	if lvl, _ := parseLevel(p.Config.Checks["no_orphans"]); lvl != CheckOff {
 		for _, orphan := range ReachableOrphans(p.CurrentGraph) {
 			addFinding("no_orphans", fmt.Sprintf("Unreachable symbol %s", orphan.Name), orphan.File, orphan.Name, orphan.Line, lvl, nil)
+		}
+	}
+
+	// unbounded_make: make(T, n) whose size is not a literal, a package
+	// constant, len()/cap() or arithmetic of those.
+	if lvl, _ := parseLevel(p.Config.Checks["unbounded_make"]); lvl != CheckOff {
+		for _, call := range unboundedMakeCalls(p.CurrentGraph) {
+			addFinding("unbounded_make", fmt.Sprintf("make(%s, %s) in %s: the size is not a constant, len() or cap() expression", call.Type, call.Size, call.Function), call.File, call.Function, call.Line, lvl, map[string]any{"size": call.Size})
 		}
 	}
 
@@ -451,4 +461,36 @@ func uniqueStrings(values []string) []string {
 
 func isExportedName(name string) bool {
 	return len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z'
+}
+
+// unboundedMakeCalls returns the recorded make calls whose size depends on
+// something other than package constants: an unbounded shape (Idents empty)
+// or an identifier that is not a constant of the call's package (or, for
+// pkg.Name, of an indexed package with that name).
+func unboundedMakeCalls(g *graph.Graph) []graph.MakeCall {
+	constants := map[string]bool{} // "dir\x00Name" and "pkgname.Name"
+	for _, symbol := range g.Symbols {
+		if symbol.Kind == graph.KindConst {
+			constants[path.Dir(symbol.File)+"\x00"+symbol.Name] = true
+			constants[symbol.PackageName+"."+symbol.Name] = true
+		}
+	}
+	var out []graph.MakeCall
+	for _, call := range g.MakeCalls {
+		if strings.HasSuffix(call.File, "_test.go") {
+			continue
+		}
+		bounded := len(call.Idents) > 0
+		for _, ident := range call.Idents {
+			if strings.Contains(ident, ".") {
+				bounded = bounded && constants[ident]
+			} else {
+				bounded = bounded && constants[path.Dir(call.File)+"\x00"+ident]
+			}
+		}
+		if !bounded {
+			out = append(out, call)
+		}
+	}
+	return out
 }

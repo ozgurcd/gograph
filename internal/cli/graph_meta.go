@@ -27,6 +27,19 @@ type graphMeta struct {
 	GeneratedAt  time.Time            `json:"generated_at"`
 	Files        []graph.FileNode     `json:"files"`
 	Build        *graph.BuildMetadata `json:"build"`
+	// Inactive carries the inactive files' paths and digests (no symbols),
+	// enough for the freshness check.
+	Inactive []graph.InactiveFile `json:"inactive_files,omitempty"`
+}
+
+// inactiveDigestsOnly copies files without their symbols.
+func inactiveDigestsOnly(files []graph.InactiveFile) []graph.InactiveFile {
+	out := make([]graph.InactiveFile, 0, len(files))
+	for _, file := range files {
+		file.Symbols = nil
+		out = append(out, file)
+	}
+	return out
 }
 
 // writeGraphMeta records the sidecar of the graph.json just published under
@@ -42,6 +55,7 @@ func writeGraphMeta(absRoot string, g *graph.Graph) {
 	data, err := json.Marshal(graphMeta{
 		GraphSize: info.Size(), GraphModTime: info.ModTime().UnixNano(),
 		GeneratedAt: g.GeneratedAt, Files: g.Files, Build: g.Build,
+		Inactive: inactiveDigestsOnly(g.InactiveFiles),
 	})
 	if err != nil {
 		_ = os.Remove(metaPath)
@@ -79,7 +93,7 @@ func loadGraphMeta(absRoot string) *graph.Graph {
 	if err != nil || !info.Mode().IsRegular() || info.Size() != meta.GraphSize || info.ModTime().UnixNano() != meta.GraphModTime {
 		return nil
 	}
-	g := &graph.Graph{Root: absRoot, GeneratedAt: meta.GeneratedAt, Files: meta.Files, Build: meta.Build}
+	g := &graph.Graph{Root: absRoot, GeneratedAt: meta.GeneratedAt, Files: meta.Files, Build: meta.Build, InactiveFiles: meta.Inactive}
 	if !g.UsesCurrentSourcePolicy() {
 		return nil
 	}

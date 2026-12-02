@@ -444,8 +444,34 @@ func WalkWithConfig(root string, config buildctx.Config) (paths []string, errs [
 // source-selection input observed during the walk, including nested module
 // boundaries and ignore directives.
 func WalkWithConfigAndFingerprint(root string, config buildctx.Config) (paths []string, fingerprint string, errs []error) {
+	selection := WalkSelection(root, config)
+	return selection.Paths, selection.Fingerprint, selection.Errs
+}
+
+// Selection is the result of one source walk.
+type Selection struct {
+	// Paths are the Go files the build context selects.
+	Paths []string
+	// Inactive are Go files in a selected package directory that the build
+	// context's constraints leave out (another GOOS or GOARCH, cgo, tags).
+	Inactive []string
+	// NestedModules are absolute directories holding their own go.mod that
+	// the walk did not enter.
+	NestedModules []string
+	Fingerprint   string
+	Errs          []error
+}
+
+// WalkSelection walks root like WalkWithConfigAndFingerprint and also
+// reports inactive files and skipped nested modules.
+func WalkSelection(root string, config buildctx.Config) Selection {
+	paths, inactive, nested, fingerprint, errs := walkSelection(root, config)
+	return Selection{Paths: paths, Inactive: inactive, NestedModules: nested, Fingerprint: fingerprint, Errs: errs}
+}
+
+func walkSelection(root string, config buildctx.Config) (paths, inactive, nested []string, fingerprint string, errs []error) {
 	if err := buildctx.ValidateExcludeDirs(root, config.ExcludeDirs()); err != nil {
-		return nil, "", []error{err}
+		return nil, nil, nil, "", []error{err}
 	}
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
@@ -556,9 +582,15 @@ func WalkWithConfigAndFingerprint(root string, config buildctx.Config) (paths []
 				active[name] = struct{}{}
 			}
 		}
+		ignored := make(map[string]struct{}, len(pkg.IgnoredGoFiles))
+		for _, name := range pkg.IgnoredGoFiles {
+			ignored[name] = struct{}{}
+		}
 		for _, path := range candidates {
 			if _, ok := active[filepath.Base(path)]; ok {
 				paths = append(paths, path)
+			} else if _, ok := ignored[filepath.Base(path)]; ok {
+				inactive = append(inactive, path)
 			}
 		}
 
@@ -567,7 +599,7 @@ func WalkWithConfigAndFingerprint(root string, config buildctx.Config) (paths []
 			errs = append(errs, fmt.Errorf("evaluate Go build constraints in %s: %w", dir, importErr))
 		}
 	}
-	return paths, moduleIgnores.selectionFingerprint(config.Fingerprint()), errs
+	return paths, inactive, moduleIgnores.skipped, moduleIgnores.selectionFingerprint(config.Fingerprint()), errs
 }
 
 // confinedBuildContext prevents go/build.ImportDir from independently opening

@@ -139,6 +139,12 @@ func revisionRoot(projectRoot, ref string) (string, error) {
 		return !precise || cached.Build.PreciseRequested()
 	}
 	if fresh() {
+		// A tree from an earlier version may still hold plain graph.json.
+		if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(graphFile))); err == nil {
+			if err := compressRevisionGraph(root); err == nil {
+				revisionTreeSize(cacheRoot, commit, true)
+			}
+		}
 		revisionRoots[key] = root
 		return root, nil
 	}
@@ -159,6 +165,9 @@ func revisionRoot(projectRoot, ref string) (string, error) {
 	}
 	if err := buildRevisionGraph(root, tags, excludes, precise); err != nil {
 		return "", fmt.Errorf("build graph for %s (%s): %w", ref, commit, err)
+	}
+	if err := compressRevisionGraph(root); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not compress the graph of %s, it keeps more of %s: %v\n", ref, revisionCacheMaxEnv, err)
 	}
 	revisionRoots[key] = root
 	capRevisionCache(cacheRoot, commit)

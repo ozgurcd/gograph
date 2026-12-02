@@ -83,6 +83,46 @@ that startup selection. `gograph_capabilities.analysis_build_context.exclude_dir
 reports it. Exclusions are a server-level setting, not per-query tool arguments.
 Restart an existing MCP server after changing its startup configuration.
 
+## Files excluded by build constraints
+
+A build indexes the files its Go build context selects (`GOOS`, `GOARCH`,
+cgo, `--tags`). Files in the same package directories that the context leaves
+out, such as `x_linux.go` on a darwin graph or a `//go:build integration`
+file without that tag, are recorded as **inactive files**: their declarations
+are kept by name in the graph's `inactive_files`, with the file's digest and
+its constraint (the `//go:build` expression, or the GOOS its name selects).
+
+- `query` lists inactive declarations with `resolution_status: inactive` and
+  the constraint (`function, inactive: linux`); `query --path x_linux.go`
+  lists the file's declarations.
+- `source Name` prints an inactive declaration when no active one matches,
+  and `source x_linux.go:Name` selects it directly. When an active declaration
+  matches, a `// note:` names the inactive variants of the same name.
+- Inactive declarations are never callers, callees, test targets or impact
+  paths. An empty `callers`/`tests` answer for a name that exists only in an
+  inactive file says so and names the build for that platform
+  (`GOOS=linux gograph build .`).
+- `//go:build ignore` files and files of another package in the same
+  directory (a `package main` tool beside a library) are not variants and stay
+  out of the graph.
+- Editing, adding or removing an inactive file makes the graph stale;
+  `gograph stale` lists them separately from selected files. A graph built by
+  an earlier version is refreshed once when inactive files exist.
+
+## Nested modules
+
+A directory with its own `go.mod` below the analyzed root is a separate
+module. Like `go list ./...`, the build does not enter it, even when a
+`go.work` lists it, so the root graph stays exactly the root module. The build
+names each skipped nested module that holds Go files, and `source` of one of
+its files or a name that is not found says which module it is in. Build and
+query each module on its own:
+
+```bash
+gograph build menubar
+gograph query Menu --path menubar
+```
+
 ## Workspace members
 
 Declare member-relative exclusions in `.gograph-workspace.yml`:

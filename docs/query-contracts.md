@@ -123,12 +123,32 @@ from the same graph content and filters when testing parity. A running MCP
 process does not load a replacement binary: restart it after upgrading and
 check the `version` returned by `gograph_capabilities`.
 
+## Function-value calls
+
+On precise graphs, a call edge with `resolution: "func_value"` is a call
+through a function value (a func-typed field, variable or parameter). It has
+no `callee_symbol_id` and is never matched to a declaration by name in
+`callers`, `impact`, `tests`, `coverage` or `plan`; the functions stored in
+that value are recorded as references where they are assigned.
+
+## Inactive declarations and nested modules
+
+Declarations of files the build context's constraints exclude are stored in
+the graph's `inactive_files` (path, package, digest, constraint, symbols).
+`query` rows for them carry `resolution_status: "inactive"` and a detail that
+names the constraint; `source` prints them with an `inactive: <constraint>`
+header. They are never returned by `callers`, `callees`, `tests`, `impact`,
+`plan` or `review`. `stale` JSON lists changed inactive files in
+`inactive_files_changed`, apart from `changed_files`. `build.nested_modules`
+lists nested modules with Go files that the graph does not contain.
+
 ## Git revisions
 
 The global CLI `--rev <ref>` resolves `ref` to a full commit ID with
 `git rev-parse --verify <ref>^{commit}` (refs are validated like baseline refs)
-and answers from `.gograph/revs/<commit>/`, the project's `git archive` tree at
-that commit with its own AST graph. Paths, selectors and JSON envelopes are the
+and answers from `<user cache>/gograph/revs/<repository>/<commit>/` (or
+`.gograph/revs/<commit>/` with `GOGRAPH_REVS_DIR=off`), the project's `git archive`
+tree at that commit with its own graph, stored as `.gograph/graph.json.gz`. Paths, selectors and JSON envelopes are the
 same as for the working tree; `graph_state` describes the revision graph, which
 is current unless its files were edited. The graph uses the working graph's
 recorded build tags and exclusions unless `--tags` or `GOFLAGS -tags` select
@@ -213,7 +233,10 @@ declaration. A changed file does not make every symbol in it modified. Removed
 declarations can be detected inside a surviving file. Const-group fingerprints
 are conservative because implicit values and `iota` depend on their group.
 
-Statuses are `new`, `modified`, `deleted`, `excluded`, or `unknown`. An existing
+Statuses are `new`, `modified`, `moved`, `deleted`, `excluded`, or `unknown`.
+A declaration whose stable ID left one file and appeared in another is one
+`moved` change with `from_file` and `from_line`; it is treated like a modified
+declaration. An existing
 file no longer selected for analysis is excluded, not deleted. Unsafe paths and
 parse failures are diagnostics, not evidence of deletion. Legacy baselines
 without declaration digests cannot prove which declarations changed and report
@@ -241,14 +264,21 @@ roots do not include sibling repositories' changes.
 
 Current-graph traversal cannot reconstruct historical callers of deleted
 declarations. Impact and other traversal consumers explicitly refuse such
-selections, ambiguous identities, and new declarations absent from the graph;
+selections, ambiguous identities, and new declarations absent from the graph
+(one exception: a test helper declared in a package's own tests and in its
+external `_test` package shares a stable ID; traversal covers both and review
+says so);
 they do not report an empty successful result. Use `changes --git REF` to inspect
 the complete declaration census. Rebuild before traversing newly added symbols;
 rebuilding does not recover historical caller evidence for deletions.
 
 `review --uncommitted` is a scoped exception: it includes the declaration census
-from `changes --git HEAD`, names deleted declarations, and states that historical
-callers, tests and risk are not evaluated. Surviving declarations retain their
+from `changes --git HEAD` and, for each deleted declaration, its former callers
+(for constants and variables on a precise graph, the functions that referenced
+them), what became of each caller (`changed`, `deleted`, `unchanged`) and its
+former tests, read from the HEAD graph (a cached `--rev` tree; MCP uses its
+baseline builder). When that graph is unavailable it says so and states that
+historical callers, tests and risk are not evaluated. Surviving declarations retain their
 normal current-graph review. Incomplete comparisons still fail.
 
 Blank-identifier declarations do not bind addressable symbols. Uncommitted

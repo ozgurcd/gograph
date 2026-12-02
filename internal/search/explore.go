@@ -674,6 +674,10 @@ func rankExploreMatches(matches []Result, query string, terms []string) {
 }
 
 func isExploreSymbolResult(result Result) bool {
+	if result.ResolutionStatus == InactiveResolution {
+		// Inactive declarations have no call-graph context to select.
+		return false
+	}
 	switch result.Kind {
 	case "package", "file", "import", "call":
 		return false

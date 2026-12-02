@@ -75,7 +75,10 @@ publication, and freshness contracts enforced by the current binary.
   be a real directory (linked or non-directory `.gograph` is refused).
 - **Writer lock:** Writers coordinate through `.gograph/.artifacts.lock` (up to
   30s wait). An existing lock entry must be a regular file, never a symlink or
-  special file. The lock file remains as operational coordination state.
+  special file. The lock file remains as operational coordination state. Loading the
+  previous graph, rendering and staging happen before the lock; under it the
+  writer re-checks freshness (and, if another writer committed meanwhile, the
+  keep-or-replace decision) and renames the staged files.
 - **Commit marker protocol:** Publication stages `graph.json` and the nine
   Markdown reports, replaces the nine reports first, and replaces `graph.json`
   last as the publication commit marker.

@@ -40,7 +40,7 @@ func SourceLines(g *graph.Graph, rootDir, term string, start, end int) (string, 
 		target := targets[0]
 		label, file, first, last = target.ID, target.File, target.Line, target.EndLine
 		if start > last || end < first {
-			return "", fmt.Errorf("lines %d-%d are outside %s, which spans %s:%d-%d", start, end, target.ID, target.File, first, last)
+			return "", fmt.Errorf("lines %d-%d are outside %s, which spans %s:%d-%d (--lines takes file line numbers; for one region per declaration use selectors such as %s:%d-%d)", start, end, target.ID, target.File, first, last, target.File, first, last)
 		}
 		start, end = max(start, first), min(end, last)
 	}

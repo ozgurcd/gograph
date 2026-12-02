@@ -402,14 +402,17 @@ type AuditReport struct {
 	SessionID               string   `json:"session_id"`
 	// SessionIDs lists the sessions graded together when the audit names a
 	// session word rather than one session.
-	SessionIDs         []string `json:"session_ids,omitempty"`
-	Status             string   `json:"status"`
-	CreatedAt          string   `json:"created_at"`
-	EndedAt            string   `json:"ended_at"`
-	DurationSeconds    float64  `json:"duration_seconds"`
-	TotalCommands      int      `json:"total_commands"`
-	SuccessCount       int      `json:"success_count"`
-	FailureCount       int      `json:"failure_count"`
+	SessionIDs      []string `json:"session_ids,omitempty"`
+	Status          string   `json:"status"`
+	CreatedAt       string   `json:"created_at"`
+	EndedAt         string   `json:"ended_at"`
+	DurationSeconds float64  `json:"duration_seconds"`
+	TotalCommands   int      `json:"total_commands"`
+	SuccessCount    int      `json:"success_count"`
+	FailureCount    int      `json:"failure_count"`
+	// FailedCommands names each failed command with its arguments, time and
+	// intention ("2026-12-02T19:25:55Z source Nope (intention: try)").
+	FailedCommands     []string `json:"failed_commands,omitempty"`
 	SuccessRate        float64  `json:"success_rate"`
 	PlanRun            bool     `json:"plan_run"`
 	ReviewRun          bool     `json:"review_run"`
@@ -556,6 +559,7 @@ func RunAuditToAt(root, sessionID string, jsonMode bool, stdout, stderr io.Write
 	var end time.Time
 	status := "Completed"
 	var totalCommands, successCount, failureCount int
+	var failedCommands []string
 	var planRun, reviewRun bool
 	var composedCount, rawQueryCount int
 	var invocationErrors []string
@@ -583,6 +587,11 @@ func RunAuditToAt(root, sessionID string, jsonMode bool, stdout, stderr io.Write
 					successCount++
 				} else {
 					failureCount++
+					failed := strings.TrimSpace(l.Timestamp + " " + strings.Join(append([]string{l.Command}, l.Args...), " "))
+					if l.Intention != "" {
+						failed += " (intention: " + l.Intention + ")"
+					}
+					failedCommands = append(failedCommands, failed)
 				}
 
 				// Trace command signatures
@@ -694,6 +703,7 @@ func RunAuditToAt(root, sessionID string, jsonMode bool, stdout, stderr io.Write
 		TotalCommands:           totalCommands,
 		SuccessCount:            successCount,
 		FailureCount:            failureCount,
+		FailedCommands:          failedCommands,
 		SuccessRate:             successRate,
 		PlanRun:                 planRun,
 		ReviewRun:               reviewRun,
@@ -823,6 +833,9 @@ func formatAudit(report AuditReport, jsonMode bool, duration time.Duration) (str
 	write("Total Commands  : %d\n", report.TotalCommands)
 	write("Successful      : %d\n", report.SuccessCount)
 	write("Failed          : %d\n", report.FailureCount)
+	for _, command := range report.FailedCommands {
+		write("  - %s\n", command)
+	}
 	write("Invocation errors: %d (excluded from compliance)\n", report.InvocationErrorCount)
 	for _, command := range report.InvocationErrors {
 		write("  - %s\n", command)

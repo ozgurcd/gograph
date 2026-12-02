@@ -466,13 +466,18 @@ type StaleResult struct {
 	// "NAME was <graph value>, now <current value>". Empty when the graph predates
 	// recorded inputs or only module ignore directives changed.
 	BuildContextChanges []string `json:"build_context_changes,omitempty"`
+	// InactiveFilesChanged lists files excluded by build constraints that
+	// were added, removed or edited since the build (or every such file when
+	// the graph predates inactive indexing). Kept apart from ChangedFiles,
+	// which lists selected sources only.
+	InactiveFilesChanged []string `json:"inactive_files_changed,omitempty"`
 }
 
 // ChangeCount returns the number of independent stale signals represented by
 // the result. It keeps machine-readable envelopes non-empty for a context-only
 // transition while retaining one count per changed selected file.
 func (r StaleResult) ChangeCount() int {
-	count := len(r.ChangedFiles)
+	count := len(r.ChangedFiles) + len(r.InactiveFilesChanged)
 	if r.BuildContextChanged {
 		count++
 	}
@@ -520,8 +525,12 @@ func Stale(g *graph.Graph, root string) StaleResult {
 // this variant so refreshes remain in the selected context instead of falling
 // back to the process's ambient GOFLAGS.
 func StaleWithConfig(g *graph.Graph, root string, config buildctx.Config) StaleResult {
-	files, buildContextFingerprint, _ := scanner.WalkWithConfigAndFingerprint(root, config)
-	result := staleWithSelection(g, root, files, buildContextFingerprint)
+	walk := scanner.WalkSelection(root, config)
+	result := staleWithSelection(g, root, walk.Paths, walk.Fingerprint)
+	if changed := inactiveFilesChanged(g, root, walk.Inactive); len(changed) > 0 {
+		result.InactiveFilesChanged = changed
+		result.IsStale = true
+	}
 	if result.BuildContextChanged && g.Build != nil {
 		result.BuildContextChanges = BuildContextChanges(g.Build.BuildContextInputs, config.FingerprintInputs())
 	}
@@ -803,4 +812,55 @@ func receiverOwnerKey(id string) (string, bool) {
 		return "", false
 	}
 	return pkg + "::" + receiver, true
+}
+
+// inactiveFilesChanged compares the files the build context currently leaves
+// out with the graph's InactiveFiles by path and content digest.
+func inactiveFilesChanged(g *graph.Graph, root string, inactive []string) []string {
+	recorded := make(map[string]string, len(g.InactiveFiles))
+	for _, file := range g.InactiveFiles {
+		recorded[file.Path] = file.ContentDigest
+	}
+	indexed := g.Build != nil && g.Build.InactiveIndexed
+	if !indexed && len(inactive) == 0 {
+		return nil
+	}
+	reader, err := sourcefs.Open(root)
+	if reader != nil {
+		defer func() { _ = reader.Close() }()
+	}
+	if err != nil {
+		return nil
+	}
+	activePackages := map[string]map[string]bool{}
+	for _, file := range g.Files {
+		dir := filepath.ToSlash(filepath.Dir(graphFileRelative(root, file.Path)))
+		if activePackages[dir] == nil {
+			activePackages[dir] = map[string]bool{}
+		}
+		activePackages[dir][strings.TrimSuffix(file.PackageName, "_test")] = true
+	}
+	var changed []string
+	current := make(map[string]struct{}, len(inactive))
+	for _, path := range inactive {
+		rel := filepath.ToSlash(graphFileRelative(root, path))
+		source, readErr := reader.ReadFile(rel)
+		if readErr == nil && !scanner.InactiveVariant(source, activePackages[filepath.ToSlash(filepath.Dir(rel))]) {
+			// Ignore tools and other packages are never recorded (the build
+			// applies the same rule).
+			continue
+		}
+		current[rel] = struct{}{}
+		digest, ok := recorded[rel]
+		if !ok || readErr != nil || graph.SourceDigest(source) != digest {
+			changed = append(changed, rel)
+		}
+	}
+	for path := range recorded {
+		if _, ok := current[path]; !ok {
+			changed = append(changed, path)
+		}
+	}
+	sortStrings(changed)
+	return changed
 }

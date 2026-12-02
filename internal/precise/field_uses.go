@@ -15,6 +15,16 @@ import (
 // composite-literal element in the graph's selected files. It replaces any
 // previous field uses, because precise enrichment recomputes them each run.
 func collectFieldUses(pkgs []*packages.Package, g *graph.Graph) {
+	collectFieldUsesInto(pkgs, g, false)
+}
+
+// collectTestFieldUses adds the field uses of the typed test packages to the
+// production uses, so field reads and writes in _test.go files are found.
+func collectTestFieldUses(pkgs []*packages.Package, g *graph.Graph) {
+	collectFieldUsesInto(pkgs, g, true)
+}
+
+func collectFieldUsesInto(pkgs []*packages.Package, g *graph.Graph, merge bool) {
 	selected := make(map[string]bool, len(g.Files))
 	for _, file := range g.Files {
 		selected[filepath.ToSlash(file.Path)] = true
@@ -22,6 +32,12 @@ func collectFieldUses(pkgs []*packages.Package, g *graph.Graph) {
 	base := absoluteSourcePath(g.Root, ".")
 	seen := make(map[graph.FieldUse]bool)
 	var uses []graph.FieldUse
+	if merge {
+		for _, use := range g.FieldUses {
+			seen[use] = true
+			uses = append(uses, use)
+		}
+	}
 	add := func(use graph.FieldUse) {
 		if use.TypeName == "" || seen[use] {
 			return

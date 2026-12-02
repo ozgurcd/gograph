@@ -28,7 +28,7 @@ const CurrentSourcePolicyVersion = 2
 // CurrentAnalysisCacheVersion identifies graphs whose file-level records can
 // be decomposed back into parser output and safely reused by an incremental
 // build. Bump this whenever parser/precise provenance changes.
-const CurrentAnalysisCacheVersion = 15
+const CurrentAnalysisCacheVersion = 16
 
 // MaxArtifactBytes bounds whole-artifact JSON decoding. Repository graphs are
 // intentionally in-memory query artifacts; accepting an unbounded serialized
@@ -71,6 +71,31 @@ type Graph struct {
 	FlowFunctions   []FlowFunction    `json:"flow_functions,omitempty"`
 	Baseline        *GraphBaseline    `json:"baseline,omitempty"`
 	Build           *BuildMetadata    `json:"build,omitempty"`
+	// MakeCalls are make(...) calls whose size or capacity is not a literal,
+	// len()/cap() or arithmetic of those (the unbounded_make check).
+	MakeCalls []MakeCall `json:"make_calls,omitempty"`
+	// Subtests are t.Run subtests with a literal name, per test function.
+	Subtests []Subtest `json:"subtests,omitempty"`
+	// TypeRefs are type spellings used in expressions that no signature,
+	// field or literal records: type assertions and type switch cases.
+	TypeRefs []TypeRef `json:"type_refs,omitempty"`
+	// InactiveFiles are Go files of an indexed package that the build
+	// context's constraints leave out (another GOOS or GOARCH, cgo, tags).
+	// Only their declarations are kept: they are found by name, never by
+	// call graph, test selection or impact.
+	InactiveFiles []InactiveFile `json:"inactive_files,omitempty"`
+}
+
+// InactiveFile is one Go file excluded by build constraints, with the
+// declarations it would contribute on its own platform.
+type InactiveFile struct {
+	Path          string `json:"path"`
+	PackageName   string `json:"package_name"`
+	ContentDigest string `json:"content_digest"`
+	// Constraint is the file's //go:build expression, or the GOOS/GOARCH its
+	// file name selects (for example "linux").
+	Constraint string       `json:"constraint"`
+	Symbols    []SymbolNode `json:"symbols,omitempty"`
 }
 
 // VariableUse identifies a reference to a repository package-level variable.
@@ -157,6 +182,12 @@ type BuildMetadata struct {
 	TestCallResolution TestCallResolutionMode `json:"test_call_resolution,omitempty"`
 	Failures           []BuildFailure         `json:"failures,omitempty"`
 	Warnings           []string               `json:"warnings,omitempty"`
+	// InactiveIndexed is set when the build recorded InactiveFiles; graphs
+	// built before that are refreshed once when inactive files exist.
+	InactiveIndexed bool `json:"inactive_indexed,omitempty"`
+	// NestedModules are repository-relative directories with their own
+	// go.mod that this graph does not contain; each needs its own build.
+	NestedModules []string `json:"nested_modules,omitempty"`
 }
 
 type TestCallResolutionMode string
@@ -295,6 +326,42 @@ type HTTPCallEdge struct {
 	URLSuffixStatic bool   `json:"urlSuffixStatic,omitempty"`
 	// RequestOnly records construction without proof of dispatch.
 	RequestOnly bool `json:"requestOnly,omitempty"`
+}
+
+// MakeCall is a make(Type, size[, capacity]) whose size expression Size may
+// be unbounded; Idents are the identifiers it depends on (outside len/cap),
+// which the check treats as bounded only when they are package constants.
+type MakeCall struct {
+	Function string   `json:"function"`
+	File     string   `json:"file"`
+	Line     int      `json:"line"`
+	Type     string   `json:"type"`
+	Size     string   `json:"size"`
+	Idents   []string `json:"idents,omitempty"`
+}
+
+// Subtest is one t.Run("name", func(t *testing.T){...}) inside a test
+// function. Path is the subtest's name below the test as go test reports it
+// (nested subtests joined by "/", spaces rewritten to "_"); Dynamic marks a
+// t.Run whose name is not a string literal (Path is then empty).
+type Subtest struct {
+	TestID   string `json:"test_id"`
+	TestName string `json:"test_name"`
+	Path     string `json:"path,omitempty"`
+	Dynamic  bool   `json:"dynamic,omitempty"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
+	EndLine  int    `json:"end_line"`
+}
+
+// TypeRef is a lexical type spelling inside a function body: x.(T) is a
+// "type_assertion", a type switch case is a "type_switch".
+type TypeRef struct {
+	TypeName string `json:"type_name"`
+	Context  string `json:"context"`
+	Function string `json:"function"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
 }
 
 // FlowFunction contains the compact, AST-derived facts used by security-flow
@@ -569,6 +636,12 @@ const (
 	CallResolutionStatic    CallResolution = "resolved_static"
 	CallResolutionCHA       CallResolution = "cha_possible_target"
 	CallResolutionSynthetic CallResolution = "synthetic_wrapper"
+	// CallResolutionFuncValue marks a call the type checker proves is a call
+	// through a function value (a func-typed field, variable or parameter),
+	// not a call of a declared function or method. It never matches a
+	// declaration by name; the function values stored there are recorded as
+	// references where they are assigned.
+	CallResolutionFuncValue CallResolution = "func_value"
 )
 
 // ImportEdge records an import statement in a file.

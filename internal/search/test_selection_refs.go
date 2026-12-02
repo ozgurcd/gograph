@@ -71,6 +71,25 @@ func (snapshot *Snapshot) declarationUsers(symbol graph.SymbolNode) map[string]s
 				add(functions[use.File+"\x00"+use.Function], "exact")
 			}
 		}
+		// A conversion T(x) is recorded as a call named after the type: T in
+		// its own package, pkg.T in a file importing it.
+		for _, call := range g.Calls {
+			if call.CallerSymbolID == "" || call.CalleeSymbolID != "" {
+				continue
+			}
+			switch {
+			case call.CalleeRaw == symbol.Name && packages[call.File] == pkg:
+				add(call.CallerSymbolID, "exact")
+			case call.CalleeRaw == symbol.PackageName+"."+symbol.Name && importers[call.File]:
+				add(call.CallerSymbolID, "exact")
+			}
+		}
+		// Type assertions and type switch cases name the type too.
+		for _, ref := range g.TypeRefs {
+			if ref.TypeName == symbol.Name && packages[ref.File] == pkg || ref.TypeName == symbol.PackageName+"."+symbol.Name && importers[ref.File] {
+				add(functions[ref.File+"\x00"+ref.Function], "exact")
+			}
+		}
 	case graph.KindVar, graph.KindConst:
 		for _, use := range g.VariableUses {
 			if use.SymbolID == symbol.ID {

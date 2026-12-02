@@ -29,12 +29,12 @@ Global flags may appear before or after the command:
   tag instead of the working tree (`gograph --rev 3b37747 source
   internal/app/client.go`, `gograph callers Run --rev origin/main`). The first
   query for a commit extracts the project with `git archive` into
-  `.gograph/revs/<commit>/` (a standalone repository, so the scanner applies
+  `<user cache>/gograph/revs/<repository>/<commit>/` (shared by the repository's worktrees; `GOGRAPH_REVS_DIR=off` keeps `.gograph/revs/<commit>/`; a standalone repository, so the scanner applies
   only the commit's own ignore rules) and builds an AST graph there; later
   queries reuse it. The graph uses the working graph's recorded build tags and
   exclusions unless `--tags` or `GOFLAGS -tags` select others, which rebuilds
   it. Not accepted by `build`, `mcp`, `stale` or `workspace`, or with
-  `--uncommitted`/`--since`. CLI only. Delete `.gograph/revs` to reclaim space.
+  `--uncommitted`/`--since`. CLI only. Each tree keeps its graph as `.gograph/graph.json.gz` (about a tenth of `graph.json`; trees from earlier versions are compressed when next read), and trees are kept under `GOGRAPH_REVS_MAX` per repository (default 2 GiB, least recently used first; `gograph help caches`).
 - `--no-refresh`: Answer from the persisted graph even when it is stale (with
   the stale warning). Without it, a CLI graph query rebuilds a stale graph
   first: changed packages only, with the recorded precision, build tags and
@@ -82,6 +82,15 @@ their separately documented limits.
 ## Indexing & Core Commands
 
 ### build
+
+Files of indexed packages that the build context's constraints exclude
+(another `GOOS`/`GOARCH`, cgo, an unset tag) are recorded as inactive files:
+their declarations are found by `query` and `source`, labelled
+`inactive: <constraint>`, and never join the call graph, test selection or
+impact. `//go:build ignore` tools stay out. Nested modules (directories with
+their own `go.mod` and Go files) are not indexed; the build names each and
+the commands that index and query it (`gograph build <dir>`, `--path <dir>`).
+Details: `docs/build-selection.md`.
 
 `--exclude-dirs=dir1,dir2` (also space-separated or repeated) omits literal
 repository-relative directory subtrees from both AST and precise targets,
@@ -305,7 +314,7 @@ bounded impact section. Use focused `impact` for broader fallback traversal.
 
 ### query
 ```bash
-gograph query <term...> [--no-tests] [--path DIR|FILE]
+gograph query <term...> [--no-tests] [--path DIR|FILE] [--package P]
 ```
 Performs a broad, case-insensitive substring search across multiple entities.
 - **Scans**: Symbol names, struct fields, file paths, package names, import paths, and call sites.
@@ -313,6 +322,9 @@ Performs a broad, case-insensitive substring search across multiple entities.
 - **Logic**: Performs OR-matching if multiple terms are provided.
 - **Qualified names**: `Receiver.Method` (`Config.Validate`, `(*Manager).Run`) also matches the methods of that receiver type, and `pkg.Name` the declaration in that package, ignoring case like the substring search.
 - **`--path` with `--rev`**: a directory or file that exists only at the revision is accepted and checked against the revision's graph; a path present in neither is refused. The same applies to `strings --path`.
+- **`--package P`**: keeps only rows in that package. `P` is a package name (`cli`), a repository-relative directory (`internal/cli`, `./internal/cli`) or an import path. A name declared in several directories keeps all of them and stderr names each; a value that matches no indexed package is refused, and a filter that removes every row says how many matching rows lie outside it. `strings` accepts it too; MCP `gograph_query`/`gograph_strings` take `package`.
+- **Scope without a term**: `query --path FILE|DIR` or `query --package P` with no term lists every declaration there (MCP: `package` without `term`). `strings` still needs a term.
+- **Subtests**: literal `t.Run("name", func(t *testing.T){...})` subtests are found by name as `subtest` rows carrying their `-run` selector (nested subtests by full path); `query --path x_test.go` lists them. Subtests named by a computed value are not listed.
 
 ### focus
 ```bash
@@ -342,6 +354,7 @@ but reports that limit for types. Capabilities lists these exceptions.
 ```bash
 gograph source <name> [name...]
 gograph source <name|path/file.go> --lines START-END
+gograph source <name> --package P
 ```
 Extracts exact raw source blocks for a function, method, struct, interface,
 type, variable, or constant using the graph's location data. Reads are rooted
@@ -366,12 +379,14 @@ no indexed file has is reported as such. A file changed since the build is refus
 graph's build context leaves out (build constraints such as another `GOOS`, or
 an excluded directory) is printed from disk, whole, as `file.go:START-END` or
 with `--lines`, under a header saying its declarations are not indexed; a name
-inside it is refused with the platform to build for (`GOOS=linux gograph build
-.` for `x_linux.go`). A name that matches a declaration only when letter case
+inside it prints that declaration labelled `inactive: <constraint>` (declarations
+of such files are indexed by name only, with no call graph; see
+`docs/build-selection.md`). A file inside a nested module (its own `go.mod`)
+names that module and the `gograph build <dir>` / `--path <dir>` commands. A name that matches a declaration only when letter case
 is ignored (`newlauncher` for `newLauncher`) prints a `// note:` line above the
 block saying so. A declaration over the 64 KiB budget is refused with its span
-and a first line range that fits (`gograph source big.go:3-1570`). MCP:
-`gograph_source` with `lines`.
+and a first line range that fits (`gograph source big.go:3-1570`). `--package P` (a package name, directory or import path) picks among same-named declarations: `gograph source Run --package internal/b`; a symbol not declared there is refused with the files that declare it, and `--package` is refused with file selectors and `--lines`. MCP:
+`gograph_source` with `lines` or `package`.
 - **Note**: This is the preferred way for AI agents to view symbol declarations and bodies, avoiding reading entire files.
 
 ---
@@ -387,10 +402,11 @@ letter case are different declarations: a spelling that matches some
 declarations with the exact case (`Memory.key`) selects only those; one that
 matches none exactly (`memory.KEY`) covers every case variant and lists them.
 - On AST graphs, a method call whose receiver type is spelled in the calling function (the receiver, a typed parameter or `var`, a composite literal or `new(T)`, then struct fields such as `c.clock.now()`), or that is called directly on `T{}`, `&T{}`, `new(T)` or `x.(T)`, is not matched to a same-name method of another type, and a receiver of a package outside the graph (such as `bytes.Buffer`) matches no repository method; `tests`, `plan`, `review` and `coverage` apply the same rule. Interface values, call results, shadowed names and structs with embedded types stay candidates. Graphs built before this need `gograph build .` (incremental builds re-parse automatically).
+- On precise graphs, a call through a func-typed field, variable or parameter (`d.start()` where `start func() error` is a field) is stored with resolution `func_value` and never counts as a call of a method or function that shares the name, whatever the receiver expression (call results, range variables, embedding). Calls inside methods nothing calls are resolved too.
 - Interface-qualified names such as `Repository.Delete`, including methods inherited from embedded interfaces, resolve through every recorded precise implementer. If several targets correspond to one invocation, the source expression is returned once. Records with a known column report it as well as the line; records without a column remain line-only.
 - **Flags**:
   - `--no-tests`: Filters out test files from caller results.
-  - `--depth N`: Traverses the call graph upwards up to `N` hops (from 1 to 10). Useful for scoped neighborhood analysis. Defaults to `1` (direct callers).
+  - `--depth N` (or `--max-depth N`): Traverses the call graph upwards up to `N` hops (from 1 to 10). Useful for scoped neighborhood analysis. Defaults to `1` (direct callers).
   - `--exact`: Requires exact symbol-name or fully-qualified-ID matching.
 
 ### callees
@@ -400,14 +416,16 @@ gograph callees <function> [--no-tests] [--depth N] [--mermaid]
 Finds all functions or methods called from within the target function.
 - **Flags**:
   - `--no-tests`: Filters out calls within test files.
-  - `--depth N`: Traverses the call graph downwards up to `N` hops (from 1 to 10). Defaults to `1` (direct callees).
+  - `--depth N` (or `--max-depth N`): Traverses the call graph downwards up to `N` hops (from 1 to 10). Defaults to `1` (direct callees).
 
 ### impact
 ```bash
 gograph impact <symbol>
+gograph impact <symbol> --calls <function>
 gograph impact --uncommitted
 gograph impact --since <ref>
 ```
+`--calls F` keeps only the functions upstream of the symbol that call `F` directly, answering "does any caller chain above S also call F" without a depth limit (`gograph impact writeIndex --calls queueIndexAfterWrite`).
 Calculates the transitive upstream blast radius (all functions that eventually call the target).
 - **Options**:
   - `<symbol>`: Performs impact analysis for a specific function.
@@ -482,7 +500,7 @@ Finds factory and constructor functions that return the named struct (e.g., `New
 ### strings
 
 ```bash
-gograph strings <term...> [--no-tests] [--path DIR|FILE]
+gograph strings <term...> [--no-tests] [--path DIR|FILE] [--package P]
 ```
 
 Searches Go string literals in the indexed source files and reports each
@@ -496,7 +514,7 @@ were deleted or moved since the build, or cannot be read safely, are named in
 a warning with the reason and a rebuild hint. On a stale graph the CLI also
 searches Go files added since the build; those rows say so instead of naming
 an enclosing function. `--json` and `--files-only` are supported. MCP:
-`gograph_strings` (`term`, `query`, or `terms`; `no_tests`; `limit`/`cursor`).
+`gograph_strings` (`term`, `query`, or `terms`; `no_tests`; `package`; `limit`/`cursor`).
 
 `query` also matches registered HTTP route patterns with the same parameter
 normalization, and both `query` and `strings` accept a repository path as
@@ -508,9 +526,9 @@ Arguments after `--` are terms, even when they start with `-`
 
 ### literals
 ```bash
-gograph literals <struct>
+gograph literals <struct> [--no-tests]
 ```
-Finds every place where the struct is initialized using a composite literal (`StructName{...}`). Essential to run before adding or removing a required field to know exactly which sites will break.
+Finds every place where the struct is initialized using a composite literal (`StructName{...}`). Essential to run before adding or removing a required field to know exactly which sites will break. `--no-tests` (MCP `no_tests`) drops sites in `_test.go` files.
 
 ### returnusage
 ```bash
@@ -524,7 +542,9 @@ Traces how each caller handles the return values of the specified function.
 gograph usages <type> [--no-tests]
 ```
 Finds every place where a named type appears in parameter/return lists, struct
-fields, interface methods, or composite-literal construction. Use
+fields, interface methods, composite-literal construction, type assertions
+(`x.(T)`, rows `type_assertion`) and type switch cases (`type_switch`); a bare
+`T` also matches another package's `pkg.T` assertion. Use
 `gograph literals <type>` for the focused `Foo{...}` construction-only subset.
 Essential for tracing the impact of a type change. `--no-tests` (MCP
 `no_tests`) drops rows located in test files.
@@ -541,7 +561,7 @@ is not a type) answers struct fields: the declaration plus every `field_read`,
 attributed to the struct that declares the field, so promoted fields through
 embedding resolve to their embedded struct, and a same-named field of another
 struct is not included. A precise build records these type-checked rows for
-production packages in the `field_uses` graph section. An AST-only graph
+production packages and their `_test.go` files in the `field_uses` graph section. An AST-only graph
 returns a `limit` row and name-only `possible_field_use` rows instead.
 
 When nothing matches, the message names what the selector is: a function or
@@ -610,7 +630,10 @@ are detected even inside surviving files. Existing but deselected files are
 `excluded`, not deleted; unsafe paths and parse errors are diagnostics, never
 proof of deletion. Missing legacy declaration fingerprints produce `unknown`.
 Git-ref mode extracts a confined declaration baseline and supports new, modified,
-and deleted declarations without compiling Go code. `gograph.changes.v1` reports
+and deleted declarations without compiling Go code; a declaration whose stable ID
+left one file for another is one `moved` change with `from_file`/`from_line`. With `--rev <ref>`,
+`changes --git <base>` extracts `<base>` from the checkout and compares it
+with the `--rev` tree (`gograph changes --git v1.2.0 --rev v1.3.0`). `gograph.changes.v1` reports
 `complete`, `partial`, or `cannot_evaluate`; incomplete CLI evaluation exits 2.
 MCP `gograph_changes` returns the same native evaluation and diagnostics.
 Both modes reuse recorded platform/compiler/CGO and effective build/tool/release
@@ -827,10 +850,17 @@ go test example.com/app/api
 ```
 
 A package whose every test is selected runs without `-run`, and long patterns
-are split at 16 KiB. Changed tests select themselves; tests deleted by the
+are split at 16 KiB. `--path F` (MCP `path`) keeps only the changes in file or directory `F` and
+refuses one without changes, naming the changed files. Changed tests select themselves; `TestMain(*testing.M)` is not a selectable
+test, and a change to it (or `tests TestMain`) selects every test of its package;
+`tests TestName/sub/path --format go-test|run` selects one literal `t.Run`
+subtest (`-run '^TestName$/^sub$/^path$'`, spaces written as `_` like go test;
+an unknown name lists the recorded subtests). Change-based selection stays at
+test-function level; tests deleted by the
 change are never listed; a deleted function still in the pre-change graph
 selects the tests that reached it. A changed type (or `tests <Type>`) selects
-the tests of the functions that use it: its methods (exact), functions whose
+the tests of the functions that use it: its methods (exact), functions that convert to it (`T(x)`) or
+assert it (`x.(T)`, type switch cases) (exact), functions whose
 signatures name it and composite literals of it (possible), and, on precise
 graphs, its field uses (exact); its root reports `users`. A changed variable or
 constant selects the tests of its uses on precise graphs only; on AST graphs it
@@ -840,8 +870,10 @@ the `main` function of a package, that package's tests that start a process
 added as possible: they usually run the built binary. Tests in other packages
 that run a binary are not linked. New functions missing from a stale graph are
 reported under `unselected` (status `partial`). When every path to some selected
-tests is possible (interface dispatch, or a signature or literal naming a
-type), stderr notes how many and what `--exact-only` keeps; a type whose method
+tests is possible (interface dispatch, a signature or literal naming a type, or
+a package-level variable such as a registry whose initializer stores the
+function: on precise graphs a test that reads the variable reaches every
+function stored there), stderr notes how many and what `--exact-only` keeps; a type whose method
 satisfies a common interface (`Error`, `String`) is a possible target of every
 call through that interface. `--max-depth N` keeps tests whose shortest call path is at
 most N, `--exact-only` drops paths through dynamic dispatch. `--json` returns
@@ -1008,7 +1040,11 @@ gograph review --since <ref>
 ```
 Performs post-edit verification. `--since <ref>` reviews every declaration
 changed between the Git ref and the working tree, committed or not (MCP
-`gograph_review` with `since`).
+`gograph_review` with `since`). Each deleted declaration is listed with its former
+callers (for a constant or variable on a precise graph, the functions that
+referenced it), what became of each caller (`changed`, `deleted`, `unchanged`)
+and its former tests, read from the compared revision's graph (JSON `deleted`);
+a declaration moved to another file is shown as moved.
 - **Output**: Code changes, complexity drift, test coverage status, and a risk evaluation.
 
 ### risk
@@ -1164,10 +1200,10 @@ Ranks structs that exceed any enabled method, field, or outgoing-call threshold;
 
 ### skeleton
 ```bash
-gograph skeleton [file] [--json]
+gograph skeleton [file...] [--json]
 ```
 Outputs API signatures with function/method bodies stripped. Supply an exact repository-relative indexed file, such as `tools/devseed/main.go`, to return only that file's package clause, import block (grouped as gofmt
-does, with aliases) and declarations. A missing file is an error; basename matching and repository fallback are not used. With no file argument, outputs the entire repository for structural orientation. The MCP tool `gograph_skeleton` accepts the same optional `file` parameter.
+does, with aliases) and declarations. A missing file is an error; basename matching and repository fallback are not used. With no file argument, outputs the entire repository for structural orientation. Several files print one block each, headed by `// <file>`; any file that fails makes the command fail naming it (JSON: `{file, skeleton}` objects). The MCP tool `gograph_skeleton` accepts the same optional `file` parameter, or `files` for several.
 
 ### mutate
 ```bash
@@ -1517,7 +1553,7 @@ gograph session cleanup
 that word together (plan in one session, review in another). A session word
 keeps only letters, digits, and underscores: other characters are dropped
 (`fix-parser` is stored as `fixparser`), `create` prints a note naming the
-stored word when it differs, and `audit` accepts the word as typed. In a repository where no session was created yet, `audit` says so and names `gograph session create`.
+stored word when it differs, and `audit` accepts the word as typed. In a repository where no session was created yet, `audit` says so and names `gograph session create`. The audit lists each failed command with its time, arguments and intention (JSON `failed_commands`); MCP calls are recorded with their arguments in CLI form (`source Missing`, `tests --max-depth 3 --uncommitted`).
 Manages local workflow metadata under `.gograph/sessions/`. Session IDs contain
 only letters, digits, and underscores. The `.gograph`/sessions directories must
 be real, and markers/logs must be regular non-linked entries. Audit reads and

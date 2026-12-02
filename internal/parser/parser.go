@@ -10,6 +10,7 @@ import (
 	"go/parser"
 	"go/printer"
 	"go/token"
+	"go/types"
 	"maps"
 	"net/url"
 	"strconv"
@@ -33,6 +34,9 @@ type FileResult struct {
 	TestEdges     []graph.TestEdge
 	Mutations     []graph.MutationEdge
 	Literals      []graph.LiteralEdge
+	TypeRefs      []graph.TypeRef
+	Subtests      []graph.Subtest
+	MakeCalls     []graph.MakeCall
 	HTTPCalls     []graph.HTTPCallEdge
 	FlowFunctions []graph.FlowFunction
 }
@@ -1461,6 +1465,11 @@ func extractFuncDecl(fset *token.FileSet, d *ast.FuncDecl, relPath, pkgName, pkg
 			// enclosing function so reachability tracks the value through
 			// the assignment. See Bug 1 in the gograph audit.
 			for _, rhs := range assign.Rhs {
+				if _, isCall := ast.Unparen(rhs).(*ast.CallExpr); isCall {
+					// Arguments of a call already produce edges at the call
+					// (x = append(x, h.m) must not list h.m twice).
+					continue
+				}
 				var refs []string
 				collectFuncRefs(rhs, &refs)
 				for _, ref := range refs {
@@ -1518,7 +1527,66 @@ func extractFuncDecl(fset *token.FileSet, d *ast.FuncDecl, relPath, pkgName, pkg
 			})
 			return true
 		})
+
+		if kind == graph.KindFunction && strings.HasSuffix(relPath, "_test.go") && strings.HasPrefix(d.Name.Name, "Test") {
+			collectSubtests(fset, d.Body, id, d.Name.Name, relPath, "", result)
+		}
+		collectMakeCalls(fset, d.Body, callerName, relPath, result)
+
+		// Type assertions and type switch cases name types that no
+		// signature, field or literal records.
+		addTypeRef := func(expr ast.Expr, context string) {
+			if name := typeRefName(expr); name != "" {
+				result.TypeRefs = append(result.TypeRefs, graph.TypeRef{
+					TypeName: name, Context: context, Function: callerName,
+					File: relPath, Line: fset.Position(expr.Pos()).Line,
+				})
+			}
+		}
+		ast.Inspect(d.Body, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.TypeAssertExpr:
+				if node.Type != nil { // x.(type) in a switch has no type
+					addTypeRef(node.Type, "type_assertion")
+				}
+			case *ast.TypeSwitchStmt:
+				for _, stmt := range node.Body.List {
+					if clause, ok := stmt.(*ast.CaseClause); ok {
+						for _, expr := range clause.List {
+							addTypeRef(expr, "type_switch")
+						}
+					}
+				}
+			}
+			return true
+		})
 	}
+}
+
+// typeRefName spells a type expression the way composite literals are
+// recorded (T, pkg.T, without pointers or type arguments); "" for anything
+// else, such as nil or a function type.
+func typeRefName(expr ast.Expr) string {
+	switch e := expr.(type) {
+	case *ast.StarExpr:
+		return typeRefName(e.X)
+	case *ast.ParenExpr:
+		return typeRefName(e.X)
+	case *ast.IndexExpr:
+		return typeRefName(e.X)
+	case *ast.IndexListExpr:
+		return typeRefName(e.X)
+	case *ast.Ident:
+		if e.Name == "nil" {
+			return ""
+		}
+		return e.Name
+	case *ast.SelectorExpr:
+		if pkg, ok := e.X.(*ast.Ident); ok {
+			return pkg.Name + "." + e.Sel.Name
+		}
+	}
+	return ""
 }
 
 func functionContextNames(d *ast.FuncDecl) map[string]bool {
@@ -2321,4 +2389,131 @@ func expressionAt(values []ast.Expr, index, names int) (ast.Expr, bool) {
 		return values[0], true
 	}
 	return nil, false
+}
+
+// collectSubtests records each t.Run(name, func(t *testing.T){...}) in body,
+// descending into a subtest's own body with its name as the prefix so nested
+// subtests get their full path. Names follow go test's rewriting: spaces
+// become underscores.
+func collectSubtests(fset *token.FileSet, body ast.Node, testID, testName, relPath, prefix string, result *FileResult) {
+	ast.Inspect(body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) != 2 {
+			return true
+		}
+		selector, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || selector.Sel.Name != "Run" {
+			return true
+		}
+		fn, ok := call.Args[1].(*ast.FuncLit)
+		if !ok || !testingTParam(fn.Type) {
+			return true
+		}
+		subtest := graph.Subtest{
+			TestID: testID, TestName: testName, File: relPath,
+			Line: fset.Position(call.Pos()).Line, EndLine: fset.Position(call.End()).Line,
+		}
+		name, literal := stringLiteral(call.Args[0])
+		if !literal {
+			subtest.Dynamic = true
+			result.Subtests = append(result.Subtests, subtest)
+			return false // a dynamic parent hides its children's full path
+		}
+		subtest.Path = prefix + strings.ReplaceAll(name, " ", "_")
+		result.Subtests = append(result.Subtests, subtest)
+		collectSubtests(fset, fn.Body, testID, testName, relPath, subtest.Path+"/", result)
+		return false
+	})
+}
+
+// testingTParam reports whether a function literal takes one *testing.T.
+func testingTParam(fn *ast.FuncType) bool {
+	if fn == nil || fn.Params == nil || len(fn.Params.List) != 1 {
+		return false
+	}
+	star, ok := fn.Params.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	selector, ok := star.X.(*ast.SelectorExpr)
+	return ok && selector.Sel.Name == "T"
+}
+
+// stringLiteral returns the value of a string literal expression.
+func stringLiteral(expr ast.Expr) (string, bool) {
+	lit, ok := expr.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return "", false
+	}
+	value, err := strconv.Unquote(lit.Value)
+	return value, err == nil
+}
+
+// collectMakeCalls records make(T, size[, cap]) calls whose size or capacity
+// is not a literal, len()/cap() call or arithmetic of those, with the
+// identifiers the expression depends on.
+func collectMakeCalls(fset *token.FileSet, body ast.Node, function, relPath string, result *FileResult) {
+	ast.Inspect(body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) < 2 {
+			return true
+		}
+		if fn, ok := call.Fun.(*ast.Ident); !ok || fn.Name != "make" {
+			return true
+		}
+		for _, size := range call.Args[1:] {
+			idents, bounded := sizeExprIdents(size)
+			if bounded && len(idents) == 0 {
+				continue
+			}
+			result.MakeCalls = append(result.MakeCalls, graph.MakeCall{
+				Function: function, File: relPath, Line: fset.Position(call.Pos()).Line,
+				Type: types.ExprString(call.Args[0]), Size: types.ExprString(size), Idents: idents,
+			})
+		}
+		return true
+	})
+}
+
+// sizeExprIdents returns the identifiers a size expression depends on and
+// whether its shape is bounded given those identifiers are constants:
+// literals, identifiers, len()/cap() calls, parentheses, unary and binary
+// arithmetic and conversions. Anything else (a field, an index, a call) is
+// unbounded.
+func sizeExprIdents(expr ast.Expr) ([]string, bool) {
+	switch e := expr.(type) {
+	case *ast.BasicLit:
+		return nil, true
+	case *ast.Ident:
+		return []string{e.Name}, true
+	case *ast.ParenExpr:
+		return sizeExprIdents(e.X)
+	case *ast.UnaryExpr:
+		return sizeExprIdents(e.X)
+	case *ast.BinaryExpr:
+		left, okLeft := sizeExprIdents(e.X)
+		right, okRight := sizeExprIdents(e.Y)
+		return append(left, right...), okLeft && okRight
+	case *ast.CallExpr:
+		if fn, ok := e.Fun.(*ast.Ident); ok && (fn.Name == "len" || fn.Name == "cap") {
+			return nil, true
+		}
+		if fn, ok := e.Fun.(*ast.Ident); ok && len(e.Args) == 1 && isBasicIntType(fn.Name) {
+			return sizeExprIdents(e.Args[0]) // int(n) is as bounded as n
+		}
+	case *ast.SelectorExpr:
+		// pkg.Const may be a constant of another package; keep it.
+		if pkg, ok := e.X.(*ast.Ident); ok {
+			return []string{pkg.Name + "." + e.Sel.Name}, true
+		}
+	}
+	return nil, false
+}
+
+func isBasicIntType(name string) bool {
+	switch name {
+	case "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr":
+		return true
+	}
+	return false
 }

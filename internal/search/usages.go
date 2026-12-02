@@ -1,6 +1,7 @@
 package search
 
 import (
+	"path/filepath"
 	"strings"
 
 	"github.com/ozgurcd/gograph/internal/graph"
@@ -51,6 +52,42 @@ func Usages(g *graph.Graph, typeName string) []Result {
 
 	parts := strings.Split(nl, ".")
 	hasDot := len(parts) == 2
+	originalParts := strings.Split(strings.TrimSpace(typeName), ".")
+
+	// A variable or constant with no same-named type is referenced, not
+	// spelled in signatures: matching signatures would only find parameter
+	// names (errUnavailable bool for ErrUnavailable).
+	base := originalParts[len(originalParts)-1]
+	isType, isValue, exactType := false, false, false
+	for _, sym := range g.Symbols {
+		if !strings.EqualFold(sym.Name, base) {
+			continue
+		}
+		switch sym.Kind {
+		case graph.KindStruct, graph.KindInterface, graph.KindType:
+			isType = true
+			exactType = exactType || sym.Name == base
+		case graph.KindVar, graph.KindConst:
+			isValue = true
+		}
+	}
+	if isValue && !isType {
+		sortResults(results)
+		return results
+	}
+	// Go identifiers are case-sensitive: when a type has exactly this
+	// spelling, a differently cased word (a parameter named config for type
+	// Config) is not a use of it.
+	matchType := func(text, lowerTarget string) bool {
+		if !exactType {
+			return containsTypeName(strings.ToLower(text), lowerTarget)
+		}
+		target := base
+		if strings.Contains(lowerTarget, ".") && len(originalParts) == 2 {
+			target = originalParts[0] + "." + originalParts[1]
+		}
+		return containsTypeName(text, target)
+	}
 
 	for _, sym := range g.Symbols {
 		targetType := nl
@@ -67,7 +104,7 @@ func Usages(g *graph.Graph, typeName string) []Result {
 			if sym.Signature == "" {
 				continue
 			}
-			if !containsTypeName(strings.ToLower(sym.Signature), targetType) {
+			if !matchType(sym.Signature, targetType) {
 				continue
 			}
 			// Skip the definition of the type itself if it appears in its own sig.
@@ -86,7 +123,7 @@ func Usages(g *graph.Graph, typeName string) []Result {
 
 		case graph.KindStruct:
 			for _, field := range sym.StructFields {
-				if containsTypeName(strings.ToLower(field.Type), targetType) {
+				if matchType(field.Type, targetType) {
 					results = append(results, Result{
 						Kind:   "field",
 						Name:   sym.Name + "." + field.Name,
@@ -100,7 +137,7 @@ func Usages(g *graph.Graph, typeName string) []Result {
 
 		case graph.KindInterface:
 			for methodName, methodSig := range sym.InterfaceMethods {
-				if containsTypeName(strings.ToLower(methodSig), targetType) {
+				if matchType(methodSig, targetType) {
 					results = append(results, Result{
 						Kind:   "iface_method",
 						Name:   sym.Name + "." + methodName,
@@ -118,8 +155,45 @@ func Usages(g *graph.Graph, typeName string) []Result {
 	// command, but merge its rows here so a broad usages query does not omit
 	// dependency-injection/config structs initialized as Foo{...}.
 	results = append(results, Literals(g, typeName)...)
+	results = append(results, typeRefUsages(g, typeName)...)
 
 	sortResults(results)
+	return results
+}
+
+// typeRefUsages lists type assertions and type switch cases that spell
+// typeName (T, or pkg.T; a bare T also matches another package's pkg.T).
+func typeRefUsages(g *graph.Graph, typeName string) []Result {
+	nl := strings.ToLower(typeName)
+	parts := strings.Split(nl, ".")
+	var results []Result
+	for _, ref := range g.TypeRefs {
+		refType := strings.ToLower(ref.TypeName)
+		matched := refType == nl
+		if !matched && len(parts) == 2 && refType == parts[1] {
+			matched = strings.EqualFold(filepath.Base(filepath.Dir(ref.File)), parts[0])
+		}
+		if !matched && len(parts) == 1 {
+			if dot := strings.LastIndex(refType, "."); dot >= 0 && refType[dot+1:] == nl {
+				matched = true
+			}
+		}
+		if !matched {
+			continue
+		}
+		label := "type assertion"
+		if ref.Context == "type_switch" {
+			label = "type switch case"
+		}
+		results = append(results, Result{
+			Kind:   ref.Context,
+			Name:   ref.TypeName,
+			File:   ref.File,
+			Line:   ref.Line,
+			Detail: label + " in " + ref.Function,
+			Score:  10,
+		})
+	}
 	return results
 }
 
