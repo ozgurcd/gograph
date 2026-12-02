@@ -17,7 +17,7 @@ import (
 var safeGitRef = regexp.MustCompile(`^[A-Za-z0-9._/\-~^]+$`)
 
 // CurrentChangeSelectionContract is shared by CLI help and MCP discovery.
-const CurrentChangeSelectionContract = "Uncommitted modes compare declarations against HEAD, including selected untracked Go files. Traversal consumers refuse deleted declarations requiring historical caller evidence. Review instead lists deleted declarations' former callers and tests from the HEAD graph. Incomplete comparisons and missing/ambiguous current identities remain errors. Rebuild before traversing newly added symbols."
+const CurrentChangeSelectionContract = "Uncommitted modes compare declarations against HEAD, including selected untracked Go files. Traversal consumers refuse deleted declarations requiring historical caller evidence. Review instead lists deleted declarations' former callers and tests from the HEAD graph. Incomplete comparisons and missing/ambiguous current identities remain errors, except a test helper shared with the external _test package (covered together). Rebuild before traversing newly added symbols."
 
 // ChangesByGitRef compares current declarations to a confined historical
 // baseline, including additions and deletions inside surviving files. It uses
@@ -114,7 +114,11 @@ func CurrentChangedSymbolIDs(g *graph.Graph, changes *ChangesResult) ([]string, 
 		if change.StableID == "" || len(matches) == 0 {
 			return nil, fmt.Errorf("changed declaration %q is absent from the graph: the graph predates this edit (%w); run `gograph build` in the repository root and retry", change.StableID, ErrGraphStale)
 		}
-		if len(matches) != 1 || change.PackageName != "" && matches[0].PackageName != change.PackageName {
+		if len(matches) > 1 && externalTestTwins(matches, change.PackageName) {
+			// A test helper declared in a package's own tests and in its
+			// external _test package shares one stable ID; traversal covers
+			// both (review says so) instead of refusing.
+		} else if len(matches) != 1 || change.PackageName != "" && matches[0].PackageName != change.PackageName {
 			return nil, fmt.Errorf("changed declaration %q has ambiguous graph identity; inspect changes for file/package details", change.StableID)
 		}
 		if !seen[change.StableID] {
@@ -124,4 +128,44 @@ func CurrentChangedSymbolIDs(g *graph.Graph, changes *ChangesResult) ([]string, 
 	}
 	sort.Strings(ids)
 	return ids, nil
+}
+
+// externalTestTwins reports whether declarations sharing one stable ID are
+// all in _test.go files of one package and its external test package (x and
+// x_test), with changedPackage among them.
+func externalTestTwins(matches []graph.SymbolNode, changedPackage string) bool {
+	base := ""
+	found := changedPackage == ""
+	for _, match := range matches {
+		if !strings.HasSuffix(match.File, "_test.go") {
+			return false
+		}
+		name := strings.TrimSuffix(match.PackageName, "_test")
+		if base == "" {
+			base = name
+		} else if name != base {
+			return false
+		}
+		if match.PackageName == changedPackage {
+			found = true
+		}
+	}
+	return found
+}
+
+// SharedTestHelperIDs lists the ids that name more than one declaration
+// because a package's tests and its external test package declare the same
+// helper.
+func SharedTestHelperIDs(g *graph.Graph, ids []string) []string {
+	count := map[string]int{}
+	for _, symbol := range g.Symbols {
+		count[symbol.ID]++
+	}
+	var shared []string
+	for _, id := range ids {
+		if count[id] > 1 {
+			shared = append(shared, id)
+		}
+	}
+	return shared
 }

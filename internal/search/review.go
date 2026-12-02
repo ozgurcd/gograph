@@ -192,6 +192,9 @@ func ReviewSinceWithBaseContext(ctx context.Context, g *graph.Graph, ref, title 
 		return nil, err
 	}
 	report := Review(g, ids, title)
+	for _, id := range SharedTestHelperIDs(g, ids) {
+		report.Limitations = append(report.Limitations, fmt.Sprintf("%s names a helper in both the package's tests and its external test package (one stable ID); this review covers both.", id))
+	}
 	if deleted || blank {
 		report.Title, report.Message = title, ""
 		report.DeclarationEvidence = changes
@@ -237,6 +240,8 @@ func (snapshot *Snapshot) Review(symbolNames []string, title string) *ReviewResu
 	}
 
 	var validSymbols []string
+	seenIDs := map[string]bool{}
+	seenDeclarations := map[string]bool{}
 	symbolMap := make(map[string]*graph.SymbolNode)
 	for i := range g.Symbols {
 		s := &g.Symbols[i]
@@ -256,15 +261,22 @@ func (snapshot *Snapshot) Review(symbolNames []string, title string) *ReviewResu
 			res.Limitations = append(res.Limitations, note)
 		}
 		for _, sym := range matches {
-			if _, exists := symbolMap[sym.ID]; exists {
+			if _, exists := symbolMap[sym.ID]; !exists {
+				continue
+			}
+			// One stable ID can name two declarations (a helper in a package's
+			// tests and in its external test package): list each declaration,
+			// but traverse the ID once.
+			declaration := fmt.Sprintf("%s\x00%s:%d", sym.ID, sym.File, sym.Line)
+			if !seenDeclarations[declaration] {
+				seenDeclarations[declaration] = true
+				res.Changes = append(res.Changes, Result{File: sym.File, Line: sym.Line, Name: sym.Name, Kind: string(sym.Kind)})
+			}
+			if !seenIDs[sym.ID] {
+				seenIDs[sym.ID] = true
 				validSymbols = append(validSymbols, sym.ID)
 			}
 		}
-	}
-
-	for _, name := range validSymbols {
-		sym := symbolMap[name]
-		res.Changes = append(res.Changes, Result{File: sym.File, Line: sym.Line, Name: sym.Name, Kind: string(sym.Kind)})
 	}
 
 	testFiles := make(map[string]bool)

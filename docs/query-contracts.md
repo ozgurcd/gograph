@@ -264,7 +264,10 @@ roots do not include sibling repositories' changes.
 
 Current-graph traversal cannot reconstruct historical callers of deleted
 declarations. Impact and other traversal consumers explicitly refuse such
-selections, ambiguous identities, and new declarations absent from the graph;
+selections, ambiguous identities, and new declarations absent from the graph
+(one exception: a test helper declared in a package's own tests and in its
+external `_test` package shares a stable ID; traversal covers both and review
+says so);
 they do not report an empty successful result. Use `changes --git REF` to inspect
 the complete declaration census. Rebuild before traversing newly added symbols;
 rebuilding does not recover historical caller evidence for deletions.

@@ -19,6 +19,8 @@ Fixed:
 - Test selection follows functions stored in a package-level variable's initializer (a registry such as `var checks = []check{{run: doctorSignals}}`): on precise graphs, a test that reaches a function reading the variable now reaches every function stored there, as a possible path naming the variable (`TestChecks -> RunChecks -> checks -> doctorSignals`). `tests doctorSignals` used to find no test.
 - Precise field uses (`usages Type.Field`, test selection for field changes) include reads and writes in `_test.go` files; they used to cover production packages only.
 - `gograph usages <Type>` (MCP `gograph_usages`) also lists type assertions (`x.(T)`, rows `type_assertion`) and type switch cases (`type_switch`). Rebuild the index to record them.
+- `review`, `plan` and `impact --uncommitted`/`--since` accept a changed test helper declared both in a package's tests and in its external `_test` package (the two share one stable ID); they used to refuse with "ambiguous graph identity". Review lists both declarations and says it covers both.
+- Publishing a graph (CLI builds, automatic refresh, MCP refresh) now loads the previous graph, computes its baseline and renders and stages the reports before taking the publication lock; the lock is held only to re-check freshness and rename the staged files (about 1.6 s down to 85 ms on this repository), so concurrent publishers no longer time out on large repositories. A timeout now names the lock file and the wait.
 
 ## v1.7.32 — 2026-12-02
 
