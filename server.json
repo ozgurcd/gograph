@@ -15,7 +15,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/ozgurcd/gograph/releases/download/v1.7.33/gograph_1.7.33_darwin_amd64.mcpb",
       "version": "1.7.33",
-      "fileSha256": "c0b0330034878f370ff30fe699d3a6c257a6305e41d5af110f688da5f53be3ff",
+      "fileSha256": "c7074d67b05397633eae31420c63c8136556f953f3fc03800aae5b6f4cdf761f",
       "transport": {
         "type": "stdio"
       }
@@ -33,7 +33,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/ozgurcd/gograph/releases/download/v1.7.33/gograph_1.7.33_linux_amd64.mcpb",
       "version": "1.7.33",
-      "fileSha256": "4a1ca1feed8631f93ae94ca1468ba9abf40a79e7a569f0713c80fc1acb582206",
+      "fileSha256": "837580c61300599e828077fdf896586466823aa405c8140ae017c68f4978edaa",
       "transport": {
         "type": "stdio"
       }
