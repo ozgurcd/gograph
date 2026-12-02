@@ -816,7 +816,7 @@ func NewServer(
 	// Tool: gograph_query
 	queryTool := mcp.NewTool("gograph_query",
 		mcp.WithBoolean("no_tests", mcp.Description("Exclude rows located in *_test.go files, matching CLI --no-tests")),
-		mcp.WithDescription("Search the graph index for symbols, packages, files, and import edges that match one or more keyword substrings. Multiple terms use OR semantics, matching CLI `query term...`. Receiver.Method terms match those methods. WHEN TO USE: Exploring by keyword when the package is unknown. NOT TO USE: When you already know the exact symbol (use gograph_source or gograph_node); for package dependency trees (use gograph_deps). RETURNS: Matching symbols, files, and imports; empty when no terms match."),
+		mcp.WithDescription("Search the graph index for symbols, packages, files, and import edges that match one or more keyword substrings (OR semantics). Receiver.Method terms match those methods. WHEN TO USE: Exploring by keyword when the package is unknown. NOT TO USE: When you already know the exact symbol (use gograph_source or gograph_node); for package dependency trees (use gograph_deps). RETURNS: Matching symbols, files, and imports (declarations of constraint-excluded files carry resolution_status inactive); empty when no terms match."),
 		mcp.WithString("term", mcp.Description("One keyword search term (e.g. 'AuthService' or a route path such as '/api/v1/users/{id}')")),
 		mcp.WithString("query", mcp.Description("Alias of term")),
 		mcp.WithArray("terms", mcp.Description("Optional list of keyword terms combined with OR semantics"), mcp.WithStringItems()),

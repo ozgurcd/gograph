@@ -123,6 +123,17 @@ from the same graph content and filters when testing parity. A running MCP
 process does not load a replacement binary: restart it after upgrading and
 check the `version` returned by `gograph_capabilities`.
 
+## Inactive declarations and nested modules
+
+Declarations of files the build context's constraints exclude are stored in
+the graph's `inactive_files` (path, package, digest, constraint, symbols).
+`query` rows for them carry `resolution_status: "inactive"` and a detail that
+names the constraint; `source` prints them with an `inactive: <constraint>`
+header. They are never returned by `callers`, `callees`, `tests`, `impact`,
+`plan` or `review`. `stale` JSON lists changed inactive files in
+`inactive_files_changed`, apart from `changed_files`. `build.nested_modules`
+lists nested modules with Go files that the graph does not contain.
+
 ## Git revisions
 
 The global CLI `--rev <ref>` resolves `ref` to a full commit ID with

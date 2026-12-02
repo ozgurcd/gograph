@@ -41,6 +41,8 @@ func staleGraphWarning(stale search.StaleResult) string {
 			shown = shown[:3]
 		}
 		reason = fmt.Sprintf("%d selected file(s) changed since the last build (for example %s)", count, strings.Join(shown, ", "))
+	} else if count := len(stale.InactiveFilesChanged); count > 0 {
+		reason = fmt.Sprintf("%d file(s) excluded by build constraints changed since the last build (for example %s)", count, stale.InactiveFilesChanged[0])
 	}
 	return "WARNING: the graph is stale: " + reason + "; results can miss or misplace new and edited code. Run `gograph build .` to refresh."
 }

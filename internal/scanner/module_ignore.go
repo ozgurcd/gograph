@@ -25,6 +25,8 @@ type moduleIgnoreTracker struct {
 	// expanding ./... (which precise loading uses), the walk then does not
 	// enter a nested module, whatever go.work or GOWORK say.
 	skipNested bool
+	// skipped lists the nested module directories the walk did not enter.
+	skipped []string
 }
 
 type moduleIgnoreScope struct {
@@ -109,6 +111,9 @@ func (t *moduleIgnoreTracker) enterDir(dir string) (bool, error) {
 	// The scope is still recorded so the selection fingerprint changes when a
 	// nested module boundary appears or disappears.
 	err = t.addScope(absDir)
+	if t.skipNested {
+		t.skipped = append(t.skipped, absDir)
+	}
 	return t.skipNested, err
 }
 

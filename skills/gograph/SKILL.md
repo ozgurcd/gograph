@@ -135,7 +135,7 @@ new declarations. CLI uses the same rules.
 |---|---|
 | `gograph_capabilities` | Record the running server version and discover what it exposes |
 | `gograph_explore` with `query=<term-or-symbol>` | Compact/standard/deep bounded discovery with shared CLI semantics; start compact and deepen only when needed |
-| `gograph_query` with `term=<term>` or `terms=[...]` | AST-derived structural symbol search; `package` narrows to one package (alone: its declarations) |
+| `gograph_query` with `term=<term>` or `terms=[...]` | AST-derived structural symbol search; `package` narrows to one package (alone: its declarations); rows from constraint-excluded files are labelled inactive |
 | `gograph_context` with `symbol=<symbol>` | Node + source + callers + callees + tests in one call |
 | `gograph_source` with `symbol=<symbol>`, optional `lines=START-END` | Verbatim declaration; `lines` reads part of a long body, or any region of an indexed `.go` file (`symbol=internal/app/manager.go`), including its imports |
 | CLI `gograph --rev <ref> <query>` | Read code, callers or tests at another commit, branch or tag without a checkout (CLI only; cached per commit in `<user cache>/gograph/revs/` with a compressed graph) |

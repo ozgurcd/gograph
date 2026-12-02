@@ -71,6 +71,23 @@ type Graph struct {
 	FlowFunctions   []FlowFunction    `json:"flow_functions,omitempty"`
 	Baseline        *GraphBaseline    `json:"baseline,omitempty"`
 	Build           *BuildMetadata    `json:"build,omitempty"`
+	// InactiveFiles are Go files of an indexed package that the build
+	// context's constraints leave out (another GOOS or GOARCH, cgo, tags).
+	// Only their declarations are kept: they are found by name, never by
+	// call graph, test selection or impact.
+	InactiveFiles []InactiveFile `json:"inactive_files,omitempty"`
+}
+
+// InactiveFile is one Go file excluded by build constraints, with the
+// declarations it would contribute on its own platform.
+type InactiveFile struct {
+	Path          string `json:"path"`
+	PackageName   string `json:"package_name"`
+	ContentDigest string `json:"content_digest"`
+	// Constraint is the file's //go:build expression, or the GOOS/GOARCH its
+	// file name selects (for example "linux").
+	Constraint string       `json:"constraint"`
+	Symbols    []SymbolNode `json:"symbols,omitempty"`
 }
 
 // VariableUse identifies a reference to a repository package-level variable.
@@ -157,6 +174,12 @@ type BuildMetadata struct {
 	TestCallResolution TestCallResolutionMode `json:"test_call_resolution,omitempty"`
 	Failures           []BuildFailure         `json:"failures,omitempty"`
 	Warnings           []string               `json:"warnings,omitempty"`
+	// InactiveIndexed is set when the build recorded InactiveFiles; graphs
+	// built before that are refreshed once when inactive files exist.
+	InactiveIndexed bool `json:"inactive_indexed,omitempty"`
+	// NestedModules are repository-relative directories with their own
+	// go.mod that this graph does not contain; each needs its own build.
+	NestedModules []string `json:"nested_modules,omitempty"`
 }
 
 type TestCallResolutionMode string

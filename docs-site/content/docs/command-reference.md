@@ -83,6 +83,15 @@ their separately documented limits.
 
 ### build
 
+Files of indexed packages that the build context's constraints exclude
+(another `GOOS`/`GOARCH`, cgo, an unset tag) are recorded as inactive files:
+their declarations are found by `query` and `source`, labelled
+`inactive: <constraint>`, and never join the call graph, test selection or
+impact. `//go:build ignore` tools stay out. Nested modules (directories with
+their own `go.mod` and Go files) are not indexed; the build names each and
+the commands that index and query it (`gograph build <dir>`, `--path <dir>`).
+Details: `docs/build-selection.md`.
+
 `--exclude-dirs=dir1,dir2` (also space-separated or repeated) omits literal
 repository-relative directory subtrees from both AST and precise targets,
 including tests. No globs, absolute paths, parent traversal, or root exclusion.
@@ -369,8 +378,10 @@ no indexed file has is reported as such. A file changed since the build is refus
 graph's build context leaves out (build constraints such as another `GOOS`, or
 an excluded directory) is printed from disk, whole, as `file.go:START-END` or
 with `--lines`, under a header saying its declarations are not indexed; a name
-inside it is refused with the platform to build for (`GOOS=linux gograph build
-.` for `x_linux.go`). A name that matches a declaration only when letter case
+inside it prints that declaration labelled `inactive: <constraint>` (declarations
+of such files are indexed by name only, with no call graph; see
+`docs/build-selection.md`). A file inside a nested module (its own `go.mod`)
+names that module and the `gograph build <dir>` / `--path <dir>` commands. A name that matches a declaration only when letter case
 is ignored (`newlauncher` for `newLauncher`) prints a `// note:` line above the
 block saying so. A declaration over the 64 KiB budget is refused with its span
 and a first line range that fits (`gograph source big.go:3-1570`). `--package P` (a package name, directory or import path) picks among same-named declarations: `gograph source Run --package internal/b`; a symbol not declared there is refused with the files that declare it, and `--package` is refused with file selectors and `--lines`. MCP:

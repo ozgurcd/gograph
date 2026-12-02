@@ -117,8 +117,55 @@ func Declarations(g *graph.Graph, keep func(file string) bool) []Result {
 		}
 		results = append(results, Result{Kind: string(s.Kind), StableID: s.ID, Name: name, File: s.File, Line: s.Line, Detail: string(s.Kind), Score: 1})
 	}
+	for _, file := range g.InactiveFiles {
+		if !keep(file.Path) {
+			continue
+		}
+		for _, s := range file.Symbols {
+			results = append(results, inactiveResult(s, file))
+		}
+	}
 	sortResults(results)
 	return results
+}
+
+// InactiveResolution marks results from files the build context leaves out.
+const InactiveResolution = "inactive"
+
+// inactiveResult renders a declaration of an inactive file the way query
+// prints declarations, labelled with the constraint that selects it.
+func inactiveResult(s graph.SymbolNode, file graph.InactiveFile) Result {
+	name := s.Name
+	if s.Receiver != "" {
+		name = fmt.Sprintf("(%s).%s", s.Receiver, s.Name)
+	}
+	return Result{
+		ResolutionStatus: InactiveResolution,
+		Kind:             string(s.Kind),
+		StableID:         s.ID,
+		Name:             name,
+		File:             file.Path,
+		Line:             s.Line,
+		Detail:           fmt.Sprintf("%s, inactive: %s (not in this graph's call graph)", s.Kind, file.Constraint),
+		Score:            1,
+	}
+}
+
+// InactiveSymbols returns the inactive declarations named symbolName (Name,
+// Receiver.Name or stable ID) with their files.
+func InactiveSymbols(g *graph.Graph, symbolName string) ([]graph.SymbolNode, []graph.InactiveFile) {
+	trimmed := strings.TrimSpace(symbolName)
+	var symbols []graph.SymbolNode
+	var files []graph.InactiveFile
+	for _, file := range g.InactiveFiles {
+		for _, s := range file.Symbols {
+			if s.Name == trimmed || s.ID == trimmed || (s.Receiver != "" && strings.TrimPrefix(s.Receiver, "*")+"."+s.Name == strings.TrimPrefix(trimmed, "*")) {
+				symbols = append(symbols, s)
+				files = append(files, file)
+			}
+		}
+	}
+	return symbols, files
 }
 
 // SourceInPackage prints the declarations named symbolName whose file belongs

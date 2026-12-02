@@ -1300,7 +1300,8 @@ func buildGraphWithConfigContext(ctx context.Context, absRoot string, buildConfi
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	files, selectionFingerprint, walkErrs := scanner.WalkWithConfigAndFingerprint(absRoot, buildConfig)
+	walk := scanner.WalkSelection(absRoot, buildConfig)
+	files, selectionFingerprint, walkErrs := walk.Paths, walk.Fingerprint, walk.Errs
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -1484,6 +1485,8 @@ func buildGraphWithConfigContext(ctx context.Context, absRoot string, buildConfi
 		return nil, fmt.Errorf("none of %d Go files parsed successfully: %s", len(files), firstFailure)
 	}
 	buildMetadata.Complete = len(buildMetadata.Failures) == 0 && len(buildMetadata.Warnings) == 0
+	indexInactiveFiles(g, absRoot, sourceReader, buildConfig, walk.Inactive, previous)
+	recordNestedModules(g, absRoot, walk.NestedModules)
 
 	pkgKeys := make([]string, 0, len(pkgMap))
 	for k := range pkgMap {
@@ -1856,6 +1859,9 @@ func printResults(cmd, query string, results []search.Result, emptyMsg string) i
 			fmt.Println("hint: " + hint)
 		} else if cmd == "query" && !strings.Contains(query, ".go:") {
 			fmt.Println("hint: query matches declarations; for text inside string literals (messages, keys, SQL) run gograph strings " + query)
+		}
+		for _, hint := range outsideGraphHints(loaded, query) {
+			fmt.Println("hint: " + hint)
 		}
 		if cmd == "tests" || cmd == "envs" || cmd == "usages" {
 			if state := currentOutputGraphState(); state != nil {
@@ -4292,9 +4298,10 @@ SEARCH & NAVIGATION
                              An exact-case name wins over names differing only by case
                              (a case-only match gets a // note:); oversize refusals name a
                              range that fits. A method asked on the wrong receiver names
-                             the receivers that declare it. A .go file left out by build
-                             constraints is printed from disk (whole, START-END, --lines),
-                             unindexed; a name in it is explained (GOOS=<os> or --tags).
+                             the receivers that declare it. A .go file build constraints
+                             exclude is printed from disk; query and source find its
+                             declarations, labelled inactive (no call graph).
+                             Nested modules are named at build, not indexed.
   public <package>           List only the exported (public) API of a package.
   fields <struct>            List all fields and types of a struct.
   embeds <struct>            Find which structs embed the given struct.
@@ -5116,6 +5123,12 @@ func runStale(rawArgs []string) int {
 			fmt.Printf("    %s\n", f)
 		}
 	}
+	if len(sr.InactiveFilesChanged) > 0 {
+		fmt.Printf("  %d file(s) excluded by build constraints changed (their declarations are indexed by name):\n", len(sr.InactiveFilesChanged))
+		for _, f := range sr.InactiveFilesChanged {
+			fmt.Printf("    %s\n", f)
+		}
+	}
 	fmt.Println("Run `gograph build .` to refresh.")
 	return exitStale
 }
@@ -5830,6 +5843,11 @@ func runSource(args []string) int {
 		if err != nil {
 			return "", err
 		}
+		if strings.Contains(term, ".go:") && lines == nil {
+			if src, ok, err := search.InactiveSource(g, root, term); ok {
+				return src, err
+			}
+		}
 		if src, ok, err := excludedGoFileSource(g, root, term, lines); ok {
 			return src, err
 		}
@@ -5850,7 +5868,13 @@ func runSource(args []string) int {
 	if len(terms) == 1 {
 		src, err := read(terms[0])
 		if err != nil {
-			return failCommandf("source", "source: %v", err)
+			message := fmt.Sprintf("source: %v", err)
+			if strings.Contains(err.Error(), "not found") {
+				for _, hint := range outsideGraphHints(g, terms[0]) {
+					message += "\nhint: " + hint
+				}
+			}
+			return failCommand("source", message)
 		}
 		if jsonMode {
 			return PrintJSON(okEnvelope("source", terms[0], src, 1))
@@ -6546,6 +6570,9 @@ func unindexedGoFile(g *graph.Graph, root, term string) error {
 		}
 		context += ")"
 	}
+	if dir := nestedModuleOf(g, clean); dir != "" {
+		return fmt.Errorf("%s is in nested module %s (its own go.mod), which this graph does not contain; gograph source %s prints it from disk; %s", clean, dir, clean, nestedModuleHint(dir))
+	}
 	example := "GOOS=windows gograph build . or gograph build . --tags=<tag>"
 	if goos := fileNameGOOS(clean); goos != "" {
 		example = "GOOS=" + goos + " gograph build ."
@@ -6634,6 +6661,11 @@ func excludedGoFileSource(g *graph.Graph, root, term string, lines *[2]int) (str
 		context += fmt.Sprintf(" (GOOS=%s GOARCH=%s)", g.Build.Selection.GOOS, g.Build.Selection.GOARCH)
 	}
 	header := fmt.Sprintf("// %s:%d-%d: not in the graph (build constraints exclude it from %s, or its directory is excluded). Printed from disk: its declarations are not indexed, so callers, tests and selectors do not see them.", clean, start, end, context)
+	if dir := nestedModuleOf(g, clean); dir != "" {
+		header = fmt.Sprintf("// %s:%d-%d: in nested module %s (its own go.mod), which this graph does not contain. Printed from disk; %s.", clean, start, end, dir, nestedModuleHint(dir))
+	} else if constraint := inactiveConstraint(g, clean); constraint != "" {
+		header = fmt.Sprintf("// %s:%d-%d: inactive (%s): build constraints exclude it from %s. Printed from disk; its declarations are indexed by name only (gograph query --path %s lists them), with no callers, tests or impact.", clean, start, end, constraint, context, clean)
+	}
 	return header + "\n" + strings.Join(all[start-1:end], "\n"), true, nil
 }
 

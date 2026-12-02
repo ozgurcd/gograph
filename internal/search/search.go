@@ -142,6 +142,21 @@ func Query(g *graph.Graph, terms []string) []Result {
 			}
 		}
 	}
+	// Declarations of files the build context leaves out are found by name
+	// and labelled; they are never in the call graph.
+	for _, file := range g.InactiveFiles {
+		for _, s := range file.Symbols {
+			score := match(s.Name) + match(s.Receiver)
+			for _, term := range terms {
+				if matched, qualified := qualifiedSymbolMatch(s, term); qualified && matched {
+					score++
+				}
+			}
+			if score > 0 {
+				add(inactiveResult(s, file))
+			}
+		}
+	}
 	for _, imp := range g.Imports {
 		if match(imp.ImportPath) > 0 {
 			add(Result{Kind: "import", Name: imp.ImportPath, File: imp.FromFile, Detail: "imported by " + imp.FromPackage, Score: 1})
@@ -1173,11 +1188,22 @@ func Source(g *graph.Graph, rootDir, symbolName string) (string, error) {
 	}
 	targets, err := sourceTargetsOrField(g, rootDir, symbolName)
 	if err != nil {
+		if len(targets) == 0 {
+			// Not declared in the build context: a file it excludes may.
+			if out, ok, inactiveErr := InactiveSource(g, rootDir, symbolName); ok {
+				return out, inactiveErr
+			}
+		}
 		return "", err
 	}
 	out, err := sourceBlocks(g, rootDir, symbolName, targets)
 	if err == nil && len(targets) == 1 {
 		if note := caseMatchNote(symbolName, targets[0]); note != "" {
+			out = note + "\n" + out
+		}
+	}
+	if err == nil {
+		if note := InactiveVariantsNote(g, symbolName); note != "" {
 			out = note + "\n" + out
 		}
 	}
