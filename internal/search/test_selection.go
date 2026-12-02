@@ -2,6 +2,7 @@ package search
 
 import (
 	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -524,4 +525,18 @@ func (snapshot *Snapshot) considerFormerTests(base *graph.Graph, root SelectionI
 		}
 	}
 	return count, true
+}
+
+// SelectionInputsUnder keeps the inputs whose file is scope (a
+// repository-relative file) or lies under it (a directory).
+func SelectionInputsUnder(inputs []SelectionInput, scope string) []SelectionInput {
+	scope = strings.TrimSuffix(path.Clean(filepath.ToSlash(scope)), "/")
+	kept := make([]SelectionInput, 0, len(inputs))
+	for _, input := range inputs {
+		file := filepath.ToSlash(input.File)
+		if file == scope || strings.HasPrefix(file, scope+"/") {
+			kept = append(kept, input)
+		}
+	}
+	return kept
 }

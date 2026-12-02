@@ -848,7 +848,8 @@ go test example.com/app/api
 ```
 
 A package whose every test is selected runs without `-run`, and long patterns
-are split at 16 KiB. Changed tests select themselves; `TestMain(*testing.M)` is not a selectable
+are split at 16 KiB. `--path F` (MCP `path`) keeps only the changes in file or directory `F` and
+refuses one without changes, naming the changed files. Changed tests select themselves; `TestMain(*testing.M)` is not a selectable
 test, and a change to it (or `tests TestMain`) selects every test of its package;
 `tests TestName/sub/path --format go-test|run` selects one literal `t.Run`
 subtest (`-run '^TestName$/^sub$/^path$'`, spaces written as `_` like go test;

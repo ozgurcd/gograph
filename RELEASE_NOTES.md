@@ -25,6 +25,8 @@ Fixed:
 - A function value inside a call on the right of an assignment (`m.hooks = append(m.hooks, m.history)`) is one caller row instead of two.
 - When automatic refresh waited for a concurrent build and reused its graph, the note now says a concurrent build rebuilt it instead of claiming this command rebuilt it; a refresh caused only by files excluded by build constraints says so.
 - Literal `t.Run` subtests are indexed (graph `subtests`, nested ones by full path): `gograph query <name>` finds them with their `-run` selector, `query --path x_test.go` lists them, and `gograph tests TestName/sub --format go-test|run` prints the command for that one subtest (`-run '^TestName$/^sub$'`; spaces become `_` as in go test). Rebuild the index to record them.
+- `gograph tests --uncommitted|--since <ref> --path F` (MCP `path`) selects tests for the changes in one file or directory only; a path without changes is refused with the list of changed files.
+- `gograph tests <symbol>` without `--transitive` says, when no test calls the symbol directly, how many tests reach it through other functions and which command lists them.
 
 ## v1.7.32 — 2026-12-02
 

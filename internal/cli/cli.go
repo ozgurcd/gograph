@@ -2363,7 +2363,7 @@ func runConcurrency(args []string) int {
 const testsUsage = "usage: gograph tests [symbol] [--transitive [--package name] [--exact-only]]\n" +
 	"       gograph tests <symbol> --format run|go-test [--package name] [--exact-only]\n" +
 	"       gograph tests <TestName>/<subtest> --format run|go-test   (one literal t.Run subtest)\n" +
-	"       gograph tests --uncommitted|--since <ref> [--format run|go-test] [--exact-only]\n" +
+	"       gograph tests --uncommitted|--since <ref> [--format run|go-test] [--exact-only] [--path F]\n" +
 	"       add --skip-passed [--go-flags '<flags>'] [--input <path>] [--trust-env] to leave out tests that passed on identical inputs\n" +
 	"       add --run [--max-time <duration>] [--stop-on-fail] to run the selection with go test and record each package as it finishes\n" +
 	"       gograph tests --record <go-test-json-file|-> [--go-flags '<flags>'] [--input <path>] [--trust-env]"
@@ -2375,6 +2375,7 @@ func runTests(args []string) int {
 	sinceRef := ""
 	format := ""
 	packageName := ""
+	changePath := ""
 	pageOptions := search.TestsPageOptions{}
 	pageFlags := false
 	var targets []string
@@ -2430,6 +2431,12 @@ func runTests(args []string) int {
 			}
 			format = args[index+1]
 			index++
+		case "--path":
+			if index+1 >= len(args) || strings.HasPrefix(args[index+1], "-") {
+				return failCommand("tests", "--path requires a file or directory")
+			}
+			changePath = args[index+1]
+			index++
 		case "--package":
 			if index+1 >= len(args) || strings.HasPrefix(args[index+1], "-") {
 				return failCommand("tests", "--package requires a Go package name or import path")
@@ -2477,6 +2484,8 @@ func runTests(args []string) int {
 		return failCommand("tests", "--go-flags, --input and --trust-env key test memory: use them with --skip-passed, --run or --record")
 	}
 	switch {
+	case changePath != "" && !changeMode:
+		return failCommand("tests", "--path keeps the changes in one file or directory: use it with --uncommitted or --since <ref>")
 	case uncommitted && sinceRef != "":
 		return failCommand("tests", "use either --uncommitted or --since <ref>, not both")
 	case changeMode && len(targets) > 0:
@@ -2500,7 +2509,7 @@ func runTests(args []string) int {
 		testMemory.graph = g
 	}
 	if changeMode {
-		return runTestSelectionForChanges(g, uncommitted, sinceRef, packageName, format, exactOnly, pageOptions.MaxDepth)
+		return runTestSelectionForChanges(g, uncommitted, sinceRef, packageName, changePath, format, exactOnly, pageOptions.MaxDepth)
 	}
 	term := ""
 	if len(targets) > 0 {
@@ -2611,6 +2620,11 @@ func runTests(args []string) int {
 	code := printResults("tests", term, results, emptyMsg)
 	if len(results) == 0 && term != "" && !jsonMode && !filesOnlyMode {
 		printDeclarationTestsHint(g, term, "")
+		// Direct lookup lists only tests that call the symbol themselves;
+		// say how many reach it through other functions.
+		if report := search.NewSnapshot(g).TransitiveTests(term, "", false); report.Status != "not_found" && len(report.Tests) > 0 {
+			fmt.Printf("hint: no test calls %s directly; %d test(s) reach it through other functions: gograph tests %s --transitive (or --format go-test)\n", term, len(report.Tests), shellQuoteArg(term))
+		}
 	}
 	return code
 }
@@ -2724,7 +2738,7 @@ func runTestSelectionForSymbol(g *graph.Graph, term, packageName, format string,
 	return printTestSelection(selection, format)
 }
 
-func runTestSelectionForChanges(g *graph.Graph, uncommitted bool, sinceRef, packageName, format string, exactOnly bool, maxDepth int) int {
+func runTestSelectionForChanges(g *graph.Graph, uncommitted bool, sinceRef, packageName, changePath, format string, exactOnly bool, maxDepth int) int {
 	ref, selector := sinceRef, "--since "+sinceRef
 	if uncommitted {
 		ref, selector = "HEAD", "--uncommitted"
@@ -2737,6 +2751,18 @@ func runTestSelectionForChanges(g *graph.Graph, uncommitted bool, sinceRef, pack
 		return failCommand("tests", "cannot select tests from incomplete changes: "+strings.Join(changes.Diagnostics, "; "))
 	}
 	inputs := search.SelectionInputsFromChanges(changes)
+	if changePath != "" {
+		_, scope := pathScope(changePath)
+		if scope == "" {
+			return failCommandf("tests", "--path %q is not a file or directory inside the repository", changePath)
+		}
+		kept := search.SelectionInputsUnder(inputs, scope)
+		if len(kept) == 0 {
+			return failCommandf("tests", "no changed declaration is in %s; changed files: %s", scope, strings.Join(changes.ChangedFiles, ", "))
+		}
+		inputs = kept
+		selector += " --path " + scope
+	}
 	var base *graph.Graph
 	for _, input := range inputs {
 		if input.Change == string(search.ChangeDeleted) && !strings.HasSuffix(input.File, "_test.go") {
@@ -4663,16 +4689,16 @@ EXTRACTION
                              start a process (exec.Command), as possible.
                              --exact-only drops possible paths. --package takes a Go package
                              name or import path; with --uncommitted or --since it keeps the
-                             selected tests of that package. A declaration the change deleted
-                             selects the tests that reached it in the compared revision.
+                             selected tests of that package; --path F only the changes in F.
+                             A declaration the change deleted selects the tests that reached
+                             it in the compared revision.
                              Without --max-depth, a note on stderr counts tests reached only
                              through more than 3 call levels; an empty selection says so.
                              Another note counts tests selected only through possible paths
                              (interface dispatch, a signature naming a type) and what
                              --exact-only keeps.
-                             Direct lookup accepts Receiver.Method, including pointer receivers,
-                             as well as a full stable symbol ID; pkg::Name also finds the
-                             method Name of that package.
+                             Direct lookup accepts Receiver.Method, (*T).M, stable IDs and
+                             pkg::Name; when it finds none, it counts the reaching tests.
                              Test memory (skip tests that passed on identical inputs, in
                              any worktree): gograph tests --uncommitted --skip-passed --run
                              --skip-passed drops passed tests; --run runs the rest with go
