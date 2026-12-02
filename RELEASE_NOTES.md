@@ -21,6 +21,9 @@ Fixed:
 - `gograph usages <Type>` (MCP `gograph_usages`) also lists type assertions (`x.(T)`, rows `type_assertion`) and type switch cases (`type_switch`). Rebuild the index to record them.
 - `review`, `plan` and `impact --uncommitted`/`--since` accept a changed test helper declared both in a package's tests and in its external `_test` package (the two share one stable ID); they used to refuse with "ambiguous graph identity". Review lists both declarations and says it covers both.
 - Publishing a graph (CLI builds, automatic refresh, MCP refresh) now loads the previous graph, computes its baseline and renders and stages the reports before taking the publication lock; the lock is held only to re-check freshness and rename the staged files (about 1.6 s down to 85 ms on this repository), so concurrent publishers no longer time out on large repositories. A timeout now names the lock file and the wait.
+- `TestMain(*testing.M)` is no longer emitted or counted as a selected test (`-run '^(TestMain)$'` ran nothing). A change to it, or `gograph tests TestMain`, selects every test of its package.
+- A function value inside a call on the right of an assignment (`m.hooks = append(m.hooks, m.history)`) is one caller row instead of two.
+- When automatic refresh waited for a concurrent build and reused its graph, the note now says a concurrent build rebuilt it instead of claiming this command rebuilt it; a refresh caused only by files excluded by build constraints says so.
 
 ## v1.7.32 — 2026-12-02
 

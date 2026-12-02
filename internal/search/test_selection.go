@@ -265,6 +265,23 @@ func (snapshot *Snapshot) SelectTestsWithBase(selector string, roots []Selection
 			})
 			continue
 		}
+		if isTestMainSymbol(symbol) {
+			// TestMain wraps every test of its package's test binary (the
+			// package and its external _test package share one directory).
+			count := 0
+			dir := path.Dir(path.Clean(symbol.File))
+			for _, candidate := range g.Symbols {
+				if isTestEntrySymbol(candidate) && path.Dir(path.Clean(candidate.File)) == dir &&
+					consider(candidate, reverseAttributionState{id: candidate.ID, resolution: "exact", depth: 1}) {
+					count++
+				}
+			}
+			selection.Roots = append(selection.Roots, SelectionRoot{
+				StableID: symbol.ID, Name: symbol.Name, Kind: string(symbol.Kind), File: symbol.File, Line: symbol.Line,
+				Change: root.Change, Tests: count,
+			})
+			continue
+		}
 		count := 0
 		for _, match := range matches {
 			if isTestEntrySymbol(match) && consider(match, reverseAttributionState{id: match.ID, resolution: "exact"}) {

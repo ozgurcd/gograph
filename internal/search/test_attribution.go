@@ -524,7 +524,7 @@ func reverseAttributionPath(best map[string]reverseAttributionState, tests map[s
 }
 
 func isTestEntrySymbol(symbol graph.SymbolNode) bool {
-	if symbol.Kind != graph.KindFunction || !isTestFile(symbol.File) {
+	if symbol.Kind != graph.KindFunction || !isTestFile(symbol.File) || isTestMainSymbol(symbol) {
 		return false
 	}
 	return isGoTestEntryName(symbol.Name, "Test") ||
@@ -1048,4 +1048,12 @@ func ResolveTestHelpers(g *graph.Graph, term, packageName string) []graph.Symbol
 		}
 	}
 	return nil
+}
+
+// isTestMainSymbol reports whether symbol is a package's TestMain(*testing.M):
+// the test binary's entry point, not a test that -run can select. A change to
+// it affects every test of its package.
+func isTestMainSymbol(symbol graph.SymbolNode) bool {
+	return symbol.Kind == graph.KindFunction && symbol.Name == "TestMain" && isTestFile(symbol.File) &&
+		(symbol.Signature == "" || strings.Contains(symbol.Signature, "testing.M"))
 }

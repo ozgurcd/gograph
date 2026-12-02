@@ -1199,6 +1199,7 @@ func runBuild(args []string) int {
 		if meta := loadGraphMeta(absRoot); meta != nil && unchangedGraphFits(absRoot, meta, options.Precise) &&
 			!search.StaleWithConfig(meta, absRoot, buildConfig).IsStale {
 			fmt.Printf("  graph is current for this source and build context; nothing written (--force rebuilds): %s\n", filepath.Join(absRoot, graphFile))
+			lastBuildReusedGraph = true
 			return 0
 		}
 	}
@@ -1206,11 +1207,13 @@ func runBuild(args []string) int {
 	if waitedForBuild && configErr == nil && previous != nil &&
 		concurrentBuildFits(previous, options.Precise, search.StaleWithConfig(previous, absRoot, buildConfig).IsStale) {
 		fmt.Printf("  reused the graph the concurrent build just published: %s\n", filepath.Join(absRoot, graphFile))
+		lastBuildReusedGraph = true
 		return 0
 	}
 	if !options.Force && configErr == nil && unchangedGraphFits(absRoot, previous, options.Precise) &&
 		!search.StaleWithConfig(previous, absRoot, buildConfig).IsStale {
 		fmt.Printf("  graph is current for this source and build context; nothing written (--force rebuilds): %s\n", filepath.Join(absRoot, graphFile))
+		lastBuildReusedGraph = true
 		return 0
 	}
 	if note := droppedTagsNote(previous, options.Tags); note != "" {

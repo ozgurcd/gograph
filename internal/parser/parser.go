@@ -1462,6 +1462,11 @@ func extractFuncDecl(fset *token.FileSet, d *ast.FuncDecl, relPath, pkgName, pkg
 			// enclosing function so reachability tracks the value through
 			// the assignment. See Bug 1 in the gograph audit.
 			for _, rhs := range assign.Rhs {
+				if _, isCall := ast.Unparen(rhs).(*ast.CallExpr); isCall {
+					// Arguments of a call already produce edges at the call
+					// (x = append(x, h.m) must not list h.m twice).
+					continue
+				}
 				var refs []string
 				collectFuncRefs(rhs, &refs)
 				for _, ref := range refs {

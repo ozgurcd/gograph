@@ -847,7 +847,8 @@ go test example.com/app/api
 ```
 
 A package whose every test is selected runs without `-run`, and long patterns
-are split at 16 KiB. Changed tests select themselves; tests deleted by the
+are split at 16 KiB. Changed tests select themselves; `TestMain(*testing.M)` is not a selectable
+test, and a change to it (or `tests TestMain`) selects every test of its package; tests deleted by the
 change are never listed; a deleted function still in the pre-change graph
 selects the tests that reached it. A changed type (or `tests <Type>`) selects
 the tests of the functions that use it: its methods (exact), functions whose

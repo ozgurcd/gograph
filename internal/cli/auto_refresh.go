@@ -81,6 +81,7 @@ func refreshStaleLoadedGraph(g *graph.Graph) *graph.Graph {
 	if err := session.GuardCallerMutationAt(root, callerSessionID); err != nil {
 		return g
 	}
+	lastBuildReusedGraph = false
 	if code := runQuietBuild(autoRefreshBuildArgs(g, root)); code != exitSuccess {
 		reportAutoRefresh("the graph is stale and the automatic rebuild failed; answering from the stale graph")
 		return g
@@ -92,10 +93,22 @@ func refreshStaleLoadedGraph(g *graph.Graph) *graph.Graph {
 	files := "the Go build context"
 	if count := len(stale.ChangedFiles); count > 0 {
 		files = fmt.Sprintf("%d changed file(s)", count)
+	} else if count := len(stale.InactiveFilesChanged); count > 0 {
+		files = fmt.Sprintf("%d changed file(s) excluded by build constraints", count)
 	}
-	reportAutoRefresh(fmt.Sprintf("rebuilt the stale graph (%s) before answering; --no-refresh or GOGRAPH_NO_REFRESH=1 turns this off", files))
+	action := "rebuilt the stale graph"
+	if lastBuildReusedGraph {
+		// Another process rebuilt it while this one waited for the build lock.
+		action = "a concurrent build rebuilt the stale graph"
+	}
+	reportAutoRefresh(fmt.Sprintf("%s (%s) before answering; --no-refresh or GOGRAPH_NO_REFRESH=1 turns this off", action, files))
 	return refreshed
 }
+
+// lastBuildReusedGraph is set when runBuild returned without building
+// because the published graph already fit (often one a concurrent build had
+// just published), so the automatic refresh does not claim it rebuilt.
+var lastBuildReusedGraph bool
 
 // droppedTagsNote warns when an explicit build without --tags (and without
 // GOFLAGS -tags) replaces a graph recorded with build tags: the new graph
