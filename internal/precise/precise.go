@@ -455,6 +455,16 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 					}
 					continue
 				}
+				// CHA treats unconstrained function values (for example the
+				// context.CancelFunc returned by context.WithTimeout, or a
+				// func-typed struct field) as calls to every function with a
+				// compatible signature. Those are neither repository call edges
+				// nor a resolution of the parser's edge, even when a candidate
+				// shares the field's name; markCallSitesOutsideCHA labels the
+				// parser edge as a function-value call instead.
+				if !edge.Site.Common().IsInvoke() && edge.Site.Common().StaticCallee() == nil {
+					continue
+				}
 				if existingIdx, dup := astEdgeIdx[key]; dup {
 					// Backfill: existing AST edge has no CalleeSymbolID.
 					// Fill it from CHA's resolution if we got one.
@@ -469,15 +479,6 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 						g.Calls[existingIdx].CalleeSymbolID = calleeSymID
 						g.Calls[existingIdx].Resolution = graph.CallResolutionStatic
 					}
-					continue
-				}
-
-				// CHA treats unconstrained function values (for example the
-				// context.CancelFunc returned by context.WithTimeout) as calls to
-				// every function with a compatible signature. Those are not useful
-				// repository call edges. Keep interface invokes and true static
-				// calls; skip unresolved function-value expansions.
-				if !edge.Site.Common().IsInvoke() && edge.Site.Common().StaticCallee() == nil {
 					continue
 				}
 
@@ -508,6 +509,7 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 			}
 		}
 		g.Calls = materializeInvokeCalls(g.Calls, invokeGroups)
+		markCallSitesOutsideCHA(prog, cg, g, analysisRoot)
 	}
 
 	// 3. Indirect mutations via mutating-method calls (Bug 17/28).

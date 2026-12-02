@@ -4333,7 +4333,6 @@ CALL GRAPH
                              Blast radius of all uncommitted modified symbols.
   impact --since <ref> [--exact-only]
                              Blast radius of all symbols changed since a git ref (e.g. main, HEAD~5).
-                             Composes changes --git <ref> + impact into one call.
                              Results retain canonical identities and exact/possible certainty.
                              --exact-only excludes every path depending on possible evidence.
                              Mermaid uses dotted edges for possible paths; no silent hop cutoff.
@@ -4351,7 +4350,8 @@ CALL GRAPH
                              T{}.M(), new(T).M(), x.(T).M()) and skip same-name methods of a known
                              other type or of a package outside the graph (bytes.Buffer); callers,
                              tests, plan and coverage use it. Unknown receivers stay candidates.
-                             --precise improves resolution (chained calls, interface dispatch).
+                             --precise improves resolution (chained calls, interface dispatch)
+                             and drops func-field calls (d.start()) from method callers.
   trace <err_str>            Find the origin of an error and trace backwards to entry points.
   orphans                    Functions unreachable from runtime/test/route/public entry
                              points via BFS, including dead chains with internal callers.

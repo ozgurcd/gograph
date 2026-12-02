@@ -123,6 +123,14 @@ from the same graph content and filters when testing parity. A running MCP
 process does not load a replacement binary: restart it after upgrading and
 check the `version` returned by `gograph_capabilities`.
 
+## Function-value calls
+
+On precise graphs, a call edge with `resolution: "func_value"` is a call
+through a function value (a func-typed field, variable or parameter). It has
+no `callee_symbol_id` and is never matched to a declaration by name in
+`callers`, `impact`, `tests`, `coverage` or `plan`; the functions stored in
+that value are recorded as references where they are assigned.
+
 ## Inactive declarations and nested modules
 
 Declarations of files the build context's constraints exclude are stored in

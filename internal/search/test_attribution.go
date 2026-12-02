@@ -339,6 +339,9 @@ func (snapshot *Snapshot) Coverage(query, packageName string, exactOnly bool) Co
 				enqueue(coverageState{id: edge.CalleeSymbolID, resolution: resolution, depth: state.depth + 1, parent: state.id})
 				continue
 			}
+			if edge.Resolution == graph.CallResolutionFuncValue {
+				continue
+			}
 			for _, id := range snapshot.unresolvedTargets().receiverTargetIDs(edge.CalleeRaw, symbols[state.id].PackageName, edge.QualifierType, edge.File) {
 				enqueue(coverageState{id: id, resolution: "possible", depth: state.depth + 1, parent: state.id})
 			}
@@ -607,6 +610,10 @@ func buildAttributionGraph(g *graph.Graph) attributionGraphData {
 			for _, from := range fromIDs {
 				add(from, call.CalleeSymbolID, resolution)
 			}
+			continue
+		}
+		if call.Resolution == graph.CallResolutionFuncValue {
+			// A function-value call names no declaration.
 			continue
 		}
 		for _, from := range fromIDs {

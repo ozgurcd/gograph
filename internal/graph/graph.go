@@ -592,6 +592,12 @@ const (
 	CallResolutionStatic    CallResolution = "resolved_static"
 	CallResolutionCHA       CallResolution = "cha_possible_target"
 	CallResolutionSynthetic CallResolution = "synthetic_wrapper"
+	// CallResolutionFuncValue marks a call the type checker proves is a call
+	// through a function value (a func-typed field, variable or parameter),
+	// not a call of a declared function or method. It never matches a
+	// declaration by name; the function values stored there are recorded as
+	// references where they are assigned.
+	CallResolutionFuncValue CallResolution = "func_value"
 )
 
 // ImportEdge records an import statement in a file.

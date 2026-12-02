@@ -139,6 +139,11 @@ func (matcher *callTargetMatcher) matches(edge graph.CallEdge, callerID string) 
 // imports its package under; a method must be called through some receiver
 // expression whose lexically known type, if any, can reach the target.
 func (matcher *callTargetMatcher) rawCallMayTarget(edge graph.CallEdge, callerID string, target graph.SymbolNode) bool {
+	if edge.Resolution == graph.CallResolutionFuncValue {
+		// A proven function-value call (d.start() through a func field)
+		// cannot call a declaration that merely shares the name.
+		return false
+	}
 	qualifier, name := splitRawCallee(edge.CalleeRaw)
 	if name != target.Name {
 		return false
