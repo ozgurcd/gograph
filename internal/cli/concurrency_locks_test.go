@@ -183,6 +183,31 @@ func (m *M) balanced() {
 }
 
 func (m *M) flush() {}
+
+func (m *M) lock()   { m.mu.Lock() }
+func (m *M) unlock() { m.mu.Unlock() }
+func (m *M) rlock()  { m.rw.RLock() }
+func (m *M) locked() { m.mu.Lock(); defer m.mu.Unlock() }
+
+func (m *M) guarded() {
+	m.lock()
+	defer m.unlock()
+	m.flush()
+}
+
+func (m *M) reads() int {
+	m.rlock()
+	m.flush()
+	m.rw.RUnlock()
+	return m.n
+}
+
+func (m *M) inner() {
+	m.lock()
+	m.flush()
+	m.unlock()
+	m.locked()
+}
 `,
 	}
 	for name, body := range files {
@@ -198,6 +223,9 @@ func (m *M) flush() {}
 		"M.try":      {"m.mu.TryLock() line 39: unlocked at line 43", "  42: m.flush()"},
 		"M.read":     {"m.rw.RLock() via readLock line 47: unlocked at line 49", "  48: m.flush()"},
 		"M.balanced": {"no Lock/RLock calls in this function"},
+		"M.guarded":  {"m.mu.Lock() via m.lock line 66: held until return (deferred unlock at line 67), lines 66-69\n  68: m.flush()\n"},
+		"M.reads":    {"m.rw.RLock() via m.rlock line 72: unlocked at line 74, lines 72-74\n  73: m.flush()\n"},
+		"M.inner":    {"m.mu.Lock() via m.lock line 79: unlocked at line 81, lines 79-81\n  80: m.flush()\n"},
 	}
 	for selector, want := range cases {
 		out, stderr, code := runCLIParityInDir(t, root, func() int { return Run([]string{"concurrency", "--locks", selector}) })

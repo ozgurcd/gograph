@@ -123,10 +123,11 @@ func LockScopes(g *graph.Graph, rootDir, term string) (LockScopeReport, error) {
 	}
 	var calls []callSite
 	type helperCall struct {
-		call  *ast.CallExpr
-		arg   int
-		mutex string
-		line  int
+		call     *ast.CallExpr
+		arg      int
+		mutex    string
+		line     int
+		deferred bool
 	}
 	var helperCalls []helperCall
 	type block struct{ pos, end token.Pos }
@@ -164,8 +165,13 @@ func LockScopes(g *graph.Graph, rootDir, term string) (LockScopeReport, error) {
 				}
 				for i, arg := range x.Args {
 					if unary, ok := arg.(*ast.UnaryExpr); ok && unary.Op == token.AND {
-						helperCalls = append(helperCalls, helperCall{call: x, arg: i, mutex: types.ExprString(unary.X), line: line})
+						helperCalls = append(helperCalls, helperCall{call: x, arg: i, mutex: types.ExprString(unary.X), line: line, deferred: deferred || deferredCalls[x]})
 					}
+				}
+				if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
+					// A method call may lock or release a mutex field of its
+					// receiver (m.lock()); arg -1 marks the receiver.
+					helperCalls = append(helperCalls, helperCall{call: x, arg: -1, mutex: types.ExprString(sel.X), line: line, deferred: deferred || deferredCalls[x]})
 				}
 				calls = append(calls, callSite{text: callText(x.Fun), pos: x.Pos(), line: line})
 			}
@@ -173,12 +179,31 @@ func LockScopes(g *graph.Graph, rootDir, term string) (LockScopeReport, error) {
 		})
 	}
 	walk(fn.Body, false)
-	helpers := lockHelperResolver{g: g, reader: reader, cache: map[string]string{}}
+	helpers := lockHelperResolver{g: g, reader: reader, cache: map[string]helperEffect{}}
+	// releaseCalls holds the unlock helper calls, which are releases rather
+	// than calls made under the lock.
+	releaseCalls := map[token.Pos]bool{}
+	receiver := ""
+	if fn.Recv != nil {
+		receiver = parameterName(fn.Recv, 0)
+	}
 	for _, helper := range helperCalls {
 		lparen := fset.Position(helper.call.Lparen)
-		calleeID := helpers.calleeID(target, helper.call, lparen)
-		if verb := helpers.lockVerb(calleeID, helper.arg); verb != "" {
-			locks = append(locks, lockSite{mutex: helper.mutex, verb: verb, unlock: unlockFor(verb), pos: helper.call.Pos(), end: helper.call.End(), line: helper.line, via: callText(helper.call.Fun)})
+		calleeID := helpers.calleeID(target, receiver, helper.call, lparen)
+		effect := helpers.effect(calleeID, helper.arg)
+		mutex := helper.mutex
+		if effect.field != "" {
+			mutex += "." + effect.field
+		}
+		site := lockSite{mutex: mutex, pos: helper.call.Pos(), end: helper.call.End(), line: helper.line, via: callText(helper.call.Fun)}
+		switch effect.verb {
+		case "Lock", "RLock":
+			site.verb, site.unlock = effect.verb, unlockFor(effect.verb)
+			locks = append(locks, site)
+		case "Unlock", "RUnlock":
+			site.unlock, site.deferred = effect.verb, helper.deferred
+			unlocks = append(unlocks, site)
+			releaseCalls[helper.call.Pos()] = true
 		}
 	}
 	for i := range unlocks {
@@ -230,7 +255,7 @@ func LockScopes(g *graph.Graph, rootDir, term string) (LockScopeReport, error) {
 			scope.EndLine = report.EndLine
 		}
 		for _, call := range calls {
-			if call.pos <= lock.end || call.pos >= end || releasedBefore(unlocks, lock, limit, call.pos) {
+			if call.pos <= lock.end || call.pos >= end || releaseCalls[call.pos] || releasedBefore(unlocks, lock, limit, call.pos) {
 				continue
 			}
 			scope.Calls = append(scope.Calls, LockCall{Call: call.text, Line: call.line})
@@ -268,95 +293,176 @@ func unlockFor(verb string) string {
 type lockHelperResolver struct {
 	g      *graph.Graph
 	reader *sourcefs.Reader
-	cache  map[string]string
+	cache  map[string]helperEffect
 }
 
 // calleeID returns the indexed target of a call: the resolved call edge at
-// its position, else a bare call to a function of the caller's package.
-func (r lockHelperResolver) calleeID(caller graph.SymbolNode, call *ast.CallExpr, lparen token.Position) string {
+// its position, else a bare call to a function of the caller's package, or a
+// call on the caller's own receiver (receiver names it) to a method of the
+// same receiver type.
+func (r lockHelperResolver) calleeID(caller graph.SymbolNode, receiver string, call *ast.CallExpr, lparen token.Position) string {
 	for _, edge := range r.g.Calls {
 		if edge.CalleeSymbolID != "" && edge.File == caller.File && edge.Line == lparen.Line && edge.Column == lparen.Column {
 			return edge.CalleeSymbolID
 		}
 	}
-	ident, ok := call.Fun.(*ast.Ident)
 	separator := strings.LastIndex(caller.ID, "::")
-	if !ok || separator <= 0 {
+	if separator <= 0 {
 		return ""
 	}
-	return caller.ID[:separator+2] + ident.Name
+	pkg := caller.ID[:separator+2]
+	switch fun := call.Fun.(type) {
+	case *ast.Ident:
+		return pkg + fun.Name
+	case *ast.SelectorExpr:
+		x, ok := fun.X.(*ast.Ident)
+		if !ok || receiver == "" || x.Name != receiver {
+			return ""
+		}
+		receiverType := strings.Trim(caller.Receiver, "(*)")
+		for _, symbol := range r.g.Symbols {
+			if symbol.Kind == graph.KindMethod && symbol.Name == fun.Sel.Name && strings.HasPrefix(symbol.ID, pkg) && strings.Trim(symbol.Receiver, "(*)") == receiverType {
+				return symbol.ID
+			}
+		}
+	}
+	return ""
 }
 
-// lockVerb returns the lock verb a helper applies to its parameter at index
-// arg, or "" when it takes no lock on it or defers the release.
-func (r lockHelperResolver) lockVerb(calleeID string, arg int) string {
+// helperEffect is what a lock helper leaves behind for its caller: a lock
+// (verb "Lock" or "RLock") or a release (verb "Unlock" or "RUnlock") of the
+// mutex it was given, or of field of its receiver.
+type helperEffect struct {
+	verb  string
+	field string
+}
+
+// effect returns what the helper calleeID does to the mutex passed as
+// argument arg, or, with arg < 0, to a mutex field of its receiver. A helper
+// that both locks and defers the release leaves nothing behind.
+func (r lockHelperResolver) effect(calleeID string, arg int) helperEffect {
 	if calleeID == "" {
-		return ""
+		return helperEffect{}
 	}
 	key := fmt.Sprintf("%s#%d", calleeID, arg)
-	if verb, ok := r.cache[key]; ok {
-		return verb
+	if cached, ok := r.cache[key]; ok {
+		return cached
 	}
-	verb := ""
-	defer func() { r.cache[key] = verb }()
+	result := helperEffect{}
+	defer func() { r.cache[key] = result }()
+	fn := r.declaration(calleeID, arg < 0)
+	if fn == nil {
+		return result
+	}
+	// owner reports whether a Lock/Unlock receiver expression is the helper's
+	// mutex, and for a receiver helper which field of the receiver it is.
+	var owner func(expr string) (string, bool)
+	if arg >= 0 {
+		param := parameterName(fn.Type.Params, arg)
+		if param == "" {
+			return result
+		}
+		owner = func(expr string) (string, bool) { return "", expr == param }
+	} else {
+		receiver := parameterName(fn.Recv, 0)
+		if receiver == "" || receiver == "_" {
+			return result
+		}
+		owner = func(expr string) (string, bool) {
+			if !strings.HasPrefix(expr, receiver+".") {
+				return "", false
+			}
+			return strings.TrimPrefix(expr, receiver+"."), true
+		}
+	}
+	lockVerb, unlockVerb, field := "", "", ""
+	deferredUnlock := map[string]bool{}
+	ast.Inspect(fn.Body, func(node ast.Node) bool {
+		if _, ok := node.(*ast.FuncLit); ok {
+			return false
+		}
+		if deferStmt, ok := node.(*ast.DeferStmt); ok {
+			if sel, ok := deferStmt.Call.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Unlock" || sel.Sel.Name == "RUnlock") {
+				if f, ok := owner(types.ExprString(sel.X)); ok {
+					deferredUnlock[f] = true
+				}
+			}
+			return false
+		}
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || len(call.Args) != 0 {
+			return true
+		}
+		f, ok := owner(types.ExprString(sel.X))
+		if !ok || (field != "" && f != field) {
+			return true
+		}
+		switch sel.Sel.Name {
+		case "Lock", "TryLock":
+			field = f
+			if lockVerb == "" {
+				lockVerb = "Lock"
+			}
+		case "RLock", "TryRLock":
+			field, lockVerb = f, "RLock"
+		case "Unlock", "RUnlock":
+			field, unlockVerb = f, sel.Sel.Name
+		}
+		return true
+	})
+	switch {
+	case lockVerb != "" && !deferredUnlock[field]:
+		result = helperEffect{verb: lockVerb, field: field}
+	case lockVerb == "" && unlockVerb != "":
+		result = helperEffect{verb: unlockVerb, field: field}
+	}
+	return result
+}
+
+// declaration parses the indexed function (or, with method set, method)
+// calleeID from current source; nil when it is not indexed, changed after
+// the build or unreadable.
+func (r lockHelperResolver) declaration(calleeID string, method bool) *ast.FuncDecl {
+	kind := graph.KindFunction
+	if method {
+		kind = graph.KindMethod
+	}
 	var symbol graph.SymbolNode
 	for _, candidate := range r.g.Symbols {
-		if candidate.ID == calleeID && candidate.Kind == graph.KindFunction {
+		if candidate.ID == calleeID && candidate.Kind == kind {
 			symbol = candidate
 			break
 		}
 	}
 	if symbol.ID == "" {
-		return ""
+		return nil
 	}
 	data, err := r.reader.ReadFile(symbol.File)
-	if err != nil || (indexedFileDigest(r.g, symbol.File) != "" && indexedFileDigest(r.g, symbol.File) != graph.SourceDigest(data)) {
-		return ""
+	if err != nil {
+		return nil
+	}
+	if recorded := indexedFileDigest(r.g, symbol.File); recorded != "" && recorded != graph.SourceDigest(data) {
+		return nil
 	}
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, symbol.File, data, parser.SkipObjectResolution)
 	if err != nil {
-		return ""
+		return nil
 	}
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil || fn.Body == nil || fn.Name.Name != symbol.Name {
+		if !ok || fn.Body == nil || fn.Name.Name != symbol.Name || (fn.Recv != nil) != method {
 			continue
 		}
-		param := parameterName(fn.Type.Params, arg)
-		if param == "" {
-			return ""
+		if line := fset.Position(fn.Name.Pos()).Line; line >= symbol.Line && (symbol.EndLine == 0 || line <= symbol.EndLine) {
+			return fn
 		}
-		deferredUnlock := false
-		ast.Inspect(fn.Body, func(node ast.Node) bool {
-			if deferStmt, ok := node.(*ast.DeferStmt); ok {
-				if sel, ok := deferStmt.Call.Fun.(*ast.SelectorExpr); ok && types.ExprString(sel.X) == param && (sel.Sel.Name == "Unlock" || sel.Sel.Name == "RUnlock") {
-					deferredUnlock = true
-				}
-				return true
-			}
-			call, ok := node.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && len(call.Args) == 0 && types.ExprString(sel.X) == param {
-				switch sel.Sel.Name {
-				case "Lock", "TryLock":
-					if verb == "" {
-						verb = "Lock"
-					}
-				case "RLock", "TryRLock":
-					verb = "RLock"
-				}
-			}
-			return true
-		})
-		if deferredUnlock {
-			verb = ""
-		}
-		return verb
 	}
-	return ""
+	return nil
 }
 
 // parameterName returns the name of the parameter at index, counting each

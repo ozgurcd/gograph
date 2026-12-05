@@ -355,6 +355,49 @@ func TestHotspot_BareCallsNeverCountForMethods(t *testing.T) {
 	}
 }
 
+func TestHotspotCountsMultiTargetDispatchOnlyWithPossible(t *testing.T) {
+	// err.Error() with two possible targets counts for neither by default;
+	// a dynamic site with one possible target counts for it.
+	cha := graph.CallResolutionCHA
+	g := &graph.Graph{
+		Symbols: []graph.SymbolNode{
+			{ID: "ex/p::(*A).Error", Name: "Error", Receiver: "*A", PackageName: "p", Kind: graph.KindMethod, File: "p.go", Line: 1},
+			{ID: "ex/p::(*B).Error", Name: "Error", Receiver: "*B", PackageName: "p", Kind: graph.KindMethod, File: "p.go", Line: 2},
+			{ID: "ex/p::(*S).Run", Name: "Run", Receiver: "*S", PackageName: "p", Kind: graph.KindMethod, File: "p.go", Line: 3},
+		},
+		Calls: []graph.CallEdge{
+			{CallerSymbolID: "ex/p::F", CallerName: "F", CalleeRaw: "err.Error", CalleeSymbolID: "ex/p::(*A).Error", Resolution: cha, File: "p.go", Line: 9, Column: 3},
+			{CallerSymbolID: "ex/p::F", CallerName: "F", CalleeRaw: "err.Error", CalleeSymbolID: "ex/p::(*B).Error", Resolution: cha, File: "p.go", Line: 9, Column: 3},
+			{CallerSymbolID: "ex/p::F", CallerName: "F", CalleeRaw: "r.Run", CalleeSymbolID: "ex/p::(*S).Run", Resolution: cha, File: "p.go", Line: 10, Column: 3},
+		},
+	}
+	results, skipped := search.HotspotWith(g, 0, true, false)
+	if skipped != 1 || len(results) != 1 || results[0].Name != "(*S).Run" || results[0].IncomingCalls != 1 {
+		t.Fatalf("default hotspot = %+v (skipped %d), want only (*S).Run and 1 skipped site", results, skipped)
+	}
+	results, skipped = search.HotspotWith(g, 0, true, true)
+	if skipped != 0 || len(results) != 3 {
+		t.Fatalf("--possible hotspot = %+v (skipped %d), want all three methods", results, skipped)
+	}
+}
+
+func TestHotspotWithoutTestsSkipsTestFileFunctions(t *testing.T) {
+	g := &graph.Graph{
+		Symbols: []graph.SymbolNode{
+			{ID: "ex/p::write", Name: "write", PackageName: "p", Kind: graph.KindFunction, File: "p_test.go", Line: 1},
+		},
+		Calls: []graph.CallEdge{
+			{CallerSymbolID: "ex/q::F", CallerName: "F", CalleeRaw: "write", File: "q.go", Line: 3, Column: 7},
+		},
+	}
+	if results := search.Hotspot(g, 0, false); len(results) != 0 {
+		t.Fatalf("hotspot without tests = %+v, want no test-file function", results)
+	}
+	if results := search.Hotspot(g, 0, true); len(results) != 1 {
+		t.Fatalf("hotspot with tests = %+v, want the test-file function", results)
+	}
+}
+
 func TestHotspot_OnlyFunctionsAndMethods(t *testing.T) {
 	g := &graph.Graph{
 		Symbols: []graph.SymbolNode{

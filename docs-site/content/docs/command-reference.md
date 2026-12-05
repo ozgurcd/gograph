@@ -355,6 +355,7 @@ but reports that limit for types. Capabilities lists these exceptions.
 gograph source <name> [name...]
 gograph source <name|path/file.go> --lines START-END
 gograph source <name> --package P
+gograph source <name> --head N
 ```
 Extracts exact raw source blocks for a function, method, struct, interface,
 type, variable, or constant using the graph's location data. Reads are rooted
@@ -368,7 +369,10 @@ Several selectors (`gograph source slotHostDefault slotHostOverride`) print
 each block in order, separated by `---`; with `--json` the results are
 `{selector, source}` objects. If any selector fails, the blocks that resolved
 are still printed and the command fails naming each failed selector.
-`--lines START-END` (file line numbers, inclusive) prints only that part of one
+`--head N` prints the first N lines of each declaration, region or outline
+and ends with `// --head N: showing N of M lines; the rest: gograph source
+file.go:START-END` (an outline names no selector), so output need not be piped
+to `head` or `sed -n`. `--lines START-END` (file line numbers, inclusive) prints only that part of one
 declaration, clamped to it, so a region of a body larger than the 64 KiB budget
 can be read; given an indexed file path (`gograph source internal/app/manager.go
 --lines 1-20`) it prints that region of the file, including the package clause,
@@ -766,10 +770,11 @@ calls on mutex/RWMutex (`TryLock`/`TryRLock` count as locks), `WaitGroup`, and
 body at query time, and lists each `Lock`/`RLock`/`TryLock`/`TryRLock` call with
 its release: the matching unlock lines, "held until return" for a deferred
 unlock (including one inside a deferred closure), or "not released in this
-function". A call to an indexed helper that locks a mutex passed as `&x` and
-does not defer its release (`lockContext(ctx, &m.mu)`) counts as a lock of `x`,
-shown as `m.mu.Lock() via lockContext`; one helper level is followed, and
-helpers that lock a receiver field are not recognized. Under each lock it lists
+function". One level of indexed helpers is followed: a function that locks a
+mutex passed as `&x` (`lockContext(ctx, &m.mu)`) or a method that locks a field
+of its receiver (`m.lock()`) counts as a lock of that mutex, shown as
+`m.mu.Lock() via lockContext`, unless the helper defers its own unlock; a
+helper that only unlocks (`m.unlock()`, deferred or not) counts as the release. Under each lock it lists
 the calls between the lock and its last matching unlock before the next lock of
 the same mutex. Spans are lexical: an early-return unlock in a branch does not
 split the span, but calls that follow an unlock in the same block (such as the
@@ -1195,9 +1200,9 @@ Generates a Mermaid architecture diagram. Bare `gograph --mermaid` is shorthand 
 
 ### hotspot
 ```bash
-gograph hotspot [--top N] [--include-tests]
+gograph hotspot [--top N] [--include-tests] [--possible]
 ```
-Identifies structural hotspots by ranking functions by their incoming call count (fan-in). Essential to identify high-risk parts of the codebase. Unresolved calls count by name, but a bare call (the builtin `append(...)`, a function value) never counts for a method of that name. Defaults to `--top 10` and excludes test-file call edges unless `--include-tests` is set.
+Identifies structural hotspots by ranking functions by their incoming call count (fan-in). Essential to identify high-risk parts of the codebase. Unresolved calls count by name, but a bare call (the builtin `append(...)`, a function value) never counts for a method of that name. A dynamic call site with several possible targets (`err.Error()` reaching every `Error` method) counts for none of them unless `--possible` (MCP `possible`) is set; a site with one possible target counts. A stderr note (JSON `summary.multi_target_sites_skipped`, MCP `NOTE`) says how many sites were left out. Without `--include-tests`, functions declared in `_test.go` files are not ranked. Defaults to `--top 10` and excludes test-file call edges unless `--include-tests` is set.
 
 ### godobj
 ```bash

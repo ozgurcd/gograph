@@ -88,6 +88,7 @@ gograph context --uncommitted    # context for ALL uncommitted symbols bundled �
 gograph explain "ValidateToken"  # LLM-ready narrative: role, complexity, SQL, env, routes, interfaces (use to understand purpose)
 gograph hotspot                  # top 10 most-called functions (focus study here first)
 gograph hotspot --top 20         # expand the hotspot window
+gograph source <sym> --head 40   # first 40 lines of a long body (names the rest)
 gograph deps "internal/auth"     # direct import dependencies of a package
 gograph deps "internal/auth" --transitive  # full transitive import closure
 gograph dependents "internal/auth"  # all packages that import this package (inverse of deps — run before any package refactor)
@@ -375,7 +376,7 @@ name: `gograph envs DATABASE`.
 operations in indexed files (`WaitGroup.Go` counts as a goroutine, `TryLock` as a
 lock). Filter: `gograph concurrency goroutine --no-tests` or
 `gograph concurrency mutex`. To see what runs while a mutex is held, run
-`gograph concurrency --locks Manager.startPass`: each `Lock`/`RLock`/`TryLock` or lock helper call (`lockContext(ctx, &m.mu)`), where it
+`gograph concurrency --locks Manager.startPass`: each `Lock`/`RLock`/`TryLock` or lock helper call (`lockContext(ctx, &m.mu)`, `m.lock()`), where it
 is released (unlock lines, deferred until return, or not released) and the
 calls in between. Spans are lexical; a call after an unlock in the same block
 (an early-return branch) is not listed.
@@ -760,7 +761,7 @@ Use `--config <path>` for another JSON file inside the graph root. Omitting `for
 This is interprocedural, path-insensitive static analysis with call/return context for the 3 most recent call sites by default (context depth up to 16; deeper returns that lose their call site are kept at low confidence), bounded by a size-derived work budget that reports incomplete runs explicitly. Default graphs resolve direct local/imported functions; run `gograph build . --precise` for stronger method/interface targets. It does not model reflection, globals, arbitrary heap aliases, or every dynamic call. Unresolved external transformations lower confidence. Treat every result as a source-review lead, not proof of exploitability.
 
 ### 20. Hotspot ranking
-`gograph hotspot [--top N]` ranks all functions by how many call sites depend on them (fan-in). The top hotspots are the most load-bearing code in the codebase — the functions an agent must understand before making any structural change.
+`gograph hotspot [--top N]` ranks all functions by how many call sites depend on them (fan-in). The top hotspots are the most load-bearing code in the codebase — the functions an agent must understand before making any structural change. A dynamic call with several possible targets (`err.Error()`) counts only with `--possible`, so interface methods such as `Error` do not fill the ranking.
 
 ```
 gograph hotspot --top 5

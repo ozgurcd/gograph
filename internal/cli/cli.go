@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	pathpkg "path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -874,7 +875,7 @@ callers <fn> [--no-tests] [--depth N] [--exact]: who calls fn (depth=1 direct; m
                          source unreadable/unparseable is retained as UNKNOWN/-1)
 concurrency [str]    : goroutine spawns (incl. WaitGroup.Go), channel sends, typed sync calls
 concurrency --locks <function>
-                     : each Lock/RLock/TryLock or lock helper, its release (unlock lines,
+                     : each Lock/RLock/TryLock or lock helper, its release (unlock lines or helpers,
                        deferred, or none) and the calls under the lock (lexical)
 coupling [pkg] [--include-stdlib] [--internal-only]
                      : fan-in, fan-out, and instability per package
@@ -970,7 +971,7 @@ explain <sym>        : narrative summary — role, complexity, SQL, env, routes,
                        (use explain for understanding; use context for raw data to act on)
 fixtures <pkg>       : test helper structs and functions in test files
 globals <pkg|dir>    : package-level vars, consts, and functions mutating them
-hotspot [--top N] [--include-tests]
+hotspot [--top N] [--include-tests] [--possible]
                      : functions ranked by incoming call count — study these first
 mocks <iface>        : alias for 'implementers --test-only' (kept for compatibility)
 mutate <field>       : functions that mutate a struct field. Use Type.Field to avoid same-name
@@ -4370,7 +4371,8 @@ SEARCH & NAVIGATION
                              file.go one indexed file has) prints its outline with line
                              ranges; path/file.go:START-END a region, :LINE its declaration.
                              --lines START-END limits each declaration (or path/file.go) to
-                             those lines. Stale files are refused. An ambiguous name lists
+                             those lines; --head N prints the first N and names the rest.
+                             Stale files are refused. An ambiguous name lists
                              each candidate's exact selector; --package P picks one.
                              An exact-case name wins over names differing only by case
                              (a case-only match gets a // note:); oversize refusals name a
@@ -4446,8 +4448,7 @@ INTERFACES & TYPES
                              Run before adding a required field to know every site that will break.
   returnusage <function>     Show how each caller uses the return value of a function.
                              Labels: discarded, assigned, partially_ignored, returned, passed.
-                             Run before changing a return signature — finds callers that silently
-                             discard a value that will carry different semantics after the change.
+                             Run before changing a return signature.
   usages <type> [--no-tests] Find every place a type is referenced in a function signature
                              (param or return type), struct field, interface method signature,
                              composite literal, type assertion or type switch case.
@@ -4544,16 +4545,16 @@ CODE QUALITY
   context --uncommitted      Context for all uncommitted modified symbols in one call.
                              Replaces 5-8 sequential 'context <sym>' calls after 'plan --uncommitted'.
   explain <symbol>           LLM-ready architectural narrative for a symbol.
-                             Synthesizes callers (prod vs test split), callees,
-                             complexity, SQL, env, routes, concurrency, tests,
-                             interface satisfaction, and an opinionated role
-                             classification into one prompt-ready text block.
+                             Combines callers (prod vs test), callees, complexity,
+                             SQL, env, routes, concurrency, tests, interfaces and
+                             a role classification in one text block.
                              Ambiguous names return sorted candidates, not an arbitrary narrative.
                              Select a canonical ID to request gograph.explain.v1 for one symbol.
-  hotspot [--top N] [--include-tests]
+  hotspot [--top N] [--include-tests] [--possible]
                              Rank functions by incoming call count (fan-in).
-                             Shows the most-depended-on code to study first.
-                             Default: --top 10 with test-file call edges excluded.
+                             Default: --top 10, tests excluded; a dynamic call with
+                             several possible targets (err.Error()) counts only with
+                             --possible (stderr notes how many were skipped).
   summary                    Single-call codebase briefing: hotspots, coupling,
                              complexity, reachability-orphan count, and god objects.
   coverage <test> [--exact-only] [--package name]
@@ -4686,9 +4687,9 @@ EXTRACTION
                              selects); --no-tests drops test files.
   concurrency --locks <function>
                              Lock scopes in one function, parsed now: each Lock, RLock,
-                             TryLock or indexed helper locking its &mutex argument, its
-                             release (unlock lines, deferred, or none) and the calls in
-                             between (lexical; not calls after an unlock in its block).
+                             TryLock or one-level indexed helper (lock(&m.mu), m.lock()),
+                             its release (unlock lines or helper, deferred, or none) and
+                             the calls in between (lexical; not after an unlock in its block).
   tests [symbol] [--transitive] [--exact-only] [--package name] [--max-depth N] [--limit N] [--cursor T] [--uncommitted|--since <ref>] [--format run|go-test] [--skip-passed] [--run [--max-time D] [--stop-on-fail]]
   tests --record <go-test-json-file|-> [--go-flags '<flags>'] [--input <path>]... [--trust-env]
                              Which tests to run for a symbol or a change. Direct attributed
@@ -5668,7 +5669,7 @@ func printContextResult(result *search.ContextResult, limit int) {
 // runHotspot ranks functions by incoming call count.
 func runHotspot(args []string) int {
 	top := 10
-	includeTests := false
+	includeTests, possible := false, false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--top":
@@ -5684,6 +5685,8 @@ func runHotspot(args []string) int {
 			// table-driven tests). Production-fan-in is more useful for
 			// "where is this codebase concentrated" questions.
 			includeTests = true
+		case "--possible":
+			possible = true
 		default:
 			return failCommandf("hotspot", "unknown argument: %s", args[i])
 		}
@@ -5692,9 +5695,14 @@ func runHotspot(args []string) int {
 	if err != nil {
 		return failCommand("hotspot", err.Error())
 	}
-	results := search.Hotspot(g, top, includeTests)
+	results, skipped := search.HotspotWith(g, top, includeTests, possible)
 	if jsonMode {
-		return PrintJSON(okEnvelope("hotspot", "", results, len(results)))
+		envelope := okEnvelope("hotspot", "", results, len(results))
+		envelope.Summary = map[string]int{"multi_target_sites_skipped": skipped}
+		return PrintJSON(envelope)
+	}
+	if skipped > 0 {
+		fmt.Fprintf(os.Stderr, "note: %d dynamic call site(s) with several possible targets (such as err.Error()) are not counted; --possible counts them for every target\n", skipped)
 	}
 	if len(results) == 0 {
 		fmt.Println("No hotspot data found (no call edges in graph).")
@@ -5873,8 +5881,12 @@ func runChanges(args []string) int {
 
 // runSource extracts the raw source code of a named symbol.
 func runSource(args []string) int {
-	const usage = "usage: gograph source <name|file.go|file.go:LINE|file.go:START-END> [...] [--lines START-END] [--package P]"
+	const usage = "usage: gograph source <name|file.go|file.go:LINE|file.go:START-END> [...] [--lines START-END] [--head N] [--package P]"
 	args, lines, err := sourceLineRange(args)
+	if err != nil {
+		return failCommand("source", err.Error()+"\n"+usage)
+	}
+	args, head, err := sourceHeadLimit(args)
 	if err != nil {
 		return failCommand("source", err.Error()+"\n"+usage)
 	}
@@ -5946,6 +5958,16 @@ func runSource(args []string) int {
 		}
 		return search.Source(g, root, term)
 	}
+	if head > 0 {
+		readAll := read
+		read = func(term string) (string, error) {
+			src, err := readAll(term)
+			if err != nil {
+				return "", err
+			}
+			return headSourceBlocks(src, head), nil
+		}
+	}
 	if len(terms) == 1 {
 		src, err := read(terms[0])
 		if err != nil {
@@ -6009,6 +6031,70 @@ func printSourceBlocks(blocks []sourceBlock) {
 }
 
 // sourceLineRange removes --lines START-END (or --lines=START-END) from args.
+// sourceHeadLimit removes --head N (or --head=N) from args and returns N, or
+// 0 when the flag is absent.
+func sourceHeadLimit(args []string) ([]string, int, error) {
+	var rest []string
+	head := 0
+	for i := 0; i < len(args); i++ {
+		value, found := "", false
+		switch {
+		case args[i] == "--head":
+			if i+1 >= len(args) {
+				return nil, 0, fmt.Errorf("--head requires a line count")
+			}
+			value, found = args[i+1], true
+			i++
+		case strings.HasPrefix(args[i], "--head="):
+			value, found = strings.TrimPrefix(args[i], "--head="), true
+		}
+		if !found {
+			rest = append(rest, args[i])
+			continue
+		}
+		if head != 0 {
+			return nil, 0, fmt.Errorf("--head may only be supplied once")
+		}
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 1 {
+			return nil, 0, fmt.Errorf("--head takes a positive line count, got %q", value)
+		}
+		head = n
+	}
+	return rest, head, nil
+}
+
+// sourceHeaderRange matches the "// <id> (file.go:START-END)" header that
+// heads each printed declaration or region.
+var sourceHeaderRange = regexp.MustCompile(`\(([^()]+\.go):(\d+)-(\d+)\)$`)
+
+// headSourceBlocks keeps the header and the first n lines of each printed
+// block (a declaration, a region or a file outline) and says how many lines
+// were left out and, for a declaration or region, which selector prints the
+// rest.
+func headSourceBlocks(src string, n int) string {
+	const separator = "\n\n---\n\n"
+	blocks := strings.Split(src, separator)
+	for i, block := range blocks {
+		lines := strings.Split(strings.TrimRight(block, "\n"), "\n")
+		if len(lines)-1 <= n {
+			continue
+		}
+		body := lines[1:]
+		kept := append([]string{lines[0]}, body[:n]...)
+		note := fmt.Sprintf("// --head %d: showing %d of %d lines", n, n, len(body))
+		if match := sourceHeaderRange.FindStringSubmatch(lines[0]); match != nil {
+			start, _ := strconv.Atoi(match[2])
+			end, _ := strconv.Atoi(match[3])
+			if end-start+1 == len(body) {
+				note += fmt.Sprintf("; the rest: gograph source %s:%d-%d", match[1], start+n, end)
+			}
+		}
+		blocks[i] = strings.Join(append(kept, note), "\n")
+	}
+	return strings.Join(blocks, separator)
+}
+
 func sourceLineRange(args []string) ([]string, *[2]int, error) {
 	var rest []string
 	var lines *[2]int

@@ -2524,14 +2524,15 @@ func initNewTools(
 
 	// Tool: gograph_hotspot
 	hotspotTool := mcp.NewTool("gograph_hotspot",
-		mcp.WithDescription("Rank functions by incoming call count (fan-in) to identify the most-depended-on symbols in the codebase. `top` controls result count (default: 10; 0 = all). Set include_tests=true to count test-file call edges — by default excluded so test helpers don't dominate rankings in test-heavy codebases. WHEN TO USE: When deciding where to invest refactoring effort or documentation — high fan-in functions are the highest-risk change targets. NOT TO USE: For single-package metrics (use gograph_focus or gograph_coupling); for complexity scores (use gograph_complexity). RETURNS: Ranked list of function names with fan-in count and package location."),
+		mcp.WithDescription("Rank functions by incoming call count (fan-in). `top` controls result count (default: 10; 0 = all). include_tests=true counts test-file call edges (excluded by default so test helpers don't dominate). A dynamic call site with several possible targets (err.Error()) counts for none unless possible=true; a NOTE gives how many were skipped. WHEN TO USE: deciding where to invest refactoring effort; high fan-in functions are the highest-risk change targets. NOT TO USE: single-package metrics (gograph_focus, gograph_coupling) or complexity (gograph_complexity). RETURNS: ranked function names with fan-in count and location."),
 		mcp.WithInteger("top", mcp.Description("Number of results to return (default: 10, 0 = all)")),
-		mcp.WithBoolean("include_tests", mcp.Description("Include call edges from *_test.go files. Default false — production fan-in only, otherwise test helpers (baseReq, newTestFoo, etc.) tend to dominate rankings in test-heavy codebases.")),
+		mcp.WithBoolean("include_tests", mcp.Description("Include call edges from *_test.go files (default false)")),
+		mcp.WithBoolean("possible", mcp.Description("Count multi-target dynamic sites for every possible target")),
 	)
 	addTool(hotspotTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		g := graphForRequest(ctx)
 		top := 10
-		includeTests := false
+		includeTests, possible := false, false
 		if args, ok := request.Params.Arguments.(map[string]any); ok {
 			var err error
 			top, err = integerArg(args, "top", top)
@@ -2541,13 +2542,18 @@ func initNewTools(
 			if b, ok := args["include_tests"].(bool); ok {
 				includeTests = b
 			}
+			possible = boolArg(args, "possible")
 		}
-		results := search.Hotspot(g, top, includeTests)
+		results, skipped := search.HotspotWith(g, top, includeTests, possible)
 		data, err := json.Marshal(results)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		return mcp.NewToolResultText(string(data)), nil
+		result := mcp.NewToolResultText(string(data))
+		if skipped > 0 {
+			result.Content = append(result.Content, mcp.NewTextContent(fmt.Sprintf("NOTE: %d dynamic call site(s) with several possible targets are not counted; possible=true counts them for every target", skipped)))
+		}
+		return result, nil
 	})
 
 	// Tool: gograph_deps
@@ -2762,7 +2768,7 @@ func initNewTools(
 
 	// Tool: gograph_concurrency
 	concurrencyTool := mcp.NewTool("gograph_concurrency",
-		mcp.WithDescription("Find indexed concurrency sites: goroutine spawns (`go` statements and sync.WaitGroup.Go), channel sends, and calls on sync.Mutex/RWMutex (TryLock included), WaitGroup and Once. Optional `term` filter (e.g., \"mutex\", \"goroutine\", \"channel\"); no_tests=true drops *_test.go rows. WHEN TO USE: race audits and concurrency refactors. NOT TO USE: sequential call flow (use gograph_callers/gograph_callees). RETURNS: file, line and primitive kind per site; empty when none. Channel receives and select statements are not indexed. LOCK SCOPE: pass `function` (a function or method selector) instead of `term` to parse that body now and list each Lock/RLock/TryLock, or call to an indexed helper that locks a mutex passed as &x, with its release (unlock lines, deferred until return, or not released) and the calls in between; spans are lexical, and a call after an unlock in the same block is not listed."),
+		mcp.WithDescription("Find indexed concurrency sites: goroutine spawns (`go` statements and sync.WaitGroup.Go), channel sends, and calls on sync.Mutex/RWMutex (TryLock included), WaitGroup and Once. Optional `term` filter (e.g., \"mutex\", \"goroutine\", \"channel\"); no_tests=true drops *_test.go rows. WHEN TO USE: race audits and concurrency refactors. NOT TO USE: sequential call flow (use gograph_callers/gograph_callees). RETURNS: file, line and primitive kind per site; empty when none. Channel receives and select statements are not indexed. LOCK SCOPE: pass `function` (a function or method selector) instead of `term` to parse that body now and list each Lock/RLock/TryLock, or call to a one-level indexed lock or unlock helper (lock(&m.mu), m.lock()), with its release (unlock lines, deferred until return, or not released) and the calls in between; spans are lexical, and a call after an unlock in the same block is not listed."),
 		mcp.WithString("term", mcp.Description("Optional filter term (e.g., 'goroutine', 'mutex', 'channel')")),
 		mcp.WithBoolean("no_tests", mcp.Description("Drop *_test.go sites")),
 		mcp.WithString("function", mcp.Description("Function or method selector (e.g., 'Manager.startPass'); returns its lock scopes instead of the site list")),
