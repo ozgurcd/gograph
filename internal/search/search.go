@@ -976,11 +976,11 @@ func MatchSymbol(s graph.SymbolNode, query string) bool {
 		}
 	}
 
-	// 3. Substring match for fully qualified ID suffix (e.g. replacing "." with "::" for "pkg.Symbol")
+	// 3. Whole-identifier match inside the qualified ID (e.g. replacing "." with "::" for "pkg.Symbol")
 	if strings.Contains(query, ".") {
 		// Try converting "pkg.Symbol" to "pkg::Symbol"
 		replaced := strings.ReplaceAll(ql, ".", "::")
-		if strings.Contains(strings.ToLower(s.ID), replaced) {
+		if idContainsWholeSelector(strings.ToLower(s.ID), replaced) {
 			return true
 		}
 
@@ -2290,7 +2290,7 @@ func (snapshot *Snapshot) UntestedWith(options UntestedOptions) ([]UntestedResul
 
 		count := callerCountByID[s.ID]
 		if count == 0 {
-			count = callerCountByRaw[s.Name]
+			count = bareNameCallCount(callerCountByRaw, s)
 		}
 		staticallyTested := testedIDs[s.ID] || testedNames[s.Name] || transitiveTests[s.ID].exactCount > 0
 		var statements, executed int

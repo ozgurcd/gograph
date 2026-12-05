@@ -77,7 +77,7 @@ func (e *OutOfScopeError) Error() string {
 	if e.Reason != "" {
 		reason = " (" + e.Reason + ")"
 	}
-	return fmt.Sprintf("this gograph server indexes %q and its git worktrees; the requested root %q is outside them%s. Nothing was answered. Use the gograph MCP server configured for that repository, or run the gograph CLI inside that directory.", e.Indexed, e.Asked, reason)
+	return fmt.Sprintf("this gograph server indexes %q and its git worktrees; the requested root %q is outside them%s. Nothing was answered. Use the gograph MCP server configured for that repository, or run the gograph CLI inside that directory. A server started with a fixed path (for example in a user-wide MCP config) serves only that repository; configure it per project, where `gograph mcp` without a path serves the repository it starts in.", e.Indexed, e.Asked, reason)
 }
 
 // ScopeConfig configures a ScopeRouter. It is immutable after NewScopeRouter.

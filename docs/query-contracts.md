@@ -353,11 +353,15 @@ is not required. Metadata or precision alone never proves that source is readabl
 `concurrency --locks FUNCTION` (MCP `gograph_concurrency` with `function`) uses
 the same declaration selection and refuses ambiguity, non-function symbols and
 files changed since the build. It parses the body at query time and reports each
-`Lock`/`RLock` with `release` = `unlock` (with `unlock_lines`), `deferred` (held
-until return) or `none`, and the calls lexically inside the span, except calls
-that follow a matching unlock in the same block or case clause. MCP returns
-the text form; CLI `--json` returns the report object in the version-1 envelope,
-with `count` = number of locks. MCP rejects `term` together with `function`.
+`Lock`/`RLock`/`TryLock`/`TryRLock`, and each call to a one-level indexed lock
+helper (a function locking a mutex passed as `&x`, or a method locking a field
+of its receiver, without deferring its own unlock; `via` names the helper),
+with `release` = `unlock` (with `unlock_lines`; an unlock helper counts),
+`deferred` (held until return) or `none`, and the calls lexically inside the
+span, except calls that follow a matching unlock in the same block or case
+clause. MCP returns the text form; CLI `--json` returns the report object in
+the version-1 envelope, with `count` = number of locks. MCP rejects `term`
+together with `function`.
 
 CLI and MCP graph state include additive `read_diagnostic` when a read refuses
 or a context's indexed node cannot supply source. This reports the finding that

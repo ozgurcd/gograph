@@ -826,14 +826,14 @@ func (r *functionResolver) concurrencyKind(call *ast.CallExpr) (string, bool) {
 	switch primitive {
 	case syncMutex:
 		switch selector.Sel.Name {
-		case "Lock":
+		case "Lock", "TryLock":
 			return "mutex_lock", true
 		case "Unlock":
 			return "mutex_unlock", true
 		}
 	case syncRWMutex:
 		switch selector.Sel.Name {
-		case "Lock", "RLock":
+		case "Lock", "RLock", "TryLock", "TryRLock":
 			return "rwmutex_lock", true
 		case "Unlock", "RUnlock":
 			return "rwmutex_unlock", true
@@ -844,6 +844,9 @@ func (r *functionResolver) concurrencyKind(call *ast.CallExpr) (string, bool) {
 			return "waitgroup_add", true
 		case "Wait":
 			return "waitgroup_wait", true
+		case "Go":
+			// WaitGroup.Go (Go 1.25) starts its function in a new goroutine.
+			return "goroutine", true
 		}
 	case syncOnce:
 		if selector.Sel.Name == "Do" {

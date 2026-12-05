@@ -335,6 +335,69 @@ func TestHotspot_EmptyGraph(t *testing.T) {
 	}
 }
 
+func TestHotspot_BareCallsNeverCountForMethods(t *testing.T) {
+	// A bare call such as the builtin append(...) cannot invoke a method,
+	// so it must not inflate a method that happens to share the name.
+	g := &graph.Graph{
+		Symbols: []graph.SymbolNode{
+			{ID: "ex/p::(*rc).append", Name: "append", Receiver: "*rc", PackageName: "p", Kind: graph.KindMethod, File: "p.go", Line: 3},
+		},
+		Calls: []graph.CallEdge{
+			{CallerName: "A", CalleeRaw: "append", File: "p.go", Line: 5, Column: 7},
+			{CallerName: "A", CalleeRaw: "append", File: "p.go", Line: 6, Column: 7},
+			{CallerName: "(*rc).append", CalleeRaw: "append", File: "p.go", Line: 3, Column: 30},
+			{CallerName: "B", CalleeRaw: "r.append", CalleeSymbolID: "ex/p::(*rc).append", File: "p.go", Line: 8, Column: 3},
+		},
+	}
+	results := search.Hotspot(g, 0, true)
+	if len(results) != 1 || results[0].IncomingCalls != 1 {
+		t.Fatalf("hotspot = %+v, want (*rc).append with 1 incoming call", results)
+	}
+}
+
+func TestHotspotCountsMultiTargetDispatchOnlyWithPossible(t *testing.T) {
+	// err.Error() with two possible targets counts for neither by default;
+	// a dynamic site with one possible target counts for it.
+	cha := graph.CallResolutionCHA
+	g := &graph.Graph{
+		Symbols: []graph.SymbolNode{
+			{ID: "ex/p::(*A).Error", Name: "Error", Receiver: "*A", PackageName: "p", Kind: graph.KindMethod, File: "p.go", Line: 1},
+			{ID: "ex/p::(*B).Error", Name: "Error", Receiver: "*B", PackageName: "p", Kind: graph.KindMethod, File: "p.go", Line: 2},
+			{ID: "ex/p::(*S).Run", Name: "Run", Receiver: "*S", PackageName: "p", Kind: graph.KindMethod, File: "p.go", Line: 3},
+		},
+		Calls: []graph.CallEdge{
+			{CallerSymbolID: "ex/p::F", CallerName: "F", CalleeRaw: "err.Error", CalleeSymbolID: "ex/p::(*A).Error", Resolution: cha, File: "p.go", Line: 9, Column: 3},
+			{CallerSymbolID: "ex/p::F", CallerName: "F", CalleeRaw: "err.Error", CalleeSymbolID: "ex/p::(*B).Error", Resolution: cha, File: "p.go", Line: 9, Column: 3},
+			{CallerSymbolID: "ex/p::F", CallerName: "F", CalleeRaw: "r.Run", CalleeSymbolID: "ex/p::(*S).Run", Resolution: cha, File: "p.go", Line: 10, Column: 3},
+		},
+	}
+	results, skipped := search.HotspotWith(g, 0, true, false)
+	if skipped != 1 || len(results) != 1 || results[0].Name != "(*S).Run" || results[0].IncomingCalls != 1 {
+		t.Fatalf("default hotspot = %+v (skipped %d), want only (*S).Run and 1 skipped site", results, skipped)
+	}
+	results, skipped = search.HotspotWith(g, 0, true, true)
+	if skipped != 0 || len(results) != 3 {
+		t.Fatalf("--possible hotspot = %+v (skipped %d), want all three methods", results, skipped)
+	}
+}
+
+func TestHotspotWithoutTestsSkipsTestFileFunctions(t *testing.T) {
+	g := &graph.Graph{
+		Symbols: []graph.SymbolNode{
+			{ID: "ex/p::write", Name: "write", PackageName: "p", Kind: graph.KindFunction, File: "p_test.go", Line: 1},
+		},
+		Calls: []graph.CallEdge{
+			{CallerSymbolID: "ex/q::F", CallerName: "F", CalleeRaw: "write", File: "q.go", Line: 3, Column: 7},
+		},
+	}
+	if results := search.Hotspot(g, 0, false); len(results) != 0 {
+		t.Fatalf("hotspot without tests = %+v, want no test-file function", results)
+	}
+	if results := search.Hotspot(g, 0, true); len(results) != 1 {
+		t.Fatalf("hotspot with tests = %+v, want the test-file function", results)
+	}
+}
+
 func TestHotspot_OnlyFunctionsAndMethods(t *testing.T) {
 	g := &graph.Graph{
 		Symbols: []graph.SymbolNode{

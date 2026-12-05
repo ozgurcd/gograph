@@ -9,6 +9,47 @@ import (
 	"github.com/ozgurcd/gograph/internal/parser"
 )
 
+func TestTryLockAndWaitGroupGoAreConcurrencySites(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sample.go")
+	source := `package sample
+
+import "sync"
+
+type M struct {
+	mu sync.Mutex
+	rw sync.RWMutex
+	wg sync.WaitGroup
+}
+
+func (m *M) run() {
+	if m.mu.TryLock() {
+		m.mu.Unlock()
+	}
+	if m.rw.TryRLock() {
+		m.rw.RUnlock()
+	}
+	m.wg.Go(func() {})
+}
+`
+	if err := os.WriteFile(path, []byte(source), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := parser.ParseFile(token.NewFileSet(), path, "sample.go", "example.com/sample")
+	if err != nil {
+		t.Fatalf("ParseFile: %v", err)
+	}
+	got := map[string]string{}
+	for _, node := range result.Concurrency {
+		got[node.Detail] = node.Kind
+	}
+	for detail, kind := range map[string]string{"m.mu.TryLock": "mutex_lock", "m.rw.TryRLock": "rwmutex_lock", "m.wg.Go": "goroutine"} {
+		if got[detail] != kind {
+			t.Errorf("%s classified as %q, want %q (all: %v)", detail, got[detail], kind, got)
+		}
+	}
+}
+
 func TestDomainExtractorsRequireKnownPackagesAndSyncTypes(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "sample.go")

@@ -120,3 +120,159 @@ func (m *M) notify(string) {}
 		}
 	}
 }
+
+func TestConcurrencyLocksSeesTryLockAndLockHelpers(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module example.com/locks\n\ngo 1.22\n",
+		"m.go": `package locks
+
+import (
+	"context"
+	"sync"
+)
+
+type M struct {
+	mu sync.Mutex
+	rw sync.RWMutex
+	n  int
+}
+
+func lockContext(ctx context.Context, mu *sync.Mutex) error {
+	for !mu.TryLock() {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func readLock(rw *sync.RWMutex) { rw.RLock() }
+
+func withUnlock(mu *sync.Mutex) {
+	mu.Lock()
+	defer mu.Unlock()
+}
+
+func (m *M) txn(ctx context.Context) {
+	if err := lockContext(ctx, &m.mu); err != nil {
+		return
+	}
+	defer m.mu.Unlock()
+	m.flush()
+}
+
+func (m *M) try() {
+	if !m.mu.TryLock() {
+		return
+	}
+	m.flush()
+	m.mu.Unlock()
+}
+
+func (m *M) read() int {
+	readLock(&m.rw)
+	m.flush()
+	m.rw.RUnlock()
+	return m.n
+}
+
+func (m *M) balanced() {
+	withUnlock(&m.mu)
+	m.flush()
+}
+
+func (m *M) flush() {}
+
+func (m *M) lock()   { m.mu.Lock() }
+func (m *M) unlock() { m.mu.Unlock() }
+func (m *M) rlock()  { m.rw.RLock() }
+func (m *M) locked() { m.mu.Lock(); defer m.mu.Unlock() }
+
+func (m *M) guarded() {
+	m.lock()
+	defer m.unlock()
+	m.flush()
+}
+
+func (m *M) reads() int {
+	m.rlock()
+	m.flush()
+	m.rw.RUnlock()
+	return m.n
+}
+
+func (m *M) inner() {
+	m.lock()
+	m.flush()
+	m.unlock()
+	m.locked()
+}
+`,
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, stderr, code := runCLIParityInDir(t, root, func() int { return Run([]string{"build", "."}) }); code != 0 {
+		t.Fatalf("build failed: %s", stderr)
+	}
+	cases := map[string][]string{
+		"M.txn":      {"m.mu.Lock() via lockContext line 31: held until return (deferred unlock at line 34)", "  35: m.flush()"},
+		"M.try":      {"m.mu.TryLock() line 39: unlocked at line 43", "  42: m.flush()"},
+		"M.read":     {"m.rw.RLock() via readLock line 47: unlocked at line 49", "  48: m.flush()"},
+		"M.balanced": {"no Lock/RLock calls in this function"},
+		"M.guarded":  {"m.mu.Lock() via m.lock line 66: held until return (deferred unlock at line 67), lines 66-69\n  68: m.flush()\n"},
+		"M.reads":    {"m.rw.RLock() via m.rlock line 72: unlocked at line 74, lines 72-74\n  73: m.flush()\n"},
+		"M.inner":    {"m.mu.Lock() via m.lock line 79: unlocked at line 81, lines 79-81\n  80: m.flush()\n"},
+	}
+	for selector, want := range cases {
+		out, stderr, code := runCLIParityInDir(t, root, func() int { return Run([]string{"concurrency", "--locks", selector}) })
+		if code != 0 {
+			t.Fatalf("%s: code=%d err=%s", selector, code, stderr)
+		}
+		for _, w := range want {
+			if !strings.Contains(out, w) {
+				t.Errorf("%s: missing %q in:\n%s", selector, w, out)
+			}
+		}
+	}
+}
+
+func TestConcurrencyNoTestsAndSkeletonFileFlag(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod":    "module example.com/spawn\n\ngo 1.22\n",
+		"s.go":      "package spawn\n\nfunc Start() { go func() {}() }\n",
+		"s_test.go": "package spawn\n\nimport \"testing\"\n\nfunc TestStart(t *testing.T) { go func() {}() }\n",
+		"other.go":  "package spawn\n\nfunc Other() {}\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(args ...string) (string, string, int) {
+		return runCLIParityInDir(t, root, func() int { return Run(args) })
+	}
+	if _, stderr, code := run("build", "."); code != 0 {
+		t.Fatalf("build failed: %s", stderr)
+	}
+	out, stderr, code := run("concurrency", "goroutine", "--no-tests")
+	if code != 0 || !strings.Contains(out, "s.go:3") || strings.Contains(out, "s_test.go") {
+		t.Fatalf("concurrency --no-tests: code=%d out=%s err=%s", code, out, stderr)
+	}
+	if _, _, code := run("concurrency", "--bogus"); code == 0 {
+		t.Error("concurrency --bogus must fail")
+	}
+	for _, args := range [][]string{{"skeleton", "--file", "s.go"}, {"skeleton", "--file=s.go"}} {
+		out, stderr, code := run(args...)
+		if code != 0 || !strings.Contains(out, "func Start()") || strings.Contains(out, "func Other()") {
+			t.Errorf("%v: code=%d out=%s err=%s", args, code, out, stderr)
+		}
+	}
+	if _, _, code := run("skeleton", "--file"); code == 0 {
+		t.Error("skeleton --file without a value must fail")
+	}
+}

@@ -1,5 +1,24 @@
 # Release Notes
 
+## v1.7.34 — 2026-12-05
+
+New:
+
+- `gograph mcp --tools core` lists 17 tools (capabilities, explore, query, source, callers, callees, usages, tests, impact, plan, review, context, and the tools that write: session create/end/cleanup, boundaries_create, wiki) plus `gograph_call`, which lists every other tool with a one-line summary, returns one's description and input schema (`describe=true`), or runs it with its own arguments through its own handler (routing, freshness, sessions and telemetry unchanged). Tool schemas shrink from about 109 KB to about 31 KB of the agent's context. `--tools all` (the default) lists every tool as before; `gograph_capabilities` reports the set as `tool_set`.
+
+Fixed:
+
+- `gograph callers pkg.Name` (and every command that resolves `pkg.Name` or `Recv.Method` against stable IDs) matches whole identifiers: `callers exec.Command` no longer also lists `exec.CommandContext` calls, and `exec.Command` no longer matches a function `Command` of a package whose path merely ends in `exec` (`example.com/myexec`). `--exact` returned both rows too.
+- `gograph hotspot`, `summary`, the MCP hotspot tools and the caller counts of `untested` no longer count bare calls with the same name (the builtin `append(...)`, `copy`, `delete`, or a function value) as calls of a method: a bare call can never invoke a method. A method named `append` used to rank with every `append` call in the repository.
+- `gograph hotspot` (and `summary`, the wiki and MCP `gograph_hotspot`) no longer counts a dynamic call site with several possible targets for each of them: `err.Error()` used to add one call to every `Error` method, so they filled the top of the ranking. A site with one possible target still counts. `--possible` (MCP `possible`) restores the old counts; a stderr note (MCP `NOTE`, JSON `summary.multi_target_sites_skipped`) says how many sites were left out. Without `--include-tests`, functions declared in `_test.go` files are no longer ranked.
+- `gograph concurrency` lists `sync.WaitGroup.Go` calls as goroutine spawns and `TryLock`/`TryRLock` as lock sites (`mutex_lock`, `rwmutex_lock`). Rebuild the index to record them.
+- `gograph concurrency --locks <function>` (MCP `function`) reports `TryLock`/`TryRLock` scopes and follows one level of indexed lock helpers: a function that locks a mutex passed as `&x` (`lockContext(ctx, &m.mu)`) or a method that locks a field of its receiver (`m.lock()`), shown as `m.mu.Lock() via lockContext` (JSON `via`), and the matching unlock helpers (`m.unlock()`, deferred or not) as releases. A helper that defers its own unlock takes no lock for the caller.
+- `gograph concurrency [term] --no-tests` (MCP `no_tests`) drops sites in `_test.go` files; the flag used to be a usage error.
+- `gograph source <selector> --head N` (MCP `gograph_source` `head`) prints the first N lines of each declaration, region or outline and ends with `// head: showing N of M lines; the rest is selector file.go:START-END`, so piping to `head` or `sed -n` is not needed. MCP `gograph_source` also accepts a `file.go:START-END` symbol, as the CLI does; it used to answer "not found".
+- `gograph skeleton --file F` (and `--file=F`) is accepted as `skeleton F`, matching the MCP `file` argument.
+- The MCP refusal for a root outside the served repository explains that a server started with a fixed path (for example in a user-wide MCP configuration) serves only that repository, and that `gograph mcp` without a path, configured per project, serves the repository it starts in.
+
+
 ## v1.7.33 — 2026-12-02
 
 Fixed:

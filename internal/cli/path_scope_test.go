@@ -168,6 +168,44 @@ func TestTestsForAnUnusedConstantSayNoUsesYet(t *testing.T) {
 	}
 }
 
+func TestSourceHeadKeepsFirstLinesAndNamesTheRest(t *testing.T) {
+	root := t.TempDir()
+	content := "package lines\n\nfunc Long() string {\n\ta := \"one\"\n\tb := \"two\"\n\tc := \"three\"\n\treturn a + b + c\n}\n\nfunc Short() {}\n"
+	files := map[string]string{
+		"go.mod":   "module example.com/lines\n\ngo 1.22\n",
+		"lines.go": content,
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(args ...string) (string, string, int) {
+		return runCLIParityInDir(t, root, func() int { return Run(args) })
+	}
+	if _, stderr, code := run("build", "."); code != 0 {
+		t.Fatalf("build failed: %s", stderr)
+	}
+	out, stderr, code := run("source", "Long", "--head", "2")
+	if code != 0 || !strings.Contains(out, `a := "one"`) || strings.Contains(out, `b := "two"`) ||
+		!strings.Contains(out, "// head: showing 2 of 6 lines; the rest is selector lines.go:5-8") {
+		t.Fatalf("source --head 2: code=%d out=%s err=%s", code, out, stderr)
+	}
+	out, _, code = run("source", "Short", "--head=5")
+	if code != 0 || strings.Contains(out, "// head:") {
+		t.Fatalf("a declaration within the limit is printed whole: code=%d out=%s", code, out)
+	}
+	for _, args := range [][]string{
+		{"source", "Long", "--head", "0"},
+		{"source", "Long", "--head"},
+		{"source", "Long", "--head", "2", "--head", "3"},
+	} {
+		if _, _, code := run(args...); code == 0 {
+			t.Errorf("%v must fail", args)
+		}
+	}
+}
+
 func TestSourceLinesReadsDeclarationAndFileRegions(t *testing.T) {
 	root := t.TempDir()
 	content := "package lines\n\nimport (\n\t\"fmt\"\n\t\"strings\"\n)\n\nfunc Long() string {\n\ta := \"one\"\n\tb := \"two\"\n\tc := \"three\"\n\treturn fmt.Sprint(strings.ToUpper(a), b, c)\n}\n"

@@ -53,7 +53,7 @@ gograph build . --precise --strict && gograph boundaries && gograph gate
 See the [CI Architecture Gates guide →](/docs/ci-architecture-gates/) for policy schemas and GitHub Actions configuration.
 
 #### 4. Built-In Stdio MCP Server
-For teams using Claude Code, Cursor, Codex, Copilot, or Antigravity, the same binary provides a 70-tool local stdio MCP server (`gograph mcp .`). It builds an in-memory graph on first use and refreshes changed packages automatically, with no manual build step required.
+For teams using Claude Code, Cursor, Codex, Copilot, or Antigravity, the same binary provides a 70-tool local stdio MCP server (`gograph mcp .`). It builds an in-memory graph on first use and refreshes changed packages automatically, with no manual build step required. `gograph mcp . --tools core` lists 18 core tools instead; `gograph_call` lists, describes and runs the rest, which cuts the `tools/list` payload to about a third.
 
 See [MCP & AI Agent Integration →](/docs/agent-integration/) or [Official MCP Registry →](/docs/mcp-registry/).
 
@@ -82,7 +82,7 @@ Follow the [Getting Started guide →](/docs/getting-started/) to index a module
 | **HTTP & SQL Surface** | `net/http`, Gin, Echo, and Chi routes; static PostgreSQL query access, tables, and verbs |
 | **Testing & Coverage** | Direct and transitive test-to-production paths, runnable `go test -run` filters, and coverprofile gaps |
 | **Architecture & Quality** | Package fan-in/fan-out instability, McCabe complexity, god objects, arity, and layer boundaries |
-| **Security & Concurrency** | Interprocedural source-to-sink taint candidates (`flow`), goroutines, channels, and `sync` primitives |
+| **Security & Concurrency** | Interprocedural source-to-sink taint candidates (`flow`), goroutines (including `WaitGroup.Go`), channels, `sync` primitives, and per-function lock scopes (`concurrency --locks`) |
 
 ---
 

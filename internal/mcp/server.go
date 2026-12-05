@@ -201,6 +201,9 @@ type ServerOptions struct {
 	// repository or one of its git worktrees. The graph passed to NewServer then
 	// only supplies the root and tool schemas; it is never queried.
 	Scopes *ScopeRouter
+	// ToolSet is "all" (default, every tool listed) or "core": Serve lists the
+	// core tools plus gograph_call, which reaches every other tool.
+	ToolSet string
 }
 
 func resolveServerOptions(options []ServerOptions) ServerOptions {
@@ -243,6 +246,9 @@ func serverInstructions(options ServerOptions) string {
 	b.WriteString("gograph answers from a static Go call graph of this repository. ")
 	b.WriteString("Before answering, every tool except gograph_capabilities, gograph_stale, gograph_stats, gograph_doc and the session tools checks source freshness and refreshes changed packages in the current analysis mode; precise graphs retry CHA/SSA after edits. ")
 	b.WriteString("Tools are read-only unless their annotations say otherwise. ")
+	if options.ToolSet == ToolSetCore {
+		b.WriteString("This server lists only core tools (--tools core); gograph_call lists, describes and runs every other tool. ")
+	}
 	if options.PersistRefresh {
 		b.WriteString("This server was started with --persist-refresh: a refresh may replace generated artifacts under .gograph. ")
 	}
@@ -581,6 +587,7 @@ func NewServer(
 			"summary":              "gograph MCP capabilities",
 			"task_index":           search.TaskIndex,
 			"version":              version,
+			"tool_set":             toolSetCapabilities(selectedOptions.ToolSet),
 			"installation":         installation.Inspect(version),
 			"prerequisite":         "The MCP server loads only a regular, repository-confined .gograph/graph.json with the current source-policy marker and " + startupGraph + ". Whole graph, saved-baseline, validation, MCP-reload, and workspace-overlay JSON reads reject artifacts larger than 512 MiB before allocation; startup recovery rebuilds an oversized graph from source. Its serialized root is ignored. Source-analysis tools compare selected-file content digests and the build/module fingerprint per call, then incrementally rebuild changed package ASTs after edits using the latest requested analysis mode and build tags selected at MCP startup; precise CHA/SSA enrichment remains repository-wide for selected project packages but does not build dependency SSA bodies, and separately attempts typed test-call attribution without making test compilation a prerequisite for production precision. Typed-only test targets are recomputed rather than restored as parser facts. Every refresh-backed result attaches gograph.graph-state.v1 provenance in _meta.gograph_graph_state. Each result is sent once, as compact JSON text without structuredContent: bounded row lists use gograph.results.v1, and native explain/changes retain their own schemas. A failed precise enrichment can therefore serve an explicitly marked in-memory fallback, and an operational refresh failure can serve the last trusted stale graph. Neither degraded state is silently published. A persisted graph from a different effective GOWORK or build selection is never served after a failed refresh. gograph_stale, gograph_changes without git_ref, and gograph_stats inspect that trusted persisted index, or the startup auto-build fallback when no usable artifact exists. Linked directories and linked or special files recognized as Go build inputs are excluded, while unrelated regular-file or dangling links with non-Go extensions do not block precision. Linked/non-regular Go tool metadata (go.mod, go.sum, go.work, go.work.sum, and vendor/modules.txt) is rejected before toolchain use. Applicable go.work members may be sibling modules beneath the nearest real Git checkout; without that boundary they remain confined beneath the workspace directory. Each member directory, go.mod, and optional go.sum is validated before cmd/go. Use the current binary for untrusted repositories because older binaries do not enforce this contract. Run `gograph build . --precise --tags=integration` for type-checked CHA/SSA enrichment of an explicitly tagged selection; MCP accepts the same --tags selector, adopts a newer precise graph, and re-runs precision after source changes without silently changing that context. `gograph doctor --json` reports persisted-artifact diagnostics. On constrained hosts, project MCP startup accepts `--memory-mode=low --max-memory=1GiB`; analysis_memory reports the requested/effective soft Go runtime memory target, which is not a hard RSS cap. Session lifecycle tools write local telemetry, gograph_session_cleanup deletes stale logs, gograph_boundaries_create writes configuration, and gograph_wiki writes documentation; wiki regeneration prunes only obsolete generator-owned package pages and preserves custom pages plus packages/README.md. Their repository-controlled paths use rooted regular-file operations that reject descendant links. Only calls explicitly selecting session_id append owner telemetry. Selected analytical calls require intention; unselected readers never require intentions or change another audit. Other callers' mutations/end/cleanup refuse naming the active session, while independent callers may create concurrently. MCP never inherits GOGRAPH_SESSION. Saved graph baselines must be regular files inside the project root, have no linked path component, and carry the exact current source-policy marker; their serialized root is ignored. gograph_doc rejects filesystem-shaped queries and source-tree links the Go toolchain may inspect across the selected root plus its effective module root, or the workspace root and member trees; .git and .gograph are excluded from that preflight. It invokes the local Go toolchain after repository source/metadata validation and is annotated open-world because dependency resolution follows the user's Go environment.",
 			"transport_contract": map[string]any{
@@ -1131,10 +1138,11 @@ func NewServer(
 
 	// Tool: gograph_source
 	sourceTool := mcp.NewTool("gograph_source",
-		mcp.WithDescription("Retrieve verbatim Go source for a named function, method, struct, interface, type, variable, or constant. Reads are confined to regular .go files in the repository (no symlinks). Oversized declarations name a line range that fits. WHEN TO USE: To read one declaration without loading a large file. NOT TO USE: For call hierarchy information (use gograph_callers/gograph_callees); for AST metadata without the full source (use gograph_node). RETURNS: Raw Go source blocks with file paths and line numbers. The text carries the source or a named refusal: absent symbol, ambiguity with candidates, unsafe/unreadable source, invalid indexed range, or source exceeding 65536 bytes (with its size). With `lines` (START-END, file line numbers) it returns only that part of the declaration, so a region of a body over the budget can be read; `symbol` may then also be an indexed .go file path (e.g. 'internal/app/manager.go') to read any region of that file, including its import block."),
+		mcp.WithDescription("Retrieve verbatim Go source for a named function, method, struct, interface, type, variable, or constant. Reads are confined to regular .go files in the repository (no symlinks). Oversized declarations name a line range that fits. WHEN TO USE: To read one declaration without loading a large file. NOT TO USE: call hierarchy (gograph_callers/gograph_callees); metadata only (gograph_node). RETURNS: Raw Go source blocks with file paths and line numbers, or a named refusal: absent symbol, ambiguity with candidates, unsafe/unreadable source, invalid indexed range, or source over 65536 bytes (with its size). `lines` (START-END, file line numbers) returns only that part of the declaration; `symbol` may then also be an indexed .go file path to read any region of that file, including its imports, or give the range itself (file.go:START-END). `head` N returns the first N lines and names the selector for the rest."),
 		mcp.WithString("symbol", mcp.Required(), mcp.Description("The name of the symbol to retrieve source for (supports short name 'ValidateToken', dot-notation 'graph.Graph', full ID, or Type.Field); a .go path or unique file name: its outline, with lines a region")),
 		mcp.WithString("lines", mcp.Description("Optional file line range START-END (1-based, inclusive). Limits the answer to those lines of the declaration, or of the file when symbol is a .go path")),
 		mcp.WithString("package", mcp.Description("Package name, dir or import path; picks among same-named symbols (not with lines)")),
+		mcp.WithInteger("head", mcp.Description("Return only the first N lines")),
 	)
 	addTool(sourceTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		g := graphForRequest(ctx)
@@ -1145,6 +1153,16 @@ func NewServer(
 		sym, ok := args["symbol"].(string)
 		if !ok {
 			return mcp.NewToolResultError("symbol must be a string"), nil
+		}
+		head, err := integerArg(args, "head", 0)
+		if err != nil || head < 0 || (head == 0 && args["head"] != nil) {
+			return mcp.NewToolResultError("head must be a positive line count"), nil
+		}
+		headed := func(code string) string {
+			if head > 0 {
+				return search.HeadSource(code, head)
+			}
+			return code
 		}
 		if pkg, _ := args["package"].(string); pkg != "" {
 			if lines, _ := args["lines"].(string); strings.TrimSpace(lines) != "" {
@@ -1161,17 +1179,24 @@ func NewServer(
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
+			code = headed(code)
 			if note := scope.Note(); note != "" {
 				code = "// note: " + note + "\n" + code
 			}
 			return mcp.NewToolResultText(code), nil
 		}
-		sym, err := search.ResolveFileBasename(g, sym)
+		sym, err = search.ResolveFileBasename(g, sym)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		var code string
-		if lines, _ := args["lines"].(string); strings.TrimSpace(lines) != "" {
+		if file, start, end, ok := search.FileLineSelector(sym); ok {
+			// file.go:START-END, as the CLI accepts and head notes name.
+			if lines, _ := args["lines"].(string); strings.TrimSpace(lines) != "" {
+				return mcp.NewToolResultError("symbol " + sym + " already names a line range; do not also pass lines"), nil
+			}
+			code, err = search.SourceLines(g, g.Root, file, start, end)
+		} else if lines, _ := args["lines"].(string); strings.TrimSpace(lines) != "" {
 			start, end, rangeErr := search.ParseLineRange(lines)
 			if rangeErr != nil {
 				return mcp.NewToolResultError(rangeErr.Error()), nil
@@ -1184,7 +1209,7 @@ func NewServer(
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		return mcp.NewToolResultText(code), nil
+		return mcp.NewToolResultText(headed(code)), nil
 	})
 
 	// Tool: gograph_orphans
@@ -2106,6 +2131,11 @@ func Serve(
 	options ...ServerOptions,
 ) error {
 	s := NewServer(g, rebuild, buildGraph, buildBaseline, version, options...)
+	if resolveServerOptions(options).ToolSet == ToolSetCore {
+		// Only the served listing shrinks; per-checkout scope servers keep
+		// every handler so gograph_call can route to them.
+		ApplyCoreToolSet(s)
+	}
 	return server.ServeStdio(s)
 }
 
@@ -2524,14 +2554,15 @@ func initNewTools(
 
 	// Tool: gograph_hotspot
 	hotspotTool := mcp.NewTool("gograph_hotspot",
-		mcp.WithDescription("Rank functions by incoming call count (fan-in) to identify the most-depended-on symbols in the codebase. `top` controls result count (default: 10; 0 = all). Set include_tests=true to count test-file call edges — by default excluded so test helpers don't dominate rankings in test-heavy codebases. WHEN TO USE: When deciding where to invest refactoring effort or documentation — high fan-in functions are the highest-risk change targets. NOT TO USE: For single-package metrics (use gograph_focus or gograph_coupling); for complexity scores (use gograph_complexity). RETURNS: Ranked list of function names with fan-in count and package location."),
+		mcp.WithDescription("Rank functions by incoming call count (fan-in). `top` controls result count (default: 10; 0 = all). include_tests=true counts test-file call edges (excluded by default so test helpers don't dominate). A dynamic call site with several possible targets (err.Error()) counts for none unless possible=true; a NOTE gives how many were skipped. WHEN TO USE: deciding where to invest refactoring effort; high fan-in functions are the highest-risk change targets. NOT TO USE: single-package metrics (gograph_focus, gograph_coupling) or complexity (gograph_complexity). RETURNS: ranked function names with fan-in count and location."),
 		mcp.WithInteger("top", mcp.Description("Number of results to return (default: 10, 0 = all)")),
-		mcp.WithBoolean("include_tests", mcp.Description("Include call edges from *_test.go files. Default false — production fan-in only, otherwise test helpers (baseReq, newTestFoo, etc.) tend to dominate rankings in test-heavy codebases.")),
+		mcp.WithBoolean("include_tests", mcp.Description("Include call edges from *_test.go files (default false)")),
+		mcp.WithBoolean("possible", mcp.Description("Count multi-target dynamic sites for every possible target")),
 	)
 	addTool(hotspotTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		g := graphForRequest(ctx)
 		top := 10
-		includeTests := false
+		includeTests, possible := false, false
 		if args, ok := request.Params.Arguments.(map[string]any); ok {
 			var err error
 			top, err = integerArg(args, "top", top)
@@ -2541,13 +2572,18 @@ func initNewTools(
 			if b, ok := args["include_tests"].(bool); ok {
 				includeTests = b
 			}
+			possible = boolArg(args, "possible")
 		}
-		results := search.Hotspot(g, top, includeTests)
+		results, skipped := search.HotspotWith(g, top, includeTests, possible)
 		data, err := json.Marshal(results)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		return mcp.NewToolResultText(string(data)), nil
+		result := mcp.NewToolResultText(string(data))
+		if skipped > 0 {
+			result.Content = append(result.Content, mcp.NewTextContent(fmt.Sprintf("NOTE: %d dynamic call site(s) with several possible targets are not counted; possible=true counts them for every target", skipped)))
+		}
+		return result, nil
 	})
 
 	// Tool: gograph_deps
@@ -2762,8 +2798,9 @@ func initNewTools(
 
 	// Tool: gograph_concurrency
 	concurrencyTool := mcp.NewTool("gograph_concurrency",
-		mcp.WithDescription("Find indexed concurrency sites in the codebase: goroutine spawns (`go` statements), channel sends, and calls on sync.Mutex/RWMutex, sync.WaitGroup, and sync.Once. Optional `term` filter (e.g., \"mutex\", \"goroutine\", \"channel\"). WHEN TO USE: When auditing race safety, understanding async flow, or locating synchronization points before a concurrency refactor. NOT TO USE: For standard sequential call flow analysis (use gograph_callers/gograph_callees). RETURNS: File locations, line numbers, and primitive kind for each indexed concurrency site; empty when no sites are found. Channel receives and select statements are not indexed. LOCK SCOPE: pass `function` (a function or method selector) instead of `term` to parse that body now and list each Lock/RLock with its release (unlock lines, deferred until return, or not released) and the calls between lock and release; spans are lexical, and a call after an unlock in the same block (an early-return branch) is not listed."),
+		mcp.WithDescription("Find indexed concurrency sites: goroutine spawns (`go` statements and sync.WaitGroup.Go), channel sends, and calls on sync.Mutex/RWMutex (TryLock included), WaitGroup and Once. Optional `term` filter (e.g., \"mutex\", \"goroutine\", \"channel\"); no_tests=true drops *_test.go rows. WHEN TO USE: race audits and concurrency refactors. NOT TO USE: sequential call flow (use gograph_callers/gograph_callees). RETURNS: file, line and primitive kind per site; empty when none. Channel receives and select statements are not indexed. LOCK SCOPE: pass `function` (a function or method selector) instead of `term` to parse that body now and list each Lock/RLock/TryLock, or call to a one-level indexed lock or unlock helper (lock(&m.mu), m.lock()), with its release (unlock lines, deferred until return, or not released) and the calls in between; spans are lexical, and a call after an unlock in the same block is not listed."),
 		mcp.WithString("term", mcp.Description("Optional filter term (e.g., 'goroutine', 'mutex', 'channel')")),
+		mcp.WithBoolean("no_tests", mcp.Description("Drop *_test.go sites")),
 		mcp.WithString("function", mcp.Description("Function or method selector (e.g., 'Manager.startPass'); returns its lock scopes instead of the site list")),
 	)
 	addTool(concurrencyTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -2785,6 +2822,9 @@ func initNewTools(
 			}
 		}
 		results := search.Concurrency(g, term)
+		if args, ok := request.Params.Arguments.(map[string]any); ok && boolArg(args, "no_tests") {
+			results = search.WithoutTestResults(results)
+		}
 		return formatResults(g, results), nil
 	})
 

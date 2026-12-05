@@ -872,9 +872,9 @@ callees <fn> [--no-tests] [--depth N]: what fn calls (depth=1 direct; --depth 2+
 callers <fn> [--no-tests] [--depth N] [--exact]: who calls fn (depth=1 direct; max 10)
   complexity [sym]     : cyclomatic complexity estimate per function (highest first;
                          source unreadable/unparseable is retained as UNKNOWN/-1)
-concurrency [str]    : goroutine spawns, channel sends, and typed sync calls
+concurrency [str]    : goroutine spawns (incl. WaitGroup.Go), channel sends, typed sync calls
 concurrency --locks <function>
-                     : each Lock/RLock in the function, its release (unlock lines,
+                     : each Lock/RLock/TryLock or lock helper, its release (unlock lines or helpers,
                        deferred, or none) and the calls under the lock (lexical)
 coupling [pkg] [--include-stdlib] [--internal-only]
                      : fan-in, fan-out, and instability per package
@@ -970,7 +970,7 @@ explain <sym>        : narrative summary — role, complexity, SQL, env, routes,
                        (use explain for understanding; use context for raw data to act on)
 fixtures <pkg>       : test helper structs and functions in test files
 globals <pkg|dir>    : package-level vars, consts, and functions mutating them
-hotspot [--top N] [--include-tests]
+hotspot [--top N] [--include-tests] [--possible]
                      : functions ranked by incoming call count — study these first
 mocks <iface>        : alias for 'implementers --test-only' (kept for compatibility)
 mutate <field>       : functions that mutate a struct field. Use Type.Field to avoid same-name
@@ -1022,7 +1022,7 @@ gate                 : CI/CD enforcement against regular, non-linked project-roo
                        .gograph.yml; delta gates use the previous persisted graph
 gate init            : exclusively create a regular .gograph.yml; refuses links/overwrite
 snapshot <subcmd>    : confined architectural metric snapshots (save, diff, list, drop)
-mcp [path] [--persist-refresh] [--tags=integration] [--memory-mode=low] [--max-memory=1GiB]
+mcp [path] [--persist-refresh] [--tags=integration] [--memory-mode=low] [--max-memory=1GiB] [--tools core]
                      : start MCP server over stdio; refreshes stay in memory by default;
                        opt-in publishes one latest graph/report set without editing .gitignore;
                        a different startup Go context makes the artifact stale, not silently trusted
@@ -2324,7 +2324,7 @@ func runInterfaces(args []string) int {
 }
 
 func runConcurrency(args []string) int {
-	const usage = "usage: gograph concurrency [term] | gograph concurrency --locks <function>"
+	const usage = "usage: gograph concurrency [term] [--no-tests] | gograph concurrency --locks <function>"
 	if len(args) > 0 && (args[0] == "--locks" || strings.HasPrefix(args[0], "--locks=")) {
 		function := strings.TrimPrefix(args[0], "--locks=")
 		rest := args[1:]
@@ -2351,7 +2351,19 @@ func runConcurrency(args []string) int {
 		fmt.Print(search.FormatLockScopes(report))
 		return 0
 	}
-	if !hasOptionalTarget(args) {
+	noTests := false
+	var targets []string
+	for _, arg := range args {
+		switch {
+		case arg == "--no-tests":
+			noTests = true
+		case strings.HasPrefix(arg, "-"):
+			return failCommandf("concurrency", "unknown flag: %s (%s)", arg, usage)
+		default:
+			targets = append(targets, arg)
+		}
+	}
+	if !hasOptionalTarget(targets) {
 		return failCommand("concurrency", usage)
 	}
 	g, err := loadGraph(".")
@@ -2359,10 +2371,13 @@ func runConcurrency(args []string) int {
 		return failCommandf("concurrency", "failed to load graph: %v", err)
 	}
 	term := ""
-	if len(args) > 0 {
-		term = args[0]
+	if len(targets) > 0 {
+		term = targets[0]
 	}
 	results := search.Concurrency(g, term)
+	if noTests {
+		results = search.WithoutTestResults(results)
+	}
 	return printResults("concurrency", term, results, "No concurrency primitives found.")
 }
 
@@ -3363,6 +3378,7 @@ type mcpOptions struct {
 	Memory         memorylimit.Policy
 	MaxScopes      int           // 0 selects mcp.DefaultMaxScopes
 	ScopeIdleTTL   time.Duration // 0 selects mcp.DefaultScopeIdleTTL
+	Tools          string        // --tools: mcp.ToolSetAll (default) or mcp.ToolSetCore
 }
 
 // parseMCPScopeOption reads --max-scopes and --scope-idle-ttl.
@@ -3416,6 +3432,20 @@ func parseMCPArgs(args []string) (mcpOptions, error) {
 					return mcpOptions{}, fmt.Errorf("invalid --persist-refresh value %q: %w", value, err)
 				}
 				options.PersistRefresh = parsed
+				continue
+			case argument == "--tools" || strings.HasPrefix(argument, "--tools="):
+				value := strings.TrimPrefix(argument, "--tools=")
+				if argument == "--tools" {
+					if index+1 >= len(args) {
+						return mcpOptions{}, fmt.Errorf("--tools requires core or all")
+					}
+					index++
+					value = args[index]
+				}
+				if !mcp.ValidToolSet(value) {
+					return mcpOptions{}, fmt.Errorf("invalid --tools value %q: use core or all", value)
+				}
+				options.Tools = value
 				continue
 			}
 			handled, consumedThrough, err := parseExcludeDirsOption(args, index, &options.ExcludeDirs)
@@ -3575,6 +3605,7 @@ func runMCP(args []string) int {
 			ExcludeDirs:             append([]string(nil), options.ExcludeDirs...),
 			EffectiveBuildTags:      append([]string(nil), options.Tags...),
 			Scopes:                  router,
+			ToolSet:                 options.Tools,
 		}); err != nil {
 		fmt.Fprintf(os.Stderr, "MCP server error: %v\n", err)
 		return 1
@@ -4342,7 +4373,7 @@ SEARCH & NAVIGATION
                              term that starts with "-" (strings -- --log-file).
                              Supports --json and --files-only.
   focus <package>           Show all symbols, imports, and call edges for one
-                             package. Token-efficient alternative to reading files.
+                             package instead of reading its files.
   node <name>...             Show indexed AST metadata for symbols, packages, or files.
                              Constants show their declared value. An exact,
                              case-sensitive name selects only that declaration;
@@ -4355,7 +4386,8 @@ SEARCH & NAVIGATION
                              file.go one indexed file has) prints its outline with line
                              ranges; path/file.go:START-END a region, :LINE its declaration.
                              --lines START-END limits each declaration (or path/file.go) to
-                             those lines. Stale files are refused. An ambiguous name lists
+                             those lines; --head N prints the first N and names the rest.
+                             Stale files are refused. An ambiguous name lists
                              each candidate's exact selector; --package P picks one.
                              An exact-case name wins over names differing only by case
                              (a case-only match gets a // note:); oversize refusals name a
@@ -4374,8 +4406,8 @@ SEARCH & NAVIGATION
                              mutating calls (atomic.*, sync.*, receiver-writing wrapper
                              methods; rows show "via <method>"). ++/+= and indirect
                              mutations need a --precise build.
-  arity [--min 5]            Find functions with many arguments (long parameter list smell).
-  skeleton [file...]         Output each indexed file's import block and API signatures;
+  arity [--min 5]            Find functions with many arguments.
+  skeleton [file...]         Each indexed file's (--file F = F) imports and API signatures;
                              omit file for the whole repository (signatures only).
 
 CALL GRAPH
@@ -4388,7 +4420,7 @@ CALL GRAPH
                              An exact-case spelling selects only those declarations
                              (Memory.key never selects Memory.Key).
                              --depth 2-10 expands N hops up (callers-of-callers).
-  callees <function> [--no-tests] [--depth N]    find functions that a target function calls; --depth 2-10 expands N hops down
+  callees <function> [--no-tests] [--depth N]    functions a target calls; --depth 2-10 expands N hops down
                              (callers and callees accept --max-depth as --depth).
   impact <name> [--exact-only] Full upstream blast radius (all transitive callers).
   impact --uncommitted [--exact-only]
@@ -4431,8 +4463,7 @@ INTERFACES & TYPES
                              Run before adding a required field to know every site that will break.
   returnusage <function>     Show how each caller uses the return value of a function.
                              Labels: discarded, assigned, partially_ignored, returned, passed.
-                             Run before changing a return signature — finds callers that silently
-                             discard a value that will carry different semantics after the change.
+                             Run before changing a return signature.
   usages <type> [--no-tests] Find every place a type is referenced in a function signature
                              (param or return type), struct field, interface method signature,
                              composite literal, type assertion or type switch case.
@@ -4529,16 +4560,16 @@ CODE QUALITY
   context --uncommitted      Context for all uncommitted modified symbols in one call.
                              Replaces 5-8 sequential 'context <sym>' calls after 'plan --uncommitted'.
   explain <symbol>           LLM-ready architectural narrative for a symbol.
-                             Synthesizes callers (prod vs test split), callees,
-                             complexity, SQL, env, routes, concurrency, tests,
-                             interface satisfaction, and an opinionated role
-                             classification into one prompt-ready text block.
+                             Combines callers (prod vs test), callees, complexity,
+                             SQL, env, routes, concurrency, tests, interfaces and
+                             a role classification in one text block.
                              Ambiguous names return sorted candidates, not an arbitrary narrative.
                              Select a canonical ID to request gograph.explain.v1 for one symbol.
-  hotspot [--top N] [--include-tests]
+  hotspot [--top N] [--include-tests] [--possible]
                              Rank functions by incoming call count (fan-in).
-                             Shows the most-depended-on code to study first.
-                             Default: --top 10 with test-file call edges excluded.
+                             Default: --top 10, tests excluded; a dynamic call with
+                             several possible targets (err.Error()) counts only with
+                             --possible (stderr notes how many were skipped).
   summary                    Single-call codebase briefing: hotspots, coupling,
                              complexity, reachability-orphan count, and god objects.
   coverage <test> [--exact-only] [--package name]
@@ -4666,13 +4697,14 @@ EXTRACTION
   trace <term> [--no-tests]  Alias for errorflow. Kept for compatibility.
   errors [term] [--no-tests] errors.New/fmt.Errorf/sentinel/panic sites mapped to source.
   envs [term]                Every os.Getenv / os.LookupEnv / supported Viper Get* read.
-  concurrency [term]         Goroutine spawns, channel sends, and typed Mutex/RWMutex/
-                             WaitGroup/Once calls (not receives or select statements).
+  concurrency [term]         Goroutines (go, WaitGroup.Go), channel sends, typed Mutex/
+                             RWMutex/WaitGroup/Once calls (TryLock too; no receives or
+                             selects); --no-tests drops test files.
   concurrency --locks <function>
-                             Lock scopes in one function, parsed now: each Lock/RLock,
-                             its release (unlock lines, deferred until return, or not
-                             released) and the calls between lock and release (lexical;
-                             a call after an unlock in the same block is not listed).
+                             Lock scopes in one function, parsed now: each Lock, RLock,
+                             TryLock or one-level indexed helper (lock(&m.mu), m.lock()),
+                             its release (unlock lines or helper, deferred, or none) and
+                             the calls in between (lexical; not after an unlock in its block).
   tests [symbol] [--transitive] [--exact-only] [--package name] [--max-depth N] [--limit N] [--cursor T] [--uncommitted|--since <ref>] [--format run|go-test] [--skip-passed] [--run [--max-time D] [--stop-on-fail]]
   tests --record <go-test-json-file|-> [--go-flags '<flags>'] [--input <path>]... [--trust-env]
                              Which tests to run for a symbol or a change. Direct attributed
@@ -4745,8 +4777,10 @@ AGENT INTEGRATION
                              validates regular Go tool metadata and workspace members confined
                              beneath the workspace; dependency
                              resolution follows the user's Go environment.
-  mcp [path] [--persist-refresh] [--tags=<tag[,tag...]>] [--exclude-dirs=<dir1,dir2>] [--memory-mode=low] [--max-memory=<size>]
+  mcp [path] [--persist-refresh] [--tags=<tag[,tag...]>] [--exclude-dirs=<dir1,dir2>] [--memory-mode=low] [--max-memory=<size>] [--tools core|all]
                              Start a Model Context Protocol server over stdio.
+                             --tools core lists 17 tools plus gograph_call, which lists,
+                             describes and runs the rest (about a third of the schema).
                              Exposes graph queries as native tools for AI clients;
                              adopts newer precise graphs and reports every served graph as
                              persisted/in-memory, current/stale, complete/partial, and
@@ -4754,10 +4788,8 @@ AGENT INTEGRATION
                              Failed enrichment may serve a marked in-memory fallback; an
                              ordinary refresh failure may serve the last trusted stale graph.
                              Build-context mismatches still fail closed.
-                             Requests pin immutable graph/state snapshots; only refresh is serialized.
-                             Request cancellation reaches Go loading and checks before publication.
-                             A started artifact commit finishes its set; cancellation is not rollback.
-                             Derived query indexes are retained for the current fingerprint only.
+                             Requests pin immutable graph snapshots; only refresh is serialized
+                             (details: docs/query-contracts.md).
                              --persist-refresh is opt-in and publishes the latest successful
                              refresh to .gograph; it is not a multi-branch graph cache.
                              Memory options apply the same low-memory policy to startup
@@ -5652,7 +5684,7 @@ func printContextResult(result *search.ContextResult, limit int) {
 // runHotspot ranks functions by incoming call count.
 func runHotspot(args []string) int {
 	top := 10
-	includeTests := false
+	includeTests, possible := false, false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--top":
@@ -5668,6 +5700,8 @@ func runHotspot(args []string) int {
 			// table-driven tests). Production-fan-in is more useful for
 			// "where is this codebase concentrated" questions.
 			includeTests = true
+		case "--possible":
+			possible = true
 		default:
 			return failCommandf("hotspot", "unknown argument: %s", args[i])
 		}
@@ -5676,9 +5710,14 @@ func runHotspot(args []string) int {
 	if err != nil {
 		return failCommand("hotspot", err.Error())
 	}
-	results := search.Hotspot(g, top, includeTests)
+	results, skipped := search.HotspotWith(g, top, includeTests, possible)
 	if jsonMode {
-		return PrintJSON(okEnvelope("hotspot", "", results, len(results)))
+		envelope := okEnvelope("hotspot", "", results, len(results))
+		envelope.Summary = map[string]int{"multi_target_sites_skipped": skipped}
+		return PrintJSON(envelope)
+	}
+	if skipped > 0 {
+		fmt.Fprintf(os.Stderr, "note: %d dynamic call site(s) with several possible targets (such as err.Error()) are not counted; --possible counts them for every target\n", skipped)
 	}
 	if len(results) == 0 {
 		fmt.Println("No hotspot data found (no call edges in graph).")
@@ -5857,8 +5896,12 @@ func runChanges(args []string) int {
 
 // runSource extracts the raw source code of a named symbol.
 func runSource(args []string) int {
-	const usage = "usage: gograph source <name|file.go|file.go:LINE|file.go:START-END> [...] [--lines START-END] [--package P]"
+	const usage = "usage: gograph source <name|file.go|file.go:LINE|file.go:START-END> [...] [--lines START-END] [--head N] [--package P]"
 	args, lines, err := sourceLineRange(args)
+	if err != nil {
+		return failCommand("source", err.Error()+"\n"+usage)
+	}
+	args, head, err := sourceHeadLimit(args)
 	if err != nil {
 		return failCommand("source", err.Error()+"\n"+usage)
 	}
@@ -5930,6 +5973,16 @@ func runSource(args []string) int {
 		}
 		return search.Source(g, root, term)
 	}
+	if head > 0 {
+		readAll := read
+		read = func(term string) (string, error) {
+			src, err := readAll(term)
+			if err != nil {
+				return "", err
+			}
+			return search.HeadSource(src, head), nil
+		}
+	}
 	if len(terms) == 1 {
 		src, err := read(terms[0])
 		if err != nil {
@@ -5993,6 +6046,39 @@ func printSourceBlocks(blocks []sourceBlock) {
 }
 
 // sourceLineRange removes --lines START-END (or --lines=START-END) from args.
+// sourceHeadLimit removes --head N (or --head=N) from args and returns N, or
+// 0 when the flag is absent.
+func sourceHeadLimit(args []string) ([]string, int, error) {
+	var rest []string
+	head := 0
+	for i := 0; i < len(args); i++ {
+		value, found := "", false
+		switch {
+		case args[i] == "--head":
+			if i+1 >= len(args) {
+				return nil, 0, fmt.Errorf("--head requires a line count")
+			}
+			value, found = args[i+1], true
+			i++
+		case strings.HasPrefix(args[i], "--head="):
+			value, found = strings.TrimPrefix(args[i], "--head="), true
+		}
+		if !found {
+			rest = append(rest, args[i])
+			continue
+		}
+		if head != 0 {
+			return nil, 0, fmt.Errorf("--head may only be supplied once")
+		}
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 1 {
+			return nil, 0, fmt.Errorf("--head takes a positive line count, got %q", value)
+		}
+		head = n
+	}
+	return rest, head, nil
+}
+
 func sourceLineRange(args []string) ([]string, *[2]int, error) {
 	var rest []string
 	var lines *[2]int
@@ -6474,11 +6560,24 @@ func runHTTPCalls(args []string) int {
 
 // runSkeleton prints a stripped skeleton of the repository structure.
 func runSkeleton(args []string) int {
-	for _, arg := range args {
-		if strings.HasPrefix(arg, "-") || strings.TrimSpace(arg) == "" {
-			return failCommand("skeleton", "usage: gograph skeleton [file...]")
+	const usage = "usage: gograph skeleton [file...] (--file F is the same as F)"
+	// --file F matches the MCP file= argument; it is the same as a path.
+	var files []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--file" && i+1 < len(args):
+			i++
+			arg = args[i]
+		case strings.HasPrefix(arg, "--file="):
+			arg = strings.TrimPrefix(arg, "--file=")
 		}
+		if strings.HasPrefix(arg, "-") || strings.TrimSpace(arg) == "" {
+			return failCommand("skeleton", usage)
+		}
+		files = append(files, arg)
 	}
+	args = files
 	g, err := loadGraph(".")
 	if err != nil {
 		return failCommand("skeleton", err.Error())

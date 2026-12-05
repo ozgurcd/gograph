@@ -6,6 +6,27 @@ import (
 	"testing"
 )
 
+func TestMCPToolsOption(t *testing.T) {
+	for args, want := range map[string]string{"": "", "--tools core": "core", "--tools=all": "all"} {
+		var argv []string
+		if args != "" {
+			argv = []string{args}
+			if args == "--tools core" {
+				argv = []string{"--tools", "core"}
+			}
+		}
+		options, err := parseMCPArgs(argv)
+		if err != nil || options.Tools != want {
+			t.Errorf("%q: tools=%q err=%v, want %q", args, options.Tools, err, want)
+		}
+	}
+	for _, argv := range [][]string{{"--tools"}, {"--tools", "some"}, {"--tools=none"}} {
+		if _, err := parseMCPArgs(argv); err == nil {
+			t.Errorf("%v must be refused", argv)
+		}
+	}
+}
+
 // An explicit MCP or build path inside a project resolves to that project's
 // root before guards, graph loading and session storage use it.
 func TestExplicitSubdirectoryPathsUseTheProjectRoot(t *testing.T) {

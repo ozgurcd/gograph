@@ -355,6 +355,7 @@ but reports that limit for types. Capabilities lists these exceptions.
 gograph source <name> [name...]
 gograph source <name|path/file.go> --lines START-END
 gograph source <name> --package P
+gograph source <name> --head N
 ```
 Extracts exact raw source blocks for a function, method, struct, interface,
 type, variable, or constant using the graph's location data. Reads are rooted
@@ -368,7 +369,10 @@ Several selectors (`gograph source slotHostDefault slotHostOverride`) print
 each block in order, separated by `---`; with `--json` the results are
 `{selector, source}` objects. If any selector fails, the blocks that resolved
 are still printed and the command fails naming each failed selector.
-`--lines START-END` (file line numbers, inclusive) prints only that part of one
+`--head N` prints the first N lines of each declaration, region or outline
+and ends with `// head: showing N of M lines; the rest is selector
+file.go:START-END` (an outline names no selector), so output need not be piped
+to `head` or `sed -n`. MCP: `gograph_source` with `head`. `--lines START-END` (file line numbers, inclusive) prints only that part of one
 declaration, clamped to it, so a region of a body larger than the 64 KiB budget
 can be read; given an indexed file path (`gograph source internal/app/manager.go
 --lines 1-20`) it prints that region of the file, including the package clause,
@@ -403,6 +407,7 @@ declarations with the exact case (`Memory.key`) selects only those; one that
 matches none exactly (`memory.KEY`) covers every case variant and lists them.
 - On AST graphs, a method call whose receiver type is spelled in the calling function (the receiver, a typed parameter or `var`, a composite literal or `new(T)`, then struct fields such as `c.clock.now()`), or that is called directly on `T{}`, `&T{}`, `new(T)` or `x.(T)`, is not matched to a same-name method of another type, and a receiver of a package outside the graph (such as `bytes.Buffer`) matches no repository method; `tests`, `plan`, `review` and `coverage` apply the same rule. Interface values, call results, shadowed names and structs with embedded types stay candidates. Graphs built before this need `gograph build .` (incremental builds re-parse automatically).
 - On precise graphs, a call through a func-typed field, variable or parameter (`d.start()` where `start func() error` is a field) is stored with resolution `func_value` and never counts as a call of a method or function that shares the name, whatever the receiver expression (call results, range variables, embedding). Calls inside methods nothing calls are resolved too.
+- `pkg.Name` matches whole identifiers of a package path: `exec.Command` selects `os/exec::Command` but neither `exec.CommandContext` nor `Command` of a package such as `example.com/myexec`.
 - Interface-qualified names such as `Repository.Delete`, including methods inherited from embedded interfaces, resolve through every recorded precise implementer. If several targets correspond to one invocation, the source expression is returned once. Records with a known column report it as well as the line; records without a column remain line-only.
 - **Flags**:
   - `--no-tests`: Filters out test files from caller results.
@@ -752,24 +757,31 @@ codebase, with file and line. Optional substring filter by key name.
 
 ### concurrency
 ```bash
-gograph concurrency [term]
+gograph concurrency [term] [--no-tests]
 gograph concurrency --locks <function>
 ```
-Maps goroutine spawns (`go func`), channel sends, and calls on mutex/RWMutex,
-`WaitGroup`, and `sync.Once`. Channel receives and `select` statements are not
-indexed.
+Maps goroutine spawns (`go func` and `sync.WaitGroup.Go`), channel sends, and
+calls on mutex/RWMutex (`TryLock`/`TryRLock` count as locks), `WaitGroup`, and
+`sync.Once`. Channel receives and `select` statements are not indexed.
+`--no-tests` (MCP `no_tests`) drops sites in `_test.go` files.
 
 `--locks <function>` takes one function or method selector (`Manager.start`,
 `pkg::(*Manager).start`, `internal/app/manager.go:Manager.start`), parses its
-body at query time, and lists each `Lock`/`RLock` call with its release: the
-matching unlock lines, "held until return" for a deferred unlock (including one
-inside a deferred closure), or "not released in this function". Under each lock
-it lists the calls between the lock and its last matching unlock before the
-next lock of the same mutex. Spans are lexical: an early-return unlock in a
-branch does not split the span, but calls that follow an unlock in the same
-block (such as the `return fmt.Errorf(...)` after it) are not listed. `--json` returns `{function, file, start_line,
-end_line, locks: [{lock, line, release, release_line, unlock_lines, end_line,
-calls: [{call, line}]}]}`. MCP: `gograph_concurrency` with `function`.
+body at query time, and lists each `Lock`/`RLock`/`TryLock`/`TryRLock` call with
+its release: the matching unlock lines, "held until return" for a deferred
+unlock (including one inside a deferred closure), or "not released in this
+function". One level of indexed helpers is followed: a function that locks a
+mutex passed as `&x` (`lockContext(ctx, &m.mu)`) or a method that locks a field
+of its receiver (`m.lock()`) counts as a lock of that mutex, shown as
+`m.mu.Lock() via lockContext`, unless the helper defers its own unlock; a
+helper that only unlocks (`m.unlock()`, deferred or not) counts as the release. Under each lock it lists
+the calls between the lock and its last matching unlock before the next lock of
+the same mutex. Spans are lexical: an early-return unlock in a branch does not
+split the span, but calls that follow an unlock in the same block (such as the
+`return fmt.Errorf(...)` after it) are not listed. `--json` returns `{function,
+file, start_line, end_line, locks: [{lock, via, line, release, release_line,
+unlock_lines, end_line, calls: [{call, line}]}]}`. MCP: `gograph_concurrency`
+with `function`.
 
 ### httpcalls
 ```bash
@@ -1188,9 +1200,9 @@ Generates a Mermaid architecture diagram. Bare `gograph --mermaid` is shorthand 
 
 ### hotspot
 ```bash
-gograph hotspot [--top N] [--include-tests]
+gograph hotspot [--top N] [--include-tests] [--possible]
 ```
-Identifies structural hotspots by ranking functions by their incoming call count (fan-in). Essential to identify high-risk parts of the codebase. Defaults to `--top 10` and excludes test-file call edges unless `--include-tests` is set.
+Identifies structural hotspots by ranking functions by their incoming call count (fan-in). Essential to identify high-risk parts of the codebase. Unresolved calls count by name, but a bare call (the builtin `append(...)`, a function value) never counts for a method of that name. A dynamic call site with several possible targets (`err.Error()` reaching every `Error` method) counts for none of them unless `--possible` (MCP `possible`) is set; a site with one possible target counts. A stderr note (JSON `summary.multi_target_sites_skipped`, MCP `NOTE`) says how many sites were left out. Without `--include-tests`, functions declared in `_test.go` files are not ranked. Defaults to `--top 10` and excludes test-file call edges unless `--include-tests` is set.
 
 ### godobj
 ```bash
@@ -1203,7 +1215,7 @@ Ranks structs that exceed any enabled method, field, or outgoing-call threshold;
 gograph skeleton [file...] [--json]
 ```
 Outputs API signatures with function/method bodies stripped. Supply an exact repository-relative indexed file, such as `tools/devseed/main.go`, to return only that file's package clause, import block (grouped as gofmt
-does, with aliases) and declarations. A missing file is an error; basename matching and repository fallback are not used. With no file argument, outputs the entire repository for structural orientation. Several files print one block each, headed by `// <file>`; any file that fails makes the command fail naming it (JSON: `{file, skeleton}` objects). The MCP tool `gograph_skeleton` accepts the same optional `file` parameter, or `files` for several.
+does, with aliases) and declarations. A missing file is an error; basename matching and repository fallback are not used. With no file argument, outputs the entire repository for structural orientation. Several files print one block each, headed by `// <file>`; any file that fails makes the command fail naming it (JSON: `{file, skeleton}` objects). `--file F` (or `--file=F`) is the same as `F`. The MCP tool `gograph_skeleton` accepts the same optional `file` parameter, or `files` for several.
 
 ### mutate
 ```bash
@@ -1427,8 +1439,20 @@ refreshes, and baselines retain it; capabilities exposes
 `analysis_build_context.exclude_dirs`. This is a startup option, not a per-tool
 argument. Restart the server after changing it.
 ```bash
-gograph mcp [path] [--persist-refresh] [--tags=integration[,tag...]] [--exclude-dirs=dir1,dir2] [--memory-mode=low] [--max-memory=1GiB] [--max-scopes=4] [--scope-idle-ttl=10m]
+gograph mcp [path] [--persist-refresh] [--tags=integration[,tag...]] [--exclude-dirs=dir1,dir2] [--memory-mode=low] [--max-memory=1GiB] [--max-scopes=4] [--scope-idle-ttl=10m] [--tools core|all]
 ```
+`--tools core` lists 17 tools (capabilities, explore, query, source, callers,
+callees, usages, tests, impact, plan, review, context, and every tool that
+writes: session create/end/cleanup, boundaries_create, wiki) plus
+`gograph_call`, about 31 KB of tool schemas instead of about 109 KB.
+`gograph_call` without `tool` lists every other tool with a one-line summary;
+`tool` with `describe=true` returns that tool's description and input schema;
+`tool` with `arguments` (that tool's own arguments, including `root`,
+`session_id` and `intention`) runs it through its own handler, with the same
+routing, freshness, sessions and telemetry as a direct call. A short name
+(`concurrency`) works. `gograph_capabilities` reports the set as `tool_set`.
+The default, `--tools all`, lists every tool.
+
 Starts a Model Context Protocol (MCP) server over `stdio`, exposing gograph's
 query, analysis, and workflow capabilities as native tools for integration with
 AI clients (e.g., Claude Code, Cursor).
@@ -1439,7 +1463,10 @@ AI clients (e.g., Claude Code, Cursor).
   are used when the client declares them (a root that merely contains the
   repository is ignored); otherwise `path` answers. A path outside the
   repository and its worktrees is refused, naming the indexed and the asked
-  root. Results carry `_meta.gograph_scope`.
+  root; the refusal says that a server started with a fixed path (such as one in a
+  user-wide MCP configuration) serves only that repository, and that a
+  per-project `gograph mcp` without a path serves the repository it starts in.
+  Results carry `_meta.gograph_scope`.
 - **Load limits**: Startup loads no graph and starts no background work; a
   checkout's graph loads on its first request. `--max-scopes` (1-64, default 4)
   bounds the checkouts held in memory and `--scope-idle-ttl` (at least 1s,

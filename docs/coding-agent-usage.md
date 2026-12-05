@@ -66,8 +66,8 @@ gograph embeds <struct>         # find which structs embed a target struct
 gograph public <pkg>            # list only the exported API surface of a package
 gograph envs [term]             # list indexed environment reads
 gograph --rev <ref> <query>     # answer any graph query from a commit/branch/tag (cached per commit in <user cache>/gograph/revs/, graph gzip-compressed)
-gograph concurrency [term]      # map goroutines, channel sends, mutexes, waitgroups, sync.Once
-gograph concurrency --locks <function>  # each Lock/RLock in a function, its release, calls under it
+gograph concurrency [term] [--no-tests]  # goroutines (incl. WaitGroup.Go), channel sends, mutexes, waitgroups, sync.Once
+gograph concurrency --locks <function>  # each Lock/RLock/TryLock or lock helper in a function, its release, calls under it
 gograph tests [symbol]          # direct attributed test calls; accepts Receiver.Method or stable ID
 gograph tests <symbol> --transitive [--exact-only] [--package name] # every reaching test with path/depth
 gograph coverage <TestFunc> [--exact-only] [--package name] # transitive product symbols one test statically reaches
@@ -88,6 +88,7 @@ gograph context --uncommitted    # context for ALL uncommitted symbols bundled �
 gograph explain "ValidateToken"  # LLM-ready narrative: role, complexity, SQL, env, routes, interfaces (use to understand purpose)
 gograph hotspot                  # top 10 most-called functions (focus study here first)
 gograph hotspot --top 20         # expand the hotspot window
+gograph source <sym> --head 40   # first 40 lines of a long body (names the rest)
 gograph deps "internal/auth"     # direct import dependencies of a package
 gograph deps "internal/auth" --transitive  # full transitive import closure
 gograph dependents "internal/auth"  # all packages that import this package (inverse of deps — run before any package refactor)
@@ -372,9 +373,10 @@ name: `gograph envs DATABASE`.
 
 ### 6. Concurrency audit
 `gograph concurrency` shows recognized goroutine, channel, and typed `sync`
-operations in indexed files. Filter: `gograph concurrency goroutine` or
+operations in indexed files (`WaitGroup.Go` counts as a goroutine, `TryLock` as a
+lock). Filter: `gograph concurrency goroutine --no-tests` or
 `gograph concurrency mutex`. To see what runs while a mutex is held, run
-`gograph concurrency --locks Manager.startPass`: each `Lock`/`RLock`, where it
+`gograph concurrency --locks Manager.startPass`: each `Lock`/`RLock`/`TryLock` or lock helper call (`lockContext(ctx, &m.mu)`, `m.lock()`), where it
 is released (unlock lines, deferred until return, or not released) and the
 calls in between. Spans are lexical; a call after an unlock in the same block
 (an early-return branch) is not listed.
@@ -759,7 +761,7 @@ Use `--config <path>` for another JSON file inside the graph root. Omitting `for
 This is interprocedural, path-insensitive static analysis with call/return context for the 3 most recent call sites by default (context depth up to 16; deeper returns that lose their call site are kept at low confidence), bounded by a size-derived work budget that reports incomplete runs explicitly. Default graphs resolve direct local/imported functions; run `gograph build . --precise` for stronger method/interface targets. It does not model reflection, globals, arbitrary heap aliases, or every dynamic call. Unresolved external transformations lower confidence. Treat every result as a source-review lead, not proof of exploitability.
 
 ### 20. Hotspot ranking
-`gograph hotspot [--top N]` ranks all functions by how many call sites depend on them (fan-in). The top hotspots are the most load-bearing code in the codebase — the functions an agent must understand before making any structural change.
+`gograph hotspot [--top N]` ranks all functions by how many call sites depend on them (fan-in). The top hotspots are the most load-bearing code in the codebase — the functions an agent must understand before making any structural change. A dynamic call with several possible targets (`err.Error()`) counts only with `--possible`, so interface methods such as `Error` do not fill the ranking.
 
 ```
 gograph hotspot --top 5
@@ -1056,7 +1058,9 @@ MCP agents should call `gograph_capabilities` first when they need to discover a
 
 At startup, the MCP server loads a regular repository-confined persisted graph with the exact current source-policy marker, or creates an in-memory AST graph when the artifact is missing, unreadable, unsafe, or unsupported. Source-analysis tools compare source-content digests and the build/module fingerprint per call, adopt a newer persisted precise graph, and reparse changed packages in memory while reusing unchanged package AST records. Refresh-backed results attach per-request `_meta.gograph_graph_state`. Each answer is sent once, as compact JSON text without `structuredContent`: bounded row lists use native `gograph.results.v1`, and native explain/changes keep their own schemas. The shared state separates source (`persisted`/`in_memory`), freshness (`current`/`stale`), completeness (`complete`/`partial`), precision (`ast`/`precise`/`fallback`), refresh outcome, and persistence outcome; refresh and persistence diagnostics are independently bounded. Failed precise enrichment may serve an explicitly marked current in-memory fallback. An ordinary refresh failure may serve the last trusted stale graph. Neither degraded state is silently published, while a stale graph from a different effective `GOWORK`, `GOFLAGS`, or tag selection still fails closed. A precise or fallback session re-attempts repository-wide CHA/SSA after an edit. If the same sources already have a fresh successful precise artifact, a failed retry retains it rather than publishing a fallback. `gograph doctor --json` reports persisted-artifact diagnostics. `gograph_stale`, default `gograph_changes`, and `gograph_stats` inspect trusted persisted `graph.json` when available, or the startup auto-build fallback when no usable artifact exists.
 
-Refreshes are in-memory by default. Starting the server as
+To keep tool schemas small in the agent's context, start the server with
+`gograph mcp --tools core`: it lists 17 core tools plus `gograph_call`, which
+lists, describes and runs every other tool. Refreshes are in-memory by default. Starting the server as
 `gograph mcp [path] --persist-refresh` opts into writing or overwriting
 `.gograph/graph.json` and the nine Markdown reports after each confirmed-fresh
 refresh. The MCP path does not update `.gitignore`, so configure the ignore
@@ -1113,7 +1117,7 @@ The current suite registers 70 MCP endpoints: 66 query, analysis, and workflow t
 - **`gograph_implementers`**: Merges type-checked production implementers with
   AST-discovered test-file fakes; `test_only=true` returns only test/mock types.
 - **`gograph_fields`**
-- **`gograph_source`**: Repository-confined source for a named function, method, struct, interface, type, variable, or constant. It refuses absent or ambiguous symbols (with candidates), unsafe/unreadable source, invalid ranges, and source over 65536 bytes (with its size). Optional `lines` (START-END, file line numbers) returns only that region of the declaration, or, when `symbol` is an indexed `.go` path, that region of the file including its imports. Optional `package` (name, directory or import path) picks among same-named declarations; it is refused with `lines` or a file selector.
+- **`gograph_source`**: Repository-confined source for a named function, method, struct, interface, type, variable, or constant. It refuses absent or ambiguous symbols (with candidates), unsafe/unreadable source, invalid ranges, and source over 65536 bytes (with its size). Optional `lines` (START-END, file line numbers) returns only that region of the declaration, or, when `symbol` is an indexed `.go` path, that region of the file including its imports. A `file.go:START-END` symbol reads that region. Optional `head` (N) returns the first N lines and ends with a note naming the selector for the rest. Optional `package` (name, directory or import path) picks among same-named declarations; it is refused with `lines` or a file selector.
 - **`gograph_orphans`**
 - **`gograph_impact`**: Identity-safe blast radius with exact/possible path labels. Choose exactly one mode: `symbol`, `uncommitted=true`, or `since=<ref>`. Optional `exact_only=true` excludes any path depending on possible evidence. Default conservative results use the shared bounded-page contract. `mermaid=true` applies to all three modes and renders possible paths as dotted edges; do not combine Mermaid with limit/cursor.
 - **`gograph_boundaries`**: Verifies package architecture constraints from a regular, non-linked file inside the selected project (default `gograph/boundaries.json`, else `.gograph/boundaries.json`; override with `config`). MCP refreshes source analysis before evaluation; CLI reads the persisted graph and should be preceded by `stale`/`build`. Returns structured output.

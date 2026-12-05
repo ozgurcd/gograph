@@ -7,7 +7,7 @@ import (
 )
 
 // Prepared forms preserve MatchSymbol's exact transformations, including its
-// substring and Unicode behavior. This resolver is local to one immutable
+// whole-identifier and Unicode behavior. This resolver is local to one immutable
 // impact-index build; it neither changes public enumeration nor retains graphs.
 type preparedSymbol struct {
 	original                                                graph.SymbolNode
@@ -31,6 +31,38 @@ func prepareSymbolQuery(query string) symbolQuery {
 		q.parts = strings.Split(norm, ".")
 	}
 	return q
+}
+
+// idContainsWholeSelector reports whether the lowercased ID contains the
+// pkg::Name form of a dotted query as whole identifiers: exec.Command
+// matches os/exec::Command but neither os/exec::CommandContext nor
+// example.com/myexec::Command.
+func idContainsWholeSelector(id, selector string) bool {
+	if selector == "" {
+		return false
+	}
+	for offset := 0; offset <= len(id)-len(selector); {
+		index := strings.Index(id[offset:], selector)
+		if index < 0 {
+			return false
+		}
+		start, end := offset+index, offset+index+len(selector)
+		if !identifierByteAt(id, start-1) && !identifierByteAt(id, end) {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
+}
+
+// identifierByteAt reports whether id[i] can continue a Go identifier;
+// non-ASCII bytes count as identifier bytes so Unicode names stay whole.
+func identifierByteAt(id string, i int) bool {
+	if i < 0 || i >= len(id) {
+		return false
+	}
+	c := id[i]
+	return c == '_' || c >= 0x80 || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
 }
 
 func prepareSymbol(s graph.SymbolNode) preparedSymbol {
@@ -57,7 +89,7 @@ func (s preparedSymbol) matches(q symbolQuery) bool {
 	if !q.dotted {
 		return false
 	}
-	if strings.Contains(s.id, q.replaced) {
+	if idContainsWholeSelector(s.id, q.replaced) {
 		return true
 	}
 	if len(q.parts) == 2 {
