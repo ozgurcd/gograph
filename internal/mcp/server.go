@@ -1131,10 +1131,11 @@ func NewServer(
 
 	// Tool: gograph_source
 	sourceTool := mcp.NewTool("gograph_source",
-		mcp.WithDescription("Retrieve verbatim Go source for a named function, method, struct, interface, type, variable, or constant. Reads are confined to regular .go files in the repository (no symlinks). Oversized declarations name a line range that fits. WHEN TO USE: To read one declaration without loading a large file. NOT TO USE: For call hierarchy information (use gograph_callers/gograph_callees); for AST metadata without the full source (use gograph_node). RETURNS: Raw Go source blocks with file paths and line numbers. The text carries the source or a named refusal: absent symbol, ambiguity with candidates, unsafe/unreadable source, invalid indexed range, or source exceeding 65536 bytes (with its size). With `lines` (START-END, file line numbers) it returns only that part of the declaration, so a region of a body over the budget can be read; `symbol` may then also be an indexed .go file path (e.g. 'internal/app/manager.go') to read any region of that file, including its import block."),
+		mcp.WithDescription("Retrieve verbatim Go source for a named function, method, struct, interface, type, variable, or constant. Reads are confined to regular .go files in the repository (no symlinks). Oversized declarations name a line range that fits. WHEN TO USE: To read one declaration without loading a large file. NOT TO USE: call hierarchy (gograph_callers/gograph_callees); metadata only (gograph_node). RETURNS: Raw Go source blocks with file paths and line numbers, or a named refusal: absent symbol, ambiguity with candidates, unsafe/unreadable source, invalid indexed range, or source over 65536 bytes (with its size). `lines` (START-END, file line numbers) returns only that part of the declaration; `symbol` may then also be an indexed .go file path to read any region of that file, including its imports, or give the range itself (file.go:START-END). `head` N returns the first N lines and names the selector for the rest."),
 		mcp.WithString("symbol", mcp.Required(), mcp.Description("The name of the symbol to retrieve source for (supports short name 'ValidateToken', dot-notation 'graph.Graph', full ID, or Type.Field); a .go path or unique file name: its outline, with lines a region")),
 		mcp.WithString("lines", mcp.Description("Optional file line range START-END (1-based, inclusive). Limits the answer to those lines of the declaration, or of the file when symbol is a .go path")),
 		mcp.WithString("package", mcp.Description("Package name, dir or import path; picks among same-named symbols (not with lines)")),
+		mcp.WithInteger("head", mcp.Description("Return only the first N lines")),
 	)
 	addTool(sourceTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		g := graphForRequest(ctx)
@@ -1145,6 +1146,16 @@ func NewServer(
 		sym, ok := args["symbol"].(string)
 		if !ok {
 			return mcp.NewToolResultError("symbol must be a string"), nil
+		}
+		head, err := integerArg(args, "head", 0)
+		if err != nil || head < 0 || (head == 0 && args["head"] != nil) {
+			return mcp.NewToolResultError("head must be a positive line count"), nil
+		}
+		headed := func(code string) string {
+			if head > 0 {
+				return search.HeadSource(code, head)
+			}
+			return code
 		}
 		if pkg, _ := args["package"].(string); pkg != "" {
 			if lines, _ := args["lines"].(string); strings.TrimSpace(lines) != "" {
@@ -1161,17 +1172,24 @@ func NewServer(
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
+			code = headed(code)
 			if note := scope.Note(); note != "" {
 				code = "// note: " + note + "\n" + code
 			}
 			return mcp.NewToolResultText(code), nil
 		}
-		sym, err := search.ResolveFileBasename(g, sym)
+		sym, err = search.ResolveFileBasename(g, sym)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		var code string
-		if lines, _ := args["lines"].(string); strings.TrimSpace(lines) != "" {
+		if file, start, end, ok := search.FileLineSelector(sym); ok {
+			// file.go:START-END, as the CLI accepts and head notes name.
+			if lines, _ := args["lines"].(string); strings.TrimSpace(lines) != "" {
+				return mcp.NewToolResultError("symbol " + sym + " already names a line range; do not also pass lines"), nil
+			}
+			code, err = search.SourceLines(g, g.Root, file, start, end)
+		} else if lines, _ := args["lines"].(string); strings.TrimSpace(lines) != "" {
 			start, end, rangeErr := search.ParseLineRange(lines)
 			if rangeErr != nil {
 				return mcp.NewToolResultError(rangeErr.Error()), nil
@@ -1184,7 +1202,7 @@ func NewServer(
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		return mcp.NewToolResultText(code), nil
+		return mcp.NewToolResultText(headed(code)), nil
 	})
 
 	// Tool: gograph_orphans

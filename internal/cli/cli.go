@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	pathpkg "path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -5965,7 +5964,7 @@ func runSource(args []string) int {
 			if err != nil {
 				return "", err
 			}
-			return headSourceBlocks(src, head), nil
+			return search.HeadSource(src, head), nil
 		}
 	}
 	if len(terms) == 1 {
@@ -6062,37 +6061,6 @@ func sourceHeadLimit(args []string) ([]string, int, error) {
 		head = n
 	}
 	return rest, head, nil
-}
-
-// sourceHeaderRange matches the "// <id> (file.go:START-END)" header that
-// heads each printed declaration or region.
-var sourceHeaderRange = regexp.MustCompile(`\(([^()]+\.go):(\d+)-(\d+)\)$`)
-
-// headSourceBlocks keeps the header and the first n lines of each printed
-// block (a declaration, a region or a file outline) and says how many lines
-// were left out and, for a declaration or region, which selector prints the
-// rest.
-func headSourceBlocks(src string, n int) string {
-	const separator = "\n\n---\n\n"
-	blocks := strings.Split(src, separator)
-	for i, block := range blocks {
-		lines := strings.Split(strings.TrimRight(block, "\n"), "\n")
-		if len(lines)-1 <= n {
-			continue
-		}
-		body := lines[1:]
-		kept := append([]string{lines[0]}, body[:n]...)
-		note := fmt.Sprintf("// --head %d: showing %d of %d lines", n, n, len(body))
-		if match := sourceHeaderRange.FindStringSubmatch(lines[0]); match != nil {
-			start, _ := strconv.Atoi(match[2])
-			end, _ := strconv.Atoi(match[3])
-			if end-start+1 == len(body) {
-				note += fmt.Sprintf("; the rest: gograph source %s:%d-%d", match[1], start+n, end)
-			}
-		}
-		blocks[i] = strings.Join(append(kept, note), "\n")
-	}
-	return strings.Join(blocks, separator)
 }
 
 func sourceLineRange(args []string) ([]string, *[2]int, error) {

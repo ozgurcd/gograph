@@ -370,9 +370,9 @@ each block in order, separated by `---`; with `--json` the results are
 `{selector, source}` objects. If any selector fails, the blocks that resolved
 are still printed and the command fails naming each failed selector.
 `--head N` prints the first N lines of each declaration, region or outline
-and ends with `// --head N: showing N of M lines; the rest: gograph source
+and ends with `// head: showing N of M lines; the rest is selector
 file.go:START-END` (an outline names no selector), so output need not be piped
-to `head` or `sed -n`. `--lines START-END` (file line numbers, inclusive) prints only that part of one
+to `head` or `sed -n`. MCP: `gograph_source` with `head`. `--lines START-END` (file line numbers, inclusive) prints only that part of one
 declaration, clamped to it, so a region of a body larger than the 64 KiB budget
 can be read; given an indexed file path (`gograph source internal/app/manager.go
 --lines 1-20`) it prints that region of the file, including the package clause,

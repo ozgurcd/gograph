@@ -79,6 +79,20 @@ func TestPackageScopeArguments(t *testing.T) {
 	if result := callToolResult(t, handlers["gograph_source"], map[string]any{"symbol": "Run", "package": "a", "lines": "1-2"}); !result.IsError {
 		t.Fatal("source package with lines must be refused")
 	}
+	text = callTool(t, handlers["gograph_source"], map[string]any{"symbol": "a/a.go", "lines": "1-5", "head": 2})
+	if !strings.Contains(text, "package a") || strings.Contains(text, "alpha message") || !strings.Contains(text, "// head: showing 2 of 5 lines; the rest is selector a/a.go:3-5") {
+		t.Fatalf("source head keeps the first lines and names the rest: %s", text)
+	}
+	if text = callTool(t, handlers["gograph_source"], map[string]any{"symbol": "a/a.go:3-5"}); !strings.Contains(text, "alpha message") {
+		t.Fatalf("the named rest selector reads the remaining lines: %s", text)
+	}
+	text = callTool(t, handlers["gograph_source"], map[string]any{"symbol": "Run", "package": "a", "head": 5})
+	if !strings.Contains(text, "alpha message") || strings.Contains(text, "// head:") {
+		t.Fatalf("source within head is unchanged: %s", text)
+	}
+	if result := callToolResult(t, handlers["gograph_source"], map[string]any{"symbol": "Run", "head": 0}); !result.IsError {
+		t.Fatal("source head 0 must be refused")
+	}
 
 	all := callTool(t, handlers["gograph_literals"], map[string]any{"struct": "Opt"})
 	production := callTool(t, handlers["gograph_literals"], map[string]any{"struct": "Opt", "no_tests": true})

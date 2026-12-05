@@ -188,11 +188,11 @@ func TestSourceHeadKeepsFirstLinesAndNamesTheRest(t *testing.T) {
 	}
 	out, stderr, code := run("source", "Long", "--head", "2")
 	if code != 0 || !strings.Contains(out, `a := "one"`) || strings.Contains(out, `b := "two"`) ||
-		!strings.Contains(out, "// --head 2: showing 2 of 6 lines; the rest: gograph source lines.go:5-8") {
+		!strings.Contains(out, "// head: showing 2 of 6 lines; the rest is selector lines.go:5-8") {
 		t.Fatalf("source --head 2: code=%d out=%s err=%s", code, out, stderr)
 	}
 	out, _, code = run("source", "Short", "--head=5")
-	if code != 0 || strings.Contains(out, "--head") {
+	if code != 0 || strings.Contains(out, "// head:") {
 		t.Fatalf("a declaration within the limit is printed whole: code=%d out=%s", code, out)
 	}
 	for _, args := range [][]string{
