@@ -58,7 +58,9 @@ current graph's freshness, analysis capabilities, and diagnostic without
 executing alternate binaries.
 The marketplace plugin supplies this workflow
 guidance; it does not install the binary or register an MCP server. Register
-`gograph mcp <project-path>` for each project using the client's MCP setup.
+`gograph mcp <project-path>` for each project using the client's MCP setup;
+`--tools core` lists a small core plus `gograph_call`, which reaches every
+other tool, to keep tool schemas small.
 Packaged and generated registrations keep refresh persistence off by default.
 
 ## Mandatory workflow (enforced)

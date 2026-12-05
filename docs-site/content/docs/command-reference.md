@@ -1439,8 +1439,20 @@ refreshes, and baselines retain it; capabilities exposes
 `analysis_build_context.exclude_dirs`. This is a startup option, not a per-tool
 argument. Restart the server after changing it.
 ```bash
-gograph mcp [path] [--persist-refresh] [--tags=integration[,tag...]] [--exclude-dirs=dir1,dir2] [--memory-mode=low] [--max-memory=1GiB] [--max-scopes=4] [--scope-idle-ttl=10m]
+gograph mcp [path] [--persist-refresh] [--tags=integration[,tag...]] [--exclude-dirs=dir1,dir2] [--memory-mode=low] [--max-memory=1GiB] [--max-scopes=4] [--scope-idle-ttl=10m] [--tools core|all]
 ```
+`--tools core` lists 17 tools (capabilities, explore, query, source, callers,
+callees, usages, tests, impact, plan, review, context, and every tool that
+writes: session create/end/cleanup, boundaries_create, wiki) plus
+`gograph_call`, about 31 KB of tool schemas instead of about 109 KB.
+`gograph_call` without `tool` lists every other tool with a one-line summary;
+`tool` with `describe=true` returns that tool's description and input schema;
+`tool` with `arguments` (that tool's own arguments, including `root`,
+`session_id` and `intention`) runs it through its own handler, with the same
+routing, freshness, sessions and telemetry as a direct call. A short name
+(`concurrency`) works. `gograph_capabilities` reports the set as `tool_set`.
+The default, `--tools all`, lists every tool.
+
 Starts a Model Context Protocol (MCP) server over `stdio`, exposing gograph's
 query, analysis, and workflow capabilities as native tools for integration with
 AI clients (e.g., Claude Code, Cursor).

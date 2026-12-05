@@ -1022,7 +1022,7 @@ gate                 : CI/CD enforcement against regular, non-linked project-roo
                        .gograph.yml; delta gates use the previous persisted graph
 gate init            : exclusively create a regular .gograph.yml; refuses links/overwrite
 snapshot <subcmd>    : confined architectural metric snapshots (save, diff, list, drop)
-mcp [path] [--persist-refresh] [--tags=integration] [--memory-mode=low] [--max-memory=1GiB]
+mcp [path] [--persist-refresh] [--tags=integration] [--memory-mode=low] [--max-memory=1GiB] [--tools core]
                      : start MCP server over stdio; refreshes stay in memory by default;
                        opt-in publishes one latest graph/report set without editing .gitignore;
                        a different startup Go context makes the artifact stale, not silently trusted
@@ -3378,6 +3378,7 @@ type mcpOptions struct {
 	Memory         memorylimit.Policy
 	MaxScopes      int           // 0 selects mcp.DefaultMaxScopes
 	ScopeIdleTTL   time.Duration // 0 selects mcp.DefaultScopeIdleTTL
+	Tools          string        // --tools: mcp.ToolSetAll (default) or mcp.ToolSetCore
 }
 
 // parseMCPScopeOption reads --max-scopes and --scope-idle-ttl.
@@ -3431,6 +3432,20 @@ func parseMCPArgs(args []string) (mcpOptions, error) {
 					return mcpOptions{}, fmt.Errorf("invalid --persist-refresh value %q: %w", value, err)
 				}
 				options.PersistRefresh = parsed
+				continue
+			case argument == "--tools" || strings.HasPrefix(argument, "--tools="):
+				value := strings.TrimPrefix(argument, "--tools=")
+				if argument == "--tools" {
+					if index+1 >= len(args) {
+						return mcpOptions{}, fmt.Errorf("--tools requires core or all")
+					}
+					index++
+					value = args[index]
+				}
+				if !mcp.ValidToolSet(value) {
+					return mcpOptions{}, fmt.Errorf("invalid --tools value %q: use core or all", value)
+				}
+				options.Tools = value
 				continue
 			}
 			handled, consumedThrough, err := parseExcludeDirsOption(args, index, &options.ExcludeDirs)
@@ -3590,6 +3605,7 @@ func runMCP(args []string) int {
 			ExcludeDirs:             append([]string(nil), options.ExcludeDirs...),
 			EffectiveBuildTags:      append([]string(nil), options.Tags...),
 			Scopes:                  router,
+			ToolSet:                 options.Tools,
 		}); err != nil {
 		fmt.Fprintf(os.Stderr, "MCP server error: %v\n", err)
 		return 1
@@ -4761,8 +4777,10 @@ AGENT INTEGRATION
                              validates regular Go tool metadata and workspace members confined
                              beneath the workspace; dependency
                              resolution follows the user's Go environment.
-  mcp [path] [--persist-refresh] [--tags=<tag[,tag...]>] [--exclude-dirs=<dir1,dir2>] [--memory-mode=low] [--max-memory=<size>]
+  mcp [path] [--persist-refresh] [--tags=<tag[,tag...]>] [--exclude-dirs=<dir1,dir2>] [--memory-mode=low] [--max-memory=<size>] [--tools core|all]
                              Start a Model Context Protocol server over stdio.
+                             --tools core lists 17 tools plus gograph_call, which lists,
+                             describes and runs the rest (about a third of the schema).
                              Exposes graph queries as native tools for AI clients;
                              adopts newer precise graphs and reports every served graph as
                              persisted/in-memory, current/stale, complete/partial, and
@@ -4770,10 +4788,8 @@ AGENT INTEGRATION
                              Failed enrichment may serve a marked in-memory fallback; an
                              ordinary refresh failure may serve the last trusted stale graph.
                              Build-context mismatches still fail closed.
-                             Requests pin immutable graph/state snapshots; only refresh is serialized.
-                             Request cancellation reaches Go loading and checks before publication.
-                             A started artifact commit finishes its set; cancellation is not rollback.
-                             Derived query indexes are retained for the current fingerprint only.
+                             Requests pin immutable graph snapshots; only refresh is serialized
+                             (details: docs/query-contracts.md).
                              --persist-refresh is opt-in and publishes the latest successful
                              refresh to .gograph; it is not a multi-branch graph cache.
                              Memory options apply the same low-memory policy to startup

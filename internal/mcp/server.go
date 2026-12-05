@@ -201,6 +201,9 @@ type ServerOptions struct {
 	// repository or one of its git worktrees. The graph passed to NewServer then
 	// only supplies the root and tool schemas; it is never queried.
 	Scopes *ScopeRouter
+	// ToolSet is "all" (default, every tool listed) or "core": Serve lists the
+	// core tools plus gograph_call, which reaches every other tool.
+	ToolSet string
 }
 
 func resolveServerOptions(options []ServerOptions) ServerOptions {
@@ -243,6 +246,9 @@ func serverInstructions(options ServerOptions) string {
 	b.WriteString("gograph answers from a static Go call graph of this repository. ")
 	b.WriteString("Before answering, every tool except gograph_capabilities, gograph_stale, gograph_stats, gograph_doc and the session tools checks source freshness and refreshes changed packages in the current analysis mode; precise graphs retry CHA/SSA after edits. ")
 	b.WriteString("Tools are read-only unless their annotations say otherwise. ")
+	if options.ToolSet == ToolSetCore {
+		b.WriteString("This server lists only core tools (--tools core); gograph_call lists, describes and runs every other tool. ")
+	}
 	if options.PersistRefresh {
 		b.WriteString("This server was started with --persist-refresh: a refresh may replace generated artifacts under .gograph. ")
 	}
@@ -581,6 +587,7 @@ func NewServer(
 			"summary":              "gograph MCP capabilities",
 			"task_index":           search.TaskIndex,
 			"version":              version,
+			"tool_set":             toolSetCapabilities(selectedOptions.ToolSet),
 			"installation":         installation.Inspect(version),
 			"prerequisite":         "The MCP server loads only a regular, repository-confined .gograph/graph.json with the current source-policy marker and " + startupGraph + ". Whole graph, saved-baseline, validation, MCP-reload, and workspace-overlay JSON reads reject artifacts larger than 512 MiB before allocation; startup recovery rebuilds an oversized graph from source. Its serialized root is ignored. Source-analysis tools compare selected-file content digests and the build/module fingerprint per call, then incrementally rebuild changed package ASTs after edits using the latest requested analysis mode and build tags selected at MCP startup; precise CHA/SSA enrichment remains repository-wide for selected project packages but does not build dependency SSA bodies, and separately attempts typed test-call attribution without making test compilation a prerequisite for production precision. Typed-only test targets are recomputed rather than restored as parser facts. Every refresh-backed result attaches gograph.graph-state.v1 provenance in _meta.gograph_graph_state. Each result is sent once, as compact JSON text without structuredContent: bounded row lists use gograph.results.v1, and native explain/changes retain their own schemas. A failed precise enrichment can therefore serve an explicitly marked in-memory fallback, and an operational refresh failure can serve the last trusted stale graph. Neither degraded state is silently published. A persisted graph from a different effective GOWORK or build selection is never served after a failed refresh. gograph_stale, gograph_changes without git_ref, and gograph_stats inspect that trusted persisted index, or the startup auto-build fallback when no usable artifact exists. Linked directories and linked or special files recognized as Go build inputs are excluded, while unrelated regular-file or dangling links with non-Go extensions do not block precision. Linked/non-regular Go tool metadata (go.mod, go.sum, go.work, go.work.sum, and vendor/modules.txt) is rejected before toolchain use. Applicable go.work members may be sibling modules beneath the nearest real Git checkout; without that boundary they remain confined beneath the workspace directory. Each member directory, go.mod, and optional go.sum is validated before cmd/go. Use the current binary for untrusted repositories because older binaries do not enforce this contract. Run `gograph build . --precise --tags=integration` for type-checked CHA/SSA enrichment of an explicitly tagged selection; MCP accepts the same --tags selector, adopts a newer precise graph, and re-runs precision after source changes without silently changing that context. `gograph doctor --json` reports persisted-artifact diagnostics. On constrained hosts, project MCP startup accepts `--memory-mode=low --max-memory=1GiB`; analysis_memory reports the requested/effective soft Go runtime memory target, which is not a hard RSS cap. Session lifecycle tools write local telemetry, gograph_session_cleanup deletes stale logs, gograph_boundaries_create writes configuration, and gograph_wiki writes documentation; wiki regeneration prunes only obsolete generator-owned package pages and preserves custom pages plus packages/README.md. Their repository-controlled paths use rooted regular-file operations that reject descendant links. Only calls explicitly selecting session_id append owner telemetry. Selected analytical calls require intention; unselected readers never require intentions or change another audit. Other callers' mutations/end/cleanup refuse naming the active session, while independent callers may create concurrently. MCP never inherits GOGRAPH_SESSION. Saved graph baselines must be regular files inside the project root, have no linked path component, and carry the exact current source-policy marker; their serialized root is ignored. gograph_doc rejects filesystem-shaped queries and source-tree links the Go toolchain may inspect across the selected root plus its effective module root, or the workspace root and member trees; .git and .gograph are excluded from that preflight. It invokes the local Go toolchain after repository source/metadata validation and is annotated open-world because dependency resolution follows the user's Go environment.",
 			"transport_contract": map[string]any{
@@ -2124,6 +2131,11 @@ func Serve(
 	options ...ServerOptions,
 ) error {
 	s := NewServer(g, rebuild, buildGraph, buildBaseline, version, options...)
+	if resolveServerOptions(options).ToolSet == ToolSetCore {
+		// Only the served listing shrinks; per-checkout scope servers keep
+		// every handler so gograph_call can route to them.
+		ApplyCoreToolSet(s)
+	}
 	return server.ServeStdio(s)
 }
 

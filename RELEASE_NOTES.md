@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+New:
+
+- `gograph mcp --tools core` lists 17 tools (capabilities, explore, query, source, callers, callees, usages, tests, impact, plan, review, context, and the tools that write: session create/end/cleanup, boundaries_create, wiki) plus `gograph_call`, which lists every other tool with a one-line summary, returns one's description and input schema (`describe=true`), or runs it with its own arguments through its own handler (routing, freshness, sessions and telemetry unchanged). Tool schemas shrink from about 109 KB to about 31 KB of the agent's context. `--tools all` (the default) lists every tool as before; `gograph_capabilities` reports the set as `tool_set`.
+
 Fixed:
 
 - `gograph callers pkg.Name` (and every command that resolves `pkg.Name` or `Recv.Method` against stable IDs) matches whole identifiers: `callers exec.Command` no longer also lists `exec.CommandContext` calls, and `exec.Command` no longer matches a function `Command` of a package whose path merely ends in `exec` (`example.com/myexec`). `--exact` returned both rows too.
