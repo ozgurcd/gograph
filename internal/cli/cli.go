@@ -872,9 +872,9 @@ callees <fn> [--no-tests] [--depth N]: what fn calls (depth=1 direct; --depth 2+
 callers <fn> [--no-tests] [--depth N] [--exact]: who calls fn (depth=1 direct; max 10)
   complexity [sym]     : cyclomatic complexity estimate per function (highest first;
                          source unreadable/unparseable is retained as UNKNOWN/-1)
-concurrency [str]    : goroutine spawns, channel sends, and typed sync calls
+concurrency [str]    : goroutine spawns (incl. WaitGroup.Go), channel sends, typed sync calls
 concurrency --locks <function>
-                     : each Lock/RLock in the function, its release (unlock lines,
+                     : each Lock/RLock/TryLock or lock helper, its release (unlock lines,
                        deferred, or none) and the calls under the lock (lexical)
 coupling [pkg] [--include-stdlib] [--internal-only]
                      : fan-in, fan-out, and instability per package
@@ -2324,7 +2324,7 @@ func runInterfaces(args []string) int {
 }
 
 func runConcurrency(args []string) int {
-	const usage = "usage: gograph concurrency [term] | gograph concurrency --locks <function>"
+	const usage = "usage: gograph concurrency [term] [--no-tests] | gograph concurrency --locks <function>"
 	if len(args) > 0 && (args[0] == "--locks" || strings.HasPrefix(args[0], "--locks=")) {
 		function := strings.TrimPrefix(args[0], "--locks=")
 		rest := args[1:]
@@ -2351,7 +2351,19 @@ func runConcurrency(args []string) int {
 		fmt.Print(search.FormatLockScopes(report))
 		return 0
 	}
-	if !hasOptionalTarget(args) {
+	noTests := false
+	var targets []string
+	for _, arg := range args {
+		switch {
+		case arg == "--no-tests":
+			noTests = true
+		case strings.HasPrefix(arg, "-"):
+			return failCommandf("concurrency", "unknown flag: %s (%s)", arg, usage)
+		default:
+			targets = append(targets, arg)
+		}
+	}
+	if !hasOptionalTarget(targets) {
 		return failCommand("concurrency", usage)
 	}
 	g, err := loadGraph(".")
@@ -2359,10 +2371,13 @@ func runConcurrency(args []string) int {
 		return failCommandf("concurrency", "failed to load graph: %v", err)
 	}
 	term := ""
-	if len(args) > 0 {
-		term = args[0]
+	if len(targets) > 0 {
+		term = targets[0]
 	}
 	results := search.Concurrency(g, term)
+	if noTests {
+		results = search.WithoutTestResults(results)
+	}
 	return printResults("concurrency", term, results, "No concurrency primitives found.")
 }
 
@@ -4342,7 +4357,7 @@ SEARCH & NAVIGATION
                              term that starts with "-" (strings -- --log-file).
                              Supports --json and --files-only.
   focus <package>           Show all symbols, imports, and call edges for one
-                             package. Token-efficient alternative to reading files.
+                             package instead of reading its files.
   node <name>...             Show indexed AST metadata for symbols, packages, or files.
                              Constants show their declared value. An exact,
                              case-sensitive name selects only that declaration;
@@ -4374,8 +4389,8 @@ SEARCH & NAVIGATION
                              mutating calls (atomic.*, sync.*, receiver-writing wrapper
                              methods; rows show "via <method>"). ++/+= and indirect
                              mutations need a --precise build.
-  arity [--min 5]            Find functions with many arguments (long parameter list smell).
-  skeleton [file...]         Output each indexed file's import block and API signatures;
+  arity [--min 5]            Find functions with many arguments.
+  skeleton [file...]         Each indexed file's (--file F = F) imports and API signatures;
                              omit file for the whole repository (signatures only).
 
 CALL GRAPH
@@ -4388,7 +4403,7 @@ CALL GRAPH
                              An exact-case spelling selects only those declarations
                              (Memory.key never selects Memory.Key).
                              --depth 2-10 expands N hops up (callers-of-callers).
-  callees <function> [--no-tests] [--depth N]    find functions that a target function calls; --depth 2-10 expands N hops down
+  callees <function> [--no-tests] [--depth N]    functions a target calls; --depth 2-10 expands N hops down
                              (callers and callees accept --max-depth as --depth).
   impact <name> [--exact-only] Full upstream blast radius (all transitive callers).
   impact --uncommitted [--exact-only]
@@ -4666,13 +4681,14 @@ EXTRACTION
   trace <term> [--no-tests]  Alias for errorflow. Kept for compatibility.
   errors [term] [--no-tests] errors.New/fmt.Errorf/sentinel/panic sites mapped to source.
   envs [term]                Every os.Getenv / os.LookupEnv / supported Viper Get* read.
-  concurrency [term]         Goroutine spawns, channel sends, and typed Mutex/RWMutex/
-                             WaitGroup/Once calls (not receives or select statements).
+  concurrency [term]         Goroutines (go, WaitGroup.Go), channel sends, typed Mutex/
+                             RWMutex/WaitGroup/Once calls (TryLock too; no receives or
+                             selects); --no-tests drops test files.
   concurrency --locks <function>
-                             Lock scopes in one function, parsed now: each Lock/RLock,
-                             its release (unlock lines, deferred until return, or not
-                             released) and the calls between lock and release (lexical;
-                             a call after an unlock in the same block is not listed).
+                             Lock scopes in one function, parsed now: each Lock, RLock,
+                             TryLock or indexed helper locking its &mutex argument, its
+                             release (unlock lines, deferred, or none) and the calls in
+                             between (lexical; not calls after an unlock in its block).
   tests [symbol] [--transitive] [--exact-only] [--package name] [--max-depth N] [--limit N] [--cursor T] [--uncommitted|--since <ref>] [--format run|go-test] [--skip-passed] [--run [--max-time D] [--stop-on-fail]]
   tests --record <go-test-json-file|-> [--go-flags '<flags>'] [--input <path>]... [--trust-env]
                              Which tests to run for a symbol or a change. Direct attributed
@@ -6474,11 +6490,24 @@ func runHTTPCalls(args []string) int {
 
 // runSkeleton prints a stripped skeleton of the repository structure.
 func runSkeleton(args []string) int {
-	for _, arg := range args {
-		if strings.HasPrefix(arg, "-") || strings.TrimSpace(arg) == "" {
-			return failCommand("skeleton", "usage: gograph skeleton [file...]")
+	const usage = "usage: gograph skeleton [file...] (--file F is the same as F)"
+	// --file F matches the MCP file= argument; it is the same as a path.
+	var files []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--file" && i+1 < len(args):
+			i++
+			arg = args[i]
+		case strings.HasPrefix(arg, "--file="):
+			arg = strings.TrimPrefix(arg, "--file=")
 		}
+		if strings.HasPrefix(arg, "-") || strings.TrimSpace(arg) == "" {
+			return failCommand("skeleton", usage)
+		}
+		files = append(files, arg)
 	}
+	args = files
 	g, err := loadGraph(".")
 	if err != nil {
 		return failCommand("skeleton", err.Error())

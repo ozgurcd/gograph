@@ -139,7 +139,7 @@ new declarations. CLI uses the same rules.
 | `gograph_context` with `symbol=<symbol>` | Node + source + callers + callees + tests in one call |
 | `gograph_source` with `symbol=<symbol>`, optional `lines=START-END` | Verbatim declaration; `lines` reads part of a long body, or any region of an indexed `.go` file (`symbol=internal/app/manager.go`), including its imports |
 | CLI `gograph --rev <ref> <query>` | Read code, callers or tests at another commit, branch or tag without a checkout (CLI only; cached per commit in `<user cache>/gograph/revs/` with a compressed graph) |
-| `gograph_concurrency` with `function=<selector>` | Lock scopes in one function: each `Lock`/`RLock`, its release (unlock lines, deferred until return, or not released) and the calls between lock and release; spans are lexical, and a call after an unlock in the same block is not listed |
+| `gograph_concurrency` with `function=<selector>` | Lock scopes in one function: each `Lock`/`RLock`/`TryLock` or call to a helper that locks a `&mutex` argument, its release (unlock lines, deferred until return, or not released) and the calls between lock and release; spans are lexical, and a call after an unlock in the same block is not listed |
 | `gograph_plan` with `symbol=<symbol>` | Pre-edit blast radius + callers + tests |
 | `gograph_review` with `uncommitted=true` or `since=<ref>` | Post-edit coverage check; `since` covers commits after the ref too |
 | `gograph_impact` with `symbol=<symbol>` | Canonical upstream identities with exact/possible labels; `exact_only=true` excludes uncertain paths |

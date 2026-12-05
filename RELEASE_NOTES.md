@@ -1,5 +1,17 @@
 # Release Notes
 
+## Unreleased
+
+Fixed:
+
+- `gograph callers pkg.Name` (and every command that resolves `pkg.Name` or `Recv.Method` against stable IDs) matches whole identifiers: `callers exec.Command` no longer also lists `exec.CommandContext` calls, and `exec.Command` no longer matches a function `Command` of a package whose path merely ends in `exec` (`example.com/myexec`). `--exact` returned both rows too.
+- `gograph hotspot`, `summary`, the MCP hotspot tools and the caller counts of `untested` no longer count bare calls with the same name (the builtin `append(...)`, `copy`, `delete`, or a function value) as calls of a method: a bare call can never invoke a method. A method named `append` used to rank with every `append` call in the repository.
+- `gograph concurrency` lists `sync.WaitGroup.Go` calls as goroutine spawns and `TryLock`/`TryRLock` as lock sites (`mutex_lock`, `rwmutex_lock`). Rebuild the index to record them.
+- `gograph concurrency --locks <function>` (MCP `function`) reports `TryLock`/`TryRLock` scopes and calls to an indexed helper that locks a mutex passed as `&x` without deferring its release (`lockContext(ctx, &m.mu)`), shown as `m.mu.Lock() via lockContext` (JSON `via`). One helper level is followed; helpers that lock a receiver field are not.
+- `gograph concurrency [term] --no-tests` (MCP `no_tests`) drops sites in `_test.go` files; the flag used to be a usage error.
+- `gograph skeleton --file F` (and `--file=F`) is accepted as `skeleton F`, matching the MCP `file` argument.
+- The MCP refusal for a root outside the served repository explains that a server started with a fixed path (for example in a user-wide MCP configuration) serves only that repository, and that `gograph mcp` without a path, configured per project, serves the repository it starts in.
+
 ## v1.7.33 — 2026-12-02
 
 Fixed:

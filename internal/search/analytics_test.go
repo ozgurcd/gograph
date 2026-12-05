@@ -335,6 +335,26 @@ func TestHotspot_EmptyGraph(t *testing.T) {
 	}
 }
 
+func TestHotspot_BareCallsNeverCountForMethods(t *testing.T) {
+	// A bare call such as the builtin append(...) cannot invoke a method,
+	// so it must not inflate a method that happens to share the name.
+	g := &graph.Graph{
+		Symbols: []graph.SymbolNode{
+			{ID: "ex/p::(*rc).append", Name: "append", Receiver: "*rc", PackageName: "p", Kind: graph.KindMethod, File: "p.go", Line: 3},
+		},
+		Calls: []graph.CallEdge{
+			{CallerName: "A", CalleeRaw: "append", File: "p.go", Line: 5, Column: 7},
+			{CallerName: "A", CalleeRaw: "append", File: "p.go", Line: 6, Column: 7},
+			{CallerName: "(*rc).append", CalleeRaw: "append", File: "p.go", Line: 3, Column: 30},
+			{CallerName: "B", CalleeRaw: "r.append", CalleeSymbolID: "ex/p::(*rc).append", File: "p.go", Line: 8, Column: 3},
+		},
+	}
+	results := search.Hotspot(g, 0, true)
+	if len(results) != 1 || results[0].IncomingCalls != 1 {
+		t.Fatalf("hotspot = %+v, want (*rc).append with 1 incoming call", results)
+	}
+}
+
 func TestHotspot_OnlyFunctionsAndMethods(t *testing.T) {
 	g := &graph.Graph{
 		Symbols: []graph.SymbolNode{

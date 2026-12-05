@@ -7,6 +7,43 @@ import (
 	"github.com/ozgurcd/gograph/internal/graph"
 )
 
+func TestQualifiedQueryMatchesWholeIdentifiers(t *testing.T) {
+	command := graph.SymbolNode{ID: "os/exec::Command", Name: "Command", PackageName: "exec", Kind: graph.KindFunction}
+	commandContext := graph.SymbolNode{ID: "os/exec::CommandContext", Name: "CommandContext", PackageName: "exec", Kind: graph.KindFunction}
+	otherPackage := graph.SymbolNode{ID: "example.com/myexec::Command", Name: "Command", PackageName: "myexec", Kind: graph.KindFunction}
+	method := graph.SymbolNode{ID: "example.com/p::Store.Save", Name: "Save", Receiver: "Store", PackageName: "p", Kind: graph.KindMethod}
+	for _, testCase := range []struct {
+		symbol graph.SymbolNode
+		query  string
+		want   bool
+	}{
+		{command, "exec.Command", true},
+		{commandContext, "exec.Command", false},
+		{otherPackage, "exec.Command", false},
+		{commandContext, "exec.CommandContext", true},
+		{method, "p.Store", true},
+		{method, "p.Stor", false},
+	} {
+		if got := MatchSymbol(testCase.symbol, testCase.query); got != testCase.want {
+			t.Errorf("MatchSymbol(%s, %q) = %v, want %v", testCase.symbol.ID, testCase.query, got, testCase.want)
+		}
+		if got := prepareSymbol(testCase.symbol).matches(prepareSymbolQuery(testCase.query)); got != testCase.want {
+			t.Errorf("prepared match (%s, %q) = %v, want %v", testCase.symbol.ID, testCase.query, got, testCase.want)
+		}
+	}
+	g := &graph.Graph{
+		Symbols: []graph.SymbolNode{{ID: "example.com/p::Run", Name: "Run", PackageName: "p", Kind: graph.KindFunction, File: "p/p.go", Line: 1}},
+		Calls: []graph.CallEdge{
+			{CallerSymbolID: "example.com/p::Run", CallerName: "Run", CalleeRaw: "exec.Command", CalleeSymbolID: "os/exec::Command", File: "p/p.go", Line: 2, Column: 5},
+			{CallerSymbolID: "example.com/p::Run", CallerName: "Run", CalleeRaw: "exec.CommandContext", CalleeSymbolID: "os/exec::CommandContext", File: "p/p.go", Line: 3, Column: 5},
+		},
+	}
+	results := Callers(g, "exec.Command", true, false)
+	if len(results) != 1 || results[0].CallSiteLine != 2 {
+		t.Fatalf("callers exec.Command = %#v, want only the exec.Command call", results)
+	}
+}
+
 func TestPreparedSymbolMatcherPreservesReferenceSemantics(t *testing.T) {
 	var symbols []graph.SymbolNode
 	queries := []string{"", "missing", "p.Store.Save", "(*Store).Save", "p::Save", "p.Save.more.parts", "Σ", "σ", "K", "k", "İ", "i", "\xff"}

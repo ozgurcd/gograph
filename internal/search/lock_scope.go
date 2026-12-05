@@ -26,7 +26,10 @@ type LockScopeReport struct {
 // LockScope is one Lock or RLock call. Release is "unlock", "deferred" (held
 // until the function returns) or "none" (not released in this function).
 type LockScope struct {
-	Lock        string     `json:"lock"`
+	Lock string `json:"lock"`
+	// Via names the helper function that takes the lock for this function
+	// (lockContext(ctx, &m.mu)); empty for a direct Lock/RLock/TryLock call.
+	Via         string     `json:"via,omitempty"`
 	Line        int        `json:"line"`
 	Release     string     `json:"release"`
 	ReleaseLine int        `json:"release_line,omitempty"`
@@ -49,6 +52,7 @@ type lockSite struct {
 	end      token.Pos
 	line     int
 	deferred bool
+	via      string
 	// blockEnd is the end of the innermost block or case clause holding an
 	// unlock; a call after the unlock and before blockEnd runs unlocked.
 	blockEnd token.Pos
@@ -118,6 +122,13 @@ func LockScopes(g *graph.Graph, rootDir, term string) (LockScopeReport, error) {
 		line int
 	}
 	var calls []callSite
+	type helperCall struct {
+		call  *ast.CallExpr
+		arg   int
+		mutex string
+		line  int
+	}
+	var helperCalls []helperCall
 	type block struct{ pos, end token.Pos }
 	var blocks []block
 	deferredCalls := map[*ast.CallExpr]bool{}
@@ -142,13 +153,18 @@ func LockScopes(g *graph.Graph, rootDir, term string) (LockScopeReport, error) {
 				if sel, ok := x.Fun.(*ast.SelectorExpr); ok && len(x.Args) == 0 {
 					mutex := types.ExprString(sel.X)
 					switch sel.Sel.Name {
-					case "Lock", "RLock":
+					case "Lock", "RLock", "TryLock", "TryRLock":
 						verb := sel.Sel.Name
-						locks = append(locks, lockSite{mutex: mutex, verb: verb, unlock: strings.TrimSuffix(verb, "Lock") + "Unlock", pos: x.Pos(), end: x.End(), line: line})
+						locks = append(locks, lockSite{mutex: mutex, verb: verb, unlock: unlockFor(verb), pos: x.Pos(), end: x.End(), line: line})
 						return true
 					case "Unlock", "RUnlock":
 						unlocks = append(unlocks, lockSite{mutex: mutex, unlock: sel.Sel.Name, pos: x.Pos(), end: x.End(), line: line, deferred: deferred || deferredCalls[x]})
 						return true
+					}
+				}
+				for i, arg := range x.Args {
+					if unary, ok := arg.(*ast.UnaryExpr); ok && unary.Op == token.AND {
+						helperCalls = append(helperCalls, helperCall{call: x, arg: i, mutex: types.ExprString(unary.X), line: line})
 					}
 				}
 				calls = append(calls, callSite{text: callText(x.Fun), pos: x.Pos(), line: line})
@@ -157,6 +173,14 @@ func LockScopes(g *graph.Graph, rootDir, term string) (LockScopeReport, error) {
 		})
 	}
 	walk(fn.Body, false)
+	helpers := lockHelperResolver{g: g, reader: reader, cache: map[string]string{}}
+	for _, helper := range helperCalls {
+		lparen := fset.Position(helper.call.Lparen)
+		calleeID := helpers.calleeID(target, helper.call, lparen)
+		if verb := helpers.lockVerb(calleeID, helper.arg); verb != "" {
+			locks = append(locks, lockSite{mutex: helper.mutex, verb: verb, unlock: unlockFor(verb), pos: helper.call.Pos(), end: helper.call.End(), line: helper.line, via: callText(helper.call.Fun)})
+		}
+	}
 	for i := range unlocks {
 		for _, b := range blocks {
 			if b.pos <= unlocks[i].pos && unlocks[i].end <= b.end && (unlocks[i].blockEnd == 0 || b.end-b.pos < unlocks[i].blockEnd-b.pos) {
@@ -174,7 +198,7 @@ func LockScopes(g *graph.Graph, rootDir, term string) (LockScopeReport, error) {
 				break
 			}
 		}
-		scope := LockScope{Lock: lock.mutex + "." + lock.verb, Line: lock.line, Calls: []LockCall{}}
+		scope := LockScope{Lock: lock.mutex + "." + lock.verb, Via: lock.via, Line: lock.line, Calls: []LockCall{}}
 		end := lock.end
 		deferredLine := 0
 		for _, unlock := range unlocks {
@@ -230,6 +254,134 @@ func releasedBefore(unlocks []lockSite, lock lockSite, limit, pos token.Pos) boo
 	return false
 }
 
+// unlockFor names the call that releases a lock taken by verb.
+func unlockFor(verb string) string {
+	if strings.HasSuffix(verb, "RLock") {
+		return "RUnlock"
+	}
+	return "Unlock"
+}
+
+// lockHelperResolver recognizes one level of lock helpers: an indexed
+// function that locks the mutex passed to it (lockContext(ctx, &m.mu)) and
+// does not defer its release, so the caller holds the lock after the call.
+type lockHelperResolver struct {
+	g      *graph.Graph
+	reader *sourcefs.Reader
+	cache  map[string]string
+}
+
+// calleeID returns the indexed target of a call: the resolved call edge at
+// its position, else a bare call to a function of the caller's package.
+func (r lockHelperResolver) calleeID(caller graph.SymbolNode, call *ast.CallExpr, lparen token.Position) string {
+	for _, edge := range r.g.Calls {
+		if edge.CalleeSymbolID != "" && edge.File == caller.File && edge.Line == lparen.Line && edge.Column == lparen.Column {
+			return edge.CalleeSymbolID
+		}
+	}
+	ident, ok := call.Fun.(*ast.Ident)
+	separator := strings.LastIndex(caller.ID, "::")
+	if !ok || separator <= 0 {
+		return ""
+	}
+	return caller.ID[:separator+2] + ident.Name
+}
+
+// lockVerb returns the lock verb a helper applies to its parameter at index
+// arg, or "" when it takes no lock on it or defers the release.
+func (r lockHelperResolver) lockVerb(calleeID string, arg int) string {
+	if calleeID == "" {
+		return ""
+	}
+	key := fmt.Sprintf("%s#%d", calleeID, arg)
+	if verb, ok := r.cache[key]; ok {
+		return verb
+	}
+	verb := ""
+	defer func() { r.cache[key] = verb }()
+	var symbol graph.SymbolNode
+	for _, candidate := range r.g.Symbols {
+		if candidate.ID == calleeID && candidate.Kind == graph.KindFunction {
+			symbol = candidate
+			break
+		}
+	}
+	if symbol.ID == "" {
+		return ""
+	}
+	data, err := r.reader.ReadFile(symbol.File)
+	if err != nil || (indexedFileDigest(r.g, symbol.File) != "" && indexedFileDigest(r.g, symbol.File) != graph.SourceDigest(data)) {
+		return ""
+	}
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, symbol.File, data, parser.SkipObjectResolution)
+	if err != nil {
+		return ""
+	}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Body == nil || fn.Name.Name != symbol.Name {
+			continue
+		}
+		param := parameterName(fn.Type.Params, arg)
+		if param == "" {
+			return ""
+		}
+		deferredUnlock := false
+		ast.Inspect(fn.Body, func(node ast.Node) bool {
+			if deferStmt, ok := node.(*ast.DeferStmt); ok {
+				if sel, ok := deferStmt.Call.Fun.(*ast.SelectorExpr); ok && types.ExprString(sel.X) == param && (sel.Sel.Name == "Unlock" || sel.Sel.Name == "RUnlock") {
+					deferredUnlock = true
+				}
+				return true
+			}
+			call, ok := node.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && len(call.Args) == 0 && types.ExprString(sel.X) == param {
+				switch sel.Sel.Name {
+				case "Lock", "TryLock":
+					if verb == "" {
+						verb = "Lock"
+					}
+				case "RLock", "TryRLock":
+					verb = "RLock"
+				}
+			}
+			return true
+		})
+		if deferredUnlock {
+			verb = ""
+		}
+		return verb
+	}
+	return ""
+}
+
+// parameterName returns the name of the parameter at index, counting each
+// name of a grouped declaration (a, b *sync.Mutex) separately.
+func parameterName(params *ast.FieldList, index int) string {
+	if params == nil {
+		return ""
+	}
+	position := 0
+	for _, field := range params.List {
+		names := len(field.Names)
+		if names == 0 {
+			names = 1
+		}
+		if index < position+names {
+			if len(field.Names) == 0 {
+				return ""
+			}
+			return field.Names[index-position].Name
+		}
+		position += names
+	}
+	return ""
+}
+
 func callText(fun ast.Expr) string {
 	if _, ok := fun.(*ast.FuncLit); ok {
 		return "func literal"
@@ -246,9 +398,13 @@ func FormatLockScopes(report LockScopeReport) string {
 		return b.String()
 	}
 	for _, scope := range report.Locks {
+		lock := scope.Lock + "()"
+		if scope.Via != "" {
+			lock += " via " + scope.Via
+		}
 		switch scope.Release {
 		case "deferred":
-			fmt.Fprintf(&b, "%s() line %d: held until return (deferred unlock at line %d), lines %d-%d\n", scope.Lock, scope.Line, scope.ReleaseLine, scope.Line, scope.EndLine)
+			fmt.Fprintf(&b, "%s line %d: held until return (deferred unlock at line %d), lines %d-%d\n", lock, scope.Line, scope.ReleaseLine, scope.Line, scope.EndLine)
 		case "unlock":
 			lines := make([]string, len(scope.UnlockLines))
 			for i, line := range scope.UnlockLines {
@@ -258,9 +414,9 @@ func FormatLockScopes(report LockScopeReport) string {
 			if len(lines) > 1 {
 				label = "lines"
 			}
-			fmt.Fprintf(&b, "%s() line %d: unlocked at %s %s, lines %d-%d\n", scope.Lock, scope.Line, label, strings.Join(lines, ", "), scope.Line, scope.EndLine)
+			fmt.Fprintf(&b, "%s line %d: unlocked at %s %s, lines %d-%d\n", lock, scope.Line, label, strings.Join(lines, ", "), scope.Line, scope.EndLine)
 		default:
-			fmt.Fprintf(&b, "%s() line %d: not released in this function, lines %d-%d\n", scope.Lock, scope.Line, scope.Line, scope.EndLine)
+			fmt.Fprintf(&b, "%s line %d: not released in this function, lines %d-%d\n", lock, scope.Line, scope.Line, scope.EndLine)
 		}
 		if len(scope.Calls) == 0 {
 			b.WriteString("  no calls under the lock\n")

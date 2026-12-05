@@ -2762,8 +2762,9 @@ func initNewTools(
 
 	// Tool: gograph_concurrency
 	concurrencyTool := mcp.NewTool("gograph_concurrency",
-		mcp.WithDescription("Find indexed concurrency sites in the codebase: goroutine spawns (`go` statements), channel sends, and calls on sync.Mutex/RWMutex, sync.WaitGroup, and sync.Once. Optional `term` filter (e.g., \"mutex\", \"goroutine\", \"channel\"). WHEN TO USE: When auditing race safety, understanding async flow, or locating synchronization points before a concurrency refactor. NOT TO USE: For standard sequential call flow analysis (use gograph_callers/gograph_callees). RETURNS: File locations, line numbers, and primitive kind for each indexed concurrency site; empty when no sites are found. Channel receives and select statements are not indexed. LOCK SCOPE: pass `function` (a function or method selector) instead of `term` to parse that body now and list each Lock/RLock with its release (unlock lines, deferred until return, or not released) and the calls between lock and release; spans are lexical, and a call after an unlock in the same block (an early-return branch) is not listed."),
+		mcp.WithDescription("Find indexed concurrency sites: goroutine spawns (`go` statements and sync.WaitGroup.Go), channel sends, and calls on sync.Mutex/RWMutex (TryLock included), WaitGroup and Once. Optional `term` filter (e.g., \"mutex\", \"goroutine\", \"channel\"); no_tests=true drops *_test.go rows. WHEN TO USE: race audits and concurrency refactors. NOT TO USE: sequential call flow (use gograph_callers/gograph_callees). RETURNS: file, line and primitive kind per site; empty when none. Channel receives and select statements are not indexed. LOCK SCOPE: pass `function` (a function or method selector) instead of `term` to parse that body now and list each Lock/RLock/TryLock, or call to an indexed helper that locks a mutex passed as &x, with its release (unlock lines, deferred until return, or not released) and the calls in between; spans are lexical, and a call after an unlock in the same block is not listed."),
 		mcp.WithString("term", mcp.Description("Optional filter term (e.g., 'goroutine', 'mutex', 'channel')")),
+		mcp.WithBoolean("no_tests", mcp.Description("Drop *_test.go sites")),
 		mcp.WithString("function", mcp.Description("Function or method selector (e.g., 'Manager.startPass'); returns its lock scopes instead of the site list")),
 	)
 	addTool(concurrencyTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -2785,6 +2786,9 @@ func initNewTools(
 			}
 		}
 		results := search.Concurrency(g, term)
+		if args, ok := request.Params.Arguments.(map[string]any); ok && boolArg(args, "no_tests") {
+			results = search.WithoutTestResults(results)
+		}
 		return formatResults(g, results), nil
 	})
 

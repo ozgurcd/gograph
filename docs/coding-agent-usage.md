@@ -66,8 +66,8 @@ gograph embeds <struct>         # find which structs embed a target struct
 gograph public <pkg>            # list only the exported API surface of a package
 gograph envs [term]             # list indexed environment reads
 gograph --rev <ref> <query>     # answer any graph query from a commit/branch/tag (cached per commit in <user cache>/gograph/revs/, graph gzip-compressed)
-gograph concurrency [term]      # map goroutines, channel sends, mutexes, waitgroups, sync.Once
-gograph concurrency --locks <function>  # each Lock/RLock in a function, its release, calls under it
+gograph concurrency [term] [--no-tests]  # goroutines (incl. WaitGroup.Go), channel sends, mutexes, waitgroups, sync.Once
+gograph concurrency --locks <function>  # each Lock/RLock/TryLock or lock helper in a function, its release, calls under it
 gograph tests [symbol]          # direct attributed test calls; accepts Receiver.Method or stable ID
 gograph tests <symbol> --transitive [--exact-only] [--package name] # every reaching test with path/depth
 gograph coverage <TestFunc> [--exact-only] [--package name] # transitive product symbols one test statically reaches
@@ -372,9 +372,10 @@ name: `gograph envs DATABASE`.
 
 ### 6. Concurrency audit
 `gograph concurrency` shows recognized goroutine, channel, and typed `sync`
-operations in indexed files. Filter: `gograph concurrency goroutine` or
+operations in indexed files (`WaitGroup.Go` counts as a goroutine, `TryLock` as a
+lock). Filter: `gograph concurrency goroutine --no-tests` or
 `gograph concurrency mutex`. To see what runs while a mutex is held, run
-`gograph concurrency --locks Manager.startPass`: each `Lock`/`RLock`, where it
+`gograph concurrency --locks Manager.startPass`: each `Lock`/`RLock`/`TryLock` or lock helper call (`lockContext(ctx, &m.mu)`), where it
 is released (unlock lines, deferred until return, or not released) and the
 calls in between. Spans are lexical; a call after an unlock in the same block
 (an early-return branch) is not listed.

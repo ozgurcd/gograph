@@ -353,7 +353,7 @@ is not required. Metadata or precision alone never proves that source is readabl
 `concurrency --locks FUNCTION` (MCP `gograph_concurrency` with `function`) uses
 the same declaration selection and refuses ambiguity, non-function symbols and
 files changed since the build. It parses the body at query time and reports each
-`Lock`/`RLock` with `release` = `unlock` (with `unlock_lines`), `deferred` (held
+`Lock`/`RLock`/`TryLock`/`TryRLock`, and each call to an indexed helper that locks a mutex passed as `&x` without deferring its release (one level; `via` names the helper), with `release` = `unlock` (with `unlock_lines`), `deferred` (held
 until return) or `none`, and the calls lexically inside the span, except calls
 that follow a matching unlock in the same block or case clause. MCP returns
 the text form; CLI `--json` returns the report object in the version-1 envelope,

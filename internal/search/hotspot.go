@@ -26,6 +26,16 @@ type HotspotResult struct {
 // reflects production-call fan-in and is not skewed by test helpers
 // (which can dominate rankings — `baseReq`, `newTestSvc`, etc. — in
 // test-heavy codebases). When true, every edge counts.
+// bareNameCallCount returns the unresolved calls spelled as the symbol's bare
+// name. A bare call (append(x), f()) can name a function, a function value or
+// a builtin but never a method, so methods get zero.
+func bareNameCallCount(rawCounts map[string]int, s graph.SymbolNode) int {
+	if s.Receiver != "" || s.Kind == graph.KindMethod {
+		return 0
+	}
+	return rawCounts[s.Name]
+}
+
 func Hotspot(g *graph.Graph, top int, includeTests bool) []HotspotResult {
 	// Count distinct source expressions per resolved target. Wrapper targets
 	// forward their counts to the promoted source method; unresolved legacy
@@ -47,7 +57,7 @@ func Hotspot(g *graph.Graph, top int, includeTests bool) []HotspotResult {
 
 		// Aggregate all plausible callee string forms for this symbol.
 		count := incomingByID[s.ID]
-		count += incomingRaw[s.Name]
+		count += bareNameCallCount(incomingRaw, s)
 		count += incomingRaw[displayName]
 		count += incomingRaw[s.ID]
 		// Also check "pkg.FuncName" form (common for package-level calls).
