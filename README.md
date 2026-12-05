@@ -215,6 +215,7 @@ gograph mcp .                                     # in-memory auto-refresh (defa
 gograph mcp . --persist-refresh                   # opt in to publishing refreshed .gograph/ artifacts
 gograph mcp . --tags=integration                  # retain build tags on every refresh
 gograph mcp . --memory-mode=low --max-memory=1GiB # low-memory refresh policy
+gograph mcp . --tools core                        # list 18 core tools; gograph_call reaches the other 52
 ```
 
 - **Claude Desktop & Claude Code:** Run `gograph add-claude-plugin` to register Claude Desktop MCP, install shared rules, and register the `PreToolUse` hook `gograph hook --agent claude` (`gograph hook --agent codex|opencode|agy` serves the other agents; `gograph hook --help` prints each registration). For Claude Code MCP, run `claude mcp add gograph -- gograph mcp .`, or install via the plugin marketplace (`/plugin marketplace add ozgurcd/gograph` then `/plugin install gograph@gograph`).

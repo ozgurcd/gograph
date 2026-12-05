@@ -219,6 +219,11 @@ remains as separate operational state. Publication failures during tool-triggere
 returned to the MCP tool and retried on a later refresh-capable call; failure
 to publish a required startup auto-build prevents the server from starting.
 
+To keep the tool listing small, register `gograph mcp . --tools core`: the
+server lists 18 core tools plus `gograph_call`, which lists, describes and runs
+the other tools (about a third of the default `tools/list` payload). Calls
+through `gograph_call` use the tools' own handlers, so results are the same.
+
 **How it works:**
 - Claude Code records the MCP server entry in your home configuration (`~/.claude.json`) and scopes it to the current project directory.
 - The `.` in `gograph mcp .` tells the server to index whatever specific folder Claude Code is currently operating in.
