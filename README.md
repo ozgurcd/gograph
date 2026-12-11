@@ -251,3 +251,10 @@ Full comparison: [gograph.identuum.ai/docs/comparisons/](https://gograph.identuu
 Pull requests welcome—see [CONTRIBUTING.md](CONTRIBUTING.md) for local verification (`make test` / `make test-quick`) and release preparation (`make bump-patch`, `make bump-minor`, `make bump-major` via `go run ./cmd/mcpb-release prepare`). `gograph` is MIT-licensed ([LICENSE](LICENSE)).
 
 [![gograph MCP server](https://glama.ai/mcp/servers/ozgurcd/gograph/badges/score.svg)](https://glama.ai/mcp/servers/ozgurcd/gograph)
+
+## Documentation & Guides
+
+- [https://gograph.identuum.ai/docs/getting-started/](https://gograph.identuum.ai/docs/getting-started/)
+- [https://gograph.identuum.ai/docs/agent-integration/](https://gograph.identuum.ai/docs/agent-integration/)
+- [https://gograph.identuum.ai/posts/analyzing-go-codebase-with-gograph/](https://gograph.identuum.ai/posts/analyzing-go-codebase-with-gograph/)
+- [https://gograph.identuum.ai/benchmarks/](https://gograph.identuum.ai/benchmarks/)
