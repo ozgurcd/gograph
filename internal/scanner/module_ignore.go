@@ -184,8 +184,10 @@ func (t *moduleIgnoreTracker) selectionFingerprint(buildContextFingerprint strin
 		anywhere := append([]string(nil), scope.patterns.anywhere...)
 		sort.Strings(relative)
 		sort.Strings(anywhere)
+		// Fingerprint the canonical directory. On macOS /var and /private/var
+		// name the same directory; a lexical path would mark a fresh graph stale.
 		scopes = append(scopes, scopeFingerprint{
-			Root:     scope.root,
+			Root:     scope.canonicalRoot,
 			State:    scope.state,
 			Module:   scope.module,
 			Relative: relative,

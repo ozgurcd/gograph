@@ -5,6 +5,7 @@
 Changed:
 
 - Whole graph, saved-baseline, validation, MCP-reload, and workspace-overlay JSON reads now reject artifacts larger than 1 GiB before allocation, instead of 512 MiB. `GOGRAPH_MAX_ARTIFACT_BYTES` overrides that ceiling for the process (1 MiB to 8 GiB; sizes match `--max-memory`, for example `2GiB`). An invalid value refuses startup. This ceiling is not the soft `--max-memory` runtime target. A build still reconstructs an oversized previous graph from source.
+- On macOS, a fresh graph is no longer reported stale only because the checkout path and its canonical path differ (`/var` and `/private/var`).
 
 ## v1.7.34 — 2026-12-05
 
