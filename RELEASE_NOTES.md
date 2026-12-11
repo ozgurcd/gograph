@@ -1,5 +1,11 @@
 # Release Notes
 
+## Unreleased
+
+Changed:
+
+- Release builds use Go 1.27.5. Go 1.27.4 failed the release vulnerability scan on standard-library findings GO-2026-7052, GO-2026-7051, GO-2026-7049, and GO-2026-7038.
+
 ## v1.7.35 — 2026-12-11
 
 Changed:

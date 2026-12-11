@@ -168,7 +168,7 @@ The release implementation is pinned to these official formats and tools:
 | Registry `server.json` schema | `2025-12-11` |
 | MCPB manifest schema | `0.4` |
 | MCPB schema provenance/tooling reference | `@anthropic-ai/mcpb` `2.1.2` |
-| Release Go compiler | `1.27.1` |
+| Release Go compiler | `1.27.5` |
 | Registry publisher | `mcp-publisher` `1.7.9` |
 | GoReleaser local/CI gate | `v2.17.0` |
 | Grype GitHub Actions gate | `v0.116.1` |
