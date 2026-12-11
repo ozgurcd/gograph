@@ -585,7 +585,8 @@ func TestMCPCapabilityPrerequisiteReflectsPersistenceMode(t *testing.T) {
 		"single visible implementation is never enough",
 		"gograph.tests.v1 reverse attribution",
 		"static attribution never proves runtime coverage",
-		"reject artifacts larger than 512 MiB before allocation",
+		"reject artifacts larger than " + graph.ArtifactLimitPhrase() + " before allocation",
+		graph.EnvMaxArtifactBytes,
 		"Typed-only test targets are recomputed",
 		"does not build dependency SSA bodies",
 	} {

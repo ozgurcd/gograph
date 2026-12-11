@@ -2,7 +2,7 @@
   "schema_version": "scrinium.claim/v1",
   "id": "GOGRAPH-PRECISE-ARTIFACT-BOUNDS-1",
   "subject": "precise incremental artifact safety",
-  "statement": "Only parser-owned test call sites are reusable across incremental builds; typed-only targets are recomputed, incompatible caches are invalidated, and whole repository/workspace artifact JSON reads are bounded at 512 MiB so oversized prior state can be rejected before allocation and rebuilt from authoritative source.",
+  "statement": "Only parser-owned test call sites are reusable across incremental builds; typed-only targets are recomputed, incompatible caches are invalidated, and whole repository/workspace artifact JSON reads are bounded at 1 GiB by default so oversized prior state can be rejected before allocation and rebuilt from authoritative source. GOGRAPH_MAX_ARTIFACT_BYTES overrides that ceiling from 1 MiB to 8 GiB; an invalid value refuses startup. The ceiling is not the soft --max-memory runtime target.",
   "lifecycle": {
     "state": "active"
   },
@@ -39,9 +39,23 @@
       "availability": "available",
       "captured_at": "2026-08-24T09:32:01Z",
       "derived_from": []
+    },
+    {
+      "id": "EV-ARTIFACT-CEILING-1GIB",
+      "kind": "repository_reference",
+      "polarity": "supports",
+      "origin": {
+        "kind": "repository",
+        "reference": "gograph working tree"
+      },
+      "locator": "internal/graph/artifact_limit.go; docs/security-model.md",
+      "scope": "Default 1 GiB whole-artifact ceiling, GOGRAPH_MAX_ARTIFACT_BYTES override from 1 MiB to 8 GiB",
+      "availability": "available",
+      "captured_at": "2026-12-11T13:25:09Z",
+      "derived_from": []
     }
   ],
   "validation_results": [],
   "created_at": "2026-08-24T09:32:49.455343Z",
-  "updated_at": "2026-08-24T09:32:49.455343Z"
+  "updated_at": "2026-12-11T13:25:09Z"
 }

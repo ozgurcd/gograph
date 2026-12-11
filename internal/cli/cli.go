@@ -67,6 +67,10 @@ var Version = "dev"
 // Run is the entrypoint called from main.
 func Run(args []string) int {
 	invocationError = false
+	if err := graph.ArtifactLimitError(); err != nil {
+		fmt.Fprintf(os.Stderr, "gograph: %v\n", err)
+		return 2
+	}
 	callerSessionID = os.Getenv("GOGRAPH_SESSION")
 	originalArgs := append([]string(nil), args...)
 	logged := false
@@ -578,7 +582,7 @@ and member trees; .git and .gograph are excluded from that preflight;
 graph.json must be a regular file beneath a real .gograph directory, and
 graphs with a missing or unsupported source-policy marker are rebuild-required.
 Whole graph, saved-baseline, validation, MCP-reload, and workspace-overlay JSON
-reads reject artifacts larger than 512 MiB before allocation. A manual build
+reads reject artifacts larger than ` + graph.ArtifactLimitPhrase() + ` before allocation. Set GOGRAPH_MAX_ARTIFACT_BYTES to a size from 1 MiB to 8 GiB (default 1 GiB); that ceiling is not the soft --max-memory target. A manual build
 treats oversized previous graph state as unusable and reconstructs it from source.
 Serialized graph roots are ignored. Use the current binary when analyzing
 untrusted repositories; older binaries do not enforce this source-confinement contract.
@@ -4230,8 +4234,8 @@ INDEXING
                              reclamation) without changing precision. --max-memory=<size>
                              (e.g. 1GiB) sets a soft Go runtime memory target in low mode, not
                              an RSS cap: mapped files and toolchain subprocesses can exceed it.
-                             Artifacts over 512 MiB are rejected before allocation;
-                             build reconstructs oversized previous state from source.
+                             Artifacts over {{artifact-limit}} are rejected before allocation
+                             (GOGRAPH_MAX_ARTIFACT_BYTES). build reconstructs oversized previous state from source.
                              Inactive build-constrained files, cmd/go wildcard-excluded
                              directories, nested modules (even go.work members), generated
                              sources, go.mod ignore paths, AI worktrees, and Git-ignored
@@ -4901,11 +4905,15 @@ OUTPUTS (after 'build')
 func printHelp() {
 	// The task index comes right after the title so readers that stop after
 	// the first screen still see which command answers which job.
-	title, rest, _ := strings.Cut(helpText, "\n\n")
+	title, rest, _ := strings.Cut(renderedHelpText(), "\n\n")
 	fmt.Print(title + "\n\n" + search.TaskIndexText() + rest)
 	printExcludeDirsHelp("")
 	printListPaginationHelp("")
 	fmt.Println("\nCHANGE SELECTION\n  " + search.CurrentChangeSelectionContract)
+}
+
+func renderedHelpText() string {
+	return strings.ReplaceAll(helpText, "{{artifact-limit}}", graph.ArtifactLimitPhrase())
 }
 
 // helpDescColumn is where descriptions start in helpText command entries.
@@ -4914,7 +4922,7 @@ const helpDescColumn = 29
 func printCommandHelp(cmd string) {
 	defer fmt.Println("\nCALLER SESSION\n  --session-id ID or GOGRAPH_SESSION selects the session printed by create.\n  Without a selector, the repository's only active session is used when this host's CLI created it.\n  Sessions idle past GOGRAPH_SESSION_IDLE_LIMIT (default 2h) are ended as abandoned by the next command.\n  Selected analytical calls require --intention; unselected readers are not logged.\n  Writes refuse while another caller owns an active session.")
 	defer printExcludeDirsHelp(cmd)
-	lines := strings.Split(helpText, "\n")
+	lines := strings.Split(renderedHelpText(), "\n")
 	found := false
 	entry := func(line string) bool {
 		return strings.HasPrefix(line, "  "+cmd) && (len(line) == len("  "+cmd) || line[len("  "+cmd)] == ' ' || line[len("  "+cmd)] == '[')

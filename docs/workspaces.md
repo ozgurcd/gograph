@@ -129,10 +129,12 @@ state are advisory only; their
 read-only Git probes disable repository-configured filesystem monitors and
 optional index locking.
 
-Repository member graphs and the workspace overlay share the 512 MiB
-whole-artifact JSON read bound. Oversized member graphs are unavailable until
-rebuilt; `workspace build --refresh-members` may perform that explicit member
-recovery, while ordinary workspace queries remain read-only.
+Repository member graphs and the workspace overlay share the 1 GiB
+whole-artifact JSON read bound. `GOGRAPH_MAX_ARTIFACT_BYTES` raises or lowers
+that ceiling for the process (1 MiB to 8 GiB; for example `2GiB`). Oversized
+member graphs are unavailable until rebuilt; `workspace build --refresh-members`
+may perform that explicit member recovery, while ordinary workspace queries
+remain read-only.
 
 ## Queries
 

@@ -57,4 +57,11 @@ ONE BUILD PER CHECKOUT
   GOGRAPH_REVS_DIR    base directory (off = per checkout in .gograph/revs)
   GOGRAPH_REVS_MAX    size cap per repository, e.g. 4GiB (default 2GiB; least
                       recently used trees go first; 0 = no cap)
+
+ARTIFACT CEILING
+  Whole graph, baseline, validation, MCP-reload, and workspace-overlay JSON
+  reads reject files over the ceiling before allocation. A build reconstructs
+  an oversized previous graph from source. This is not --max-memory.
+  GOGRAPH_MAX_ARTIFACT_BYTES  size from 1MiB to 8GiB (default 1GiB; for example
+                              2GiB). An invalid value refuses startup.
 `

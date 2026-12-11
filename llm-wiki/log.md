@@ -609,3 +609,9 @@ The redundant `go build ./...` step is removed.
 Release verification of a verified commit skips formatting, vet, static analysis, MCPB smoke, and documentation as it already skipped race.
 The release vulnerability gate moved from a separate snapshot and archive scan to a GoReleaser build hook that scans the binaries the release job publishes.
 contributing.md records the decision and corrects the stale GOGRAPH-CI-DEDUP-1105 statements.
+
+## [2026-12-11] decision | Raise the artifact JSON ceiling
+
+- The whole-artifact JSON ceiling is 1 GiB by default, raised from 512 MiB. `GOGRAPH_MAX_ARTIFACT_BYTES` overrides it from 1 MiB to 8 GiB. An invalid value refuses startup.
+- The ceiling is not the soft `--max-memory` runtime target. Oversized previous graphs are still rebuilt from source.
+- Historical log entries that record the 512 MiB bound stay as the record of that release.

@@ -29,7 +29,7 @@ func TestHelpTopicsHoldDetailsAndCommandHelpStaysShort(t *testing.T) {
 		}
 	}
 	caches := run("help", "caches")
-	for _, want := range []string{"GOGRAPH_CACHE_DIR", "GOGRAPH_CACHE_MAX", "GOGRAPH_BUILD_WAIT", "GOGRAPH_REVS_DIR", "GOGRAPH_REVS_MAX", "go.work"} {
+	for _, want := range []string{"GOGRAPH_CACHE_DIR", "GOGRAPH_CACHE_MAX", "GOGRAPH_BUILD_WAIT", "GOGRAPH_REVS_DIR", "GOGRAPH_REVS_MAX", "GOGRAPH_MAX_ARTIFACT_BYTES", "go.work"} {
 		if !strings.Contains(caches, want) {
 			t.Errorf("help caches lacks %q", want)
 		}

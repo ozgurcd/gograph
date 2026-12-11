@@ -108,9 +108,13 @@ publication, and freshness contracts enforced by the current binary.
 - **Trusted load root:** Serialized `root` fields inside `graph.json` or saved
   baselines are treated as metadata only and are replaced with the trusted load
   directory.
-- **512 MiB cap:** Whole-artifact JSON reads (graph load, saved baselines,
-  validation, MCP reload, workspace overlays) reject files larger than 512 MiB
-  before allocation.
+- **1 GiB artifact cap:** Whole-artifact JSON reads (graph load, saved
+  baselines, validation, MCP reload, workspace overlays) reject files larger
+  than 1 GiB before allocation. `GOGRAPH_MAX_ARTIFACT_BYTES` overrides that
+  ceiling for the process, using the same sizes as `--max-memory` (`1536MiB`,
+  `2GiB`, `2GB`, or a raw byte count). Values below 1 MiB or above 8 GiB, and
+  any unparseable value, refuse startup. This ceiling is not the soft Go
+  runtime target set by `--max-memory`.
 - **SHA-256 digests & incremental reuse:** Every parsed source file stores a
   SHA-256 content digest. Subsequent builds reparse changed packages and reuse
   parser-owned records for unchanged packages; `--precise` still recomputes

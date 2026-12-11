@@ -697,7 +697,8 @@ func TestHelpDocumentsImplementedModes(t *testing.T) {
 		"build, validate, doctor, gate, snapshot",
 		"typed_partial",
 		"--transitive requires",
-		"Artifacts over 512 MiB are rejected before allocation",
+		"Artifacts over " + graph.ArtifactLimitPhrase() + " are rejected before allocation",
+		"GOGRAPH_MAX_ARTIFACT_BYTES",
 		"without dependency-body call graphs",
 		"current repository graph's",
 		"Obsolete generator-owned package pages are removed",
@@ -829,7 +830,8 @@ func TestCapabilitiesDocumentsImplementedModes(t *testing.T) {
 		"test_resolution=possible",
 		"typed_partial",
 		"Static attribution is not runtime coverage",
-		"reject artifacts larger than 512 MiB before allocation",
+		"reject artifacts larger than " + graph.ArtifactLimitPhrase() + " before allocation",
+		"GOGRAPH_MAX_ARTIFACT_BYTES",
 		"not dependency bodies",
 	} {
 		if !strings.Contains(capabilities, want) {

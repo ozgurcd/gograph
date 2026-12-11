@@ -30,13 +30,6 @@ const CurrentSourcePolicyVersion = 2
 // build. Bump this whenever parser/precise provenance changes.
 const CurrentAnalysisCacheVersion = 16
 
-// MaxArtifactBytes bounds whole-artifact JSON decoding. Repository graphs are
-// intentionally in-memory query artifacts; accepting an unbounded serialized
-// file would allow a corrupt or hostile graph to exhaust the process before a
-// recovery build can start. Builds treat an oversized previous graph as
-// unusable and reconstruct it from authoritative source.
-const MaxArtifactBytes int64 = 512 << 20
-
 // CurrentWorkspaceFactsVersion identifies repository graphs that carry the
 // local module and interaction facts required by workspace resolution. It is
 // independent of the repository graph wire version so existing repository

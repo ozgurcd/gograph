@@ -47,6 +47,12 @@ Global flags may appear before or after the command:
   by `session create`. The flag overrides the environment. Omission keeps a
   read-only caller outside other agents' audits; writes still refuse when another
   caller owns an active session. Independent callers may create concurrently.
+- `GOGRAPH_MAX_ARTIFACT_BYTES`: Ceiling for whole graph, saved-baseline,
+  validation, MCP-reload, and workspace-overlay JSON reads. The default is
+  1 GiB. Sizes match `--max-memory` (`1536MiB`, `2GiB`, `2GB`, or a raw byte
+  count) and must be from 1 MiB to 8 GiB. An invalid value refuses startup.
+  This is not the soft `--max-memory` runtime target. An oversized previous
+  graph is rebuilt from source.
 
 CLI commands answer from the persisted graph. When selected files or the Go
 build context changed since the last build, graph-backed commands print a
@@ -164,10 +170,13 @@ cross-package method sets and dispatch targets remain correct.
     records as ordinary calls; use the current binary for untrusted repositories
     and new graphs.
   - **Artifact memory safety**: Whole graph, saved-baseline, validation, MCP
-    reload, and workspace-overlay JSON reads reject artifacts larger than 512
-    MiB before allocation. Query-only commands return rebuild guidance. A build
-    treats an oversized previous graph as unusable, reconstructs parser facts
-    from source, and recomputes typed-only test targets before publication.
+    reload, and workspace-overlay JSON reads reject artifacts larger than 1 GiB
+    before allocation. `GOGRAPH_MAX_ARTIFACT_BYTES` overrides that ceiling
+    (1 MiB to 8 GiB; sizes match `--max-memory`, for example `1536MiB` or
+    `2GiB`). An invalid value refuses startup. This is not the soft
+    `--max-memory` runtime target. Query-only commands return rebuild guidance.
+    A build treats an oversized previous graph as unusable, reconstructs parser
+    facts from source, and recomputes typed-only test targets before publication.
   - **SSA scope**: Precise production SSA bodies cover the selected repository
     packages rather than the transitive dependency closure. Imported types and
     local references to external calls remain available; dependency-body call

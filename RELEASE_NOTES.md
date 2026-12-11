@@ -1,5 +1,11 @@
 # Release Notes
 
+## Unreleased
+
+Changed:
+
+- Whole graph, saved-baseline, validation, MCP-reload, and workspace-overlay JSON reads now reject artifacts larger than 1 GiB before allocation, instead of 512 MiB. `GOGRAPH_MAX_ARTIFACT_BYTES` overrides that ceiling for the process (1 MiB to 8 GiB; sizes match `--max-memory`, for example `2GiB`). An invalid value refuses startup. This ceiling is not the soft `--max-memory` runtime target. A build still reconstructs an oversized previous graph from source.
+
 ## v1.7.34 — 2026-12-05
 
 New:
@@ -2675,3 +2681,4 @@ Find package-level variables, constants, and the functions that mutate them. Ext
 ### Improvements
 
 - **`--files-only` flag**: all search and query commands now accept `--files-only`, which strips all structural output and returns a flat deduplicated list of file paths. Token-efficient for building file checklists without full context.
+
