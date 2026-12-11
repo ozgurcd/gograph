@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v1.7.36 — 2026-12-11
 
 Changed:
 
