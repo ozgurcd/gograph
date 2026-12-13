@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v1.7.37 — 2026-12-13
 
 **Smaller indexes and caches**
 
