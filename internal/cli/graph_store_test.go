@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ozgurcd/gograph/internal/graph"
 	"github.com/ozgurcd/gograph/internal/graphstore"
@@ -54,7 +55,7 @@ func TestPreciseGraphIsSharedAcrossCheckoutsOfTheSameContent(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "running type-checked precision analysis") {
 		t.Fatalf("first precise build must analyze: code=%d out=%s err=%s", code, out, stderr)
 	}
-	entries, _ := filepath.Glob(filepath.Join(storeDir, "*.json"))
+	entries, _ := filepath.Glob(filepath.Join(storeDir, "*.json.gz"))
 	if len(entries) != 1 {
 		t.Fatalf("the precise graph must be stored once: %v", entries)
 	}
@@ -100,7 +101,7 @@ func TestPreciseGraphIsNotSharedWhenTypesComeFromOutsideTheFingerprint(t *testin
 	if _, stderr, code := runCLIParityInDir(t, root, func() int { return Run([]string{"build", ".", "--precise"}) }); code != 0 {
 		t.Fatal(stderr)
 	}
-	if entries, _ := filepath.Glob(filepath.Join(storeDir, "*.json")); len(entries) != 0 {
+	if entries, _ := filepath.Glob(filepath.Join(storeDir, "*.json*")); len(entries) != 0 {
 		t.Fatalf("a local replace directive must keep the graph out of the store: %v", entries)
 	}
 }
@@ -114,7 +115,7 @@ func TestStoredGraphIsRejectedWhenItDoesNotMatchTheCheckout(t *testing.T) {
 	if _, stderr, code := runCLIParityInDir(t, first, func() int { return Run([]string{"build", ".", "--precise"}) }); code != 0 {
 		t.Fatal(stderr)
 	}
-	entries, _ := filepath.Glob(filepath.Join(storeDir, "*.json"))
+	entries, _ := filepath.Glob(filepath.Join(storeDir, "*.json.gz"))
 	if len(entries) != 1 {
 		t.Fatalf("entries: %v", entries)
 	}
@@ -133,20 +134,31 @@ func TestStoredGraphIsRejectedWhenItDoesNotMatchTheCheckout(t *testing.T) {
 
 func TestGraphStoreEvictsLeastRecentlyUsedEntriesAndStaysUnderItsCap(t *testing.T) {
 	dir := t.TempDir()
-	store := &graphstore.Store{Dir: dir, Max: 250}
+	store := &graphstore.Store{Dir: dir, Max: 1024}
+	data := []byte(`{"version":"` + strings.Repeat("x", 4096) + `"}`)
 	for _, key := range []string{"a", "b", "c"} {
-		if err := store.Save(key, []byte(strings.Repeat("x", 100))); err != nil {
+		if err := store.Save(key, data); err != nil {
 			t.Fatal(err)
 		}
 		if key == "a" {
-			// Touch a so b is the least recently used when c arrives.
+			info, err := os.Stat(filepath.Join(dir, "a.json.gz"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			store.Max = 2 * info.Size()
+		}
+		if key == "b" {
+			old := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(filepath.Join(dir, "b.json.gz"), old, old); err != nil {
+				t.Fatal(err)
+			}
 			if _, ok := store.Load("a"); !ok {
 				t.Fatal("load a")
 			}
 		}
 	}
 	names := func() []string {
-		matches, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+		matches, _ := filepath.Glob(filepath.Join(dir, "*.json*"))
 		var out []string
 		for _, m := range matches {
 			out = append(out, filepath.Base(m))
@@ -154,13 +166,14 @@ func TestGraphStoreEvictsLeastRecentlyUsedEntriesAndStaysUnderItsCap(t *testing.
 		return out
 	}
 	got := names()
-	if len(got) != 2 {
-		t.Fatalf("cap 250 holds two 100-byte entries: %v", got)
+	if !reflect.DeepEqual(got, []string{"a.json.gz", "c.json.gz"}) {
+		t.Fatalf("the two most recently used compressed entries should fit: %v", got)
 	}
 	if _, ok := store.Load("c"); !ok {
 		t.Fatal("the entry just saved is never evicted")
 	}
-	if err := store.Save("huge", []byte(strings.Repeat("x", 300))); err == nil {
+	store.Max = 1
+	if err := store.Save("huge", data); err == nil {
 		t.Fatal("an entry larger than the cap must be refused")
 	}
 }

@@ -50,12 +50,8 @@ func persistedGraphWithSource(fallback *graph.Graph) (*graph.Graph, graphstate.S
 		return fallback, graphstate.SourceInMemory
 	}
 	defer func() { _ = reader.Close() }()
-	data, err := reader.ReadRegularFileLimit(filepath.Join(".gograph", "graph.json"), graph.MaxArtifactBytes)
-	if err != nil {
-		return fallback, graphstate.SourceInMemory
-	}
 	var loaded graph.Graph
-	if err := json.Unmarshal(data, &loaded); err != nil {
+	if err := reader.StreamRegularFileLimit(filepath.Join(".gograph", "graph.json"), graph.MaxArtifactBytes, loaded.Decode); err != nil {
 		return fallback, graphstate.SourceInMemory
 	}
 	if !loaded.UsesCurrentSourcePolicy() {

@@ -19,6 +19,8 @@ SHARED PRECISE GRAPHS (gograph build . --precise)
   excluded dirs, module files), vendored source, the exact Go version and the
   gograph build. Not the checkout path: any worktree or clone with the same
   content reuses it after verifying it against its own files.
+  New entries use gzip. Older JSON entries remain readable and count toward
+  the same disk limit. The checkout keeps graph.json as compact JSON.
   build output  "reused the precise graph stored for this exact source and
                 build context"   = no type-checked analysis ran
                 "running type-checked precision analysis" = it ran (and is

@@ -19,6 +19,7 @@ brew install --cask ozgurcd/tap/gograph
 gograph build . --precise
 
 # CLI workflows: blast radius, Mermaid graphs, targeted tests, CI gates
+gograph plan Store.Save --with-context
 gograph impact Store.Save
 gograph callers Store.Save --mermaid
 gograph tests Store.Save --transitive
@@ -49,6 +50,10 @@ gograph build . --precise          # AST + type-checked CHA/SSA graph
 gograph build . --precise --strict # CI mode: exit non-zero if precise enrichment falls back
 gograph stats                      # inspect precision and package/symbol/call counts
 ```
+
+Builds write compact `.gograph/graph.json` and nine Markdown reports. Existing indexes stay readable. The next rewrite compacts the JSON automatically. New shared precise graphs and cached Git revisions use gzip. Run `gograph help caches` for paths and limits.
+
+To upgrade with Homebrew, run `brew update` and `brew upgrade --cask ozgurcd/tap/gograph`, then restart any running MCP servers. See the [release notes](RELEASE_NOTES.md) for measured build, query and memory improvements.
 
 Common build flags:
 - `--tags=integration` — include build-tagged files and tests in the fingerprinted graph context.

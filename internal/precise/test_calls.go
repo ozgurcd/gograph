@@ -31,33 +31,36 @@ type testCallSite struct {
 // fallback. Successful packages enrich exact and bounded-possible test call
 // targets; omitted or ill-typed tests leave their parser edges unresolved and
 // produce typed_partial capability metadata.
-func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, config buildctx.Config, flags []string) (graph.TestCallResolutionMode, error) {
+func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, config buildctx.Config, flags []string, loaded []*packages.Package) (graph.TestCallResolutionMode, error) {
 	if err := ctx.Err(); err != nil {
 		return graph.TestCallResolutionPartial, err
 	}
 	if g == nil {
 		return graph.TestCallResolutionPartial, fmt.Errorf("cannot resolve test calls in a nil graph")
 	}
-	cfg := &packages.Config{
-		Context: ctx,
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
-			packages.NeedImports | packages.NeedDeps | packages.NeedTypes |
-			packages.NeedTypesInfo | packages.NeedSyntax,
-		Dir:        absRoot,
-		Env:        config.Environment(),
-		BuildFlags: flags,
-		Tests:      true,
-	}
-	patterns, err := packagePatterns(g, config)
-	if err != nil {
-		return graph.TestCallResolutionPartial, err
-	}
-	loaded, loadErr := packages.Load(cfg, patterns...)
-	if err := ctx.Err(); err != nil {
-		return graph.TestCallResolutionPartial, err
-	}
-	if loadErr != nil {
-		return graph.TestCallResolutionPartial, fmt.Errorf("load test packages: %w", loadErr)
+	if loaded == nil {
+		cfg := &packages.Config{
+			Context: ctx,
+			Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
+				packages.NeedImports | packages.NeedDeps | packages.NeedTypes |
+				packages.NeedTypesInfo | packages.NeedSyntax,
+			Dir:        absRoot,
+			Env:        config.Environment(),
+			BuildFlags: flags,
+			Tests:      true,
+		}
+		patterns, err := packagePatterns(g, config)
+		if err != nil {
+			return graph.TestCallResolutionPartial, err
+		}
+		loaded, err = packages.Load(cfg, patterns...)
+		if err := ctx.Err(); err != nil {
+			return graph.TestCallResolutionPartial, err
+		}
+		if err != nil {
+			return graph.TestCallResolutionPartial, fmt.Errorf("load test packages: %w", err)
+		}
+		releaseDependencySyntax(loaded)
 	}
 
 	symbolIDs := make(map[string]struct{}, len(g.Symbols))

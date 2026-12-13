@@ -156,6 +156,8 @@ others. `--rev` is refused by commands that build, serve or compare with the
 working tree (`build`, `mcp`, `stale`, `workspace`, `--uncommitted`, `--since`).
 MCP has no per-call revision.
 
+A CLI query uses the revision graph that passed its freshness check. The reader streams the compressed JSON and enforces the artifact limit on both the stored and expanded graph. For a deleted declaration, CLI review and test selection can use the base revision to recover former callers and tests. They inherit the working graph’s build context.
+
 A CLI graph query whose persisted graph is stale for the same build context
 rebuilds it once before answering (as `gograph build` would, with the graph's
 recorded precision, build tags and excluded directories) and reports that on

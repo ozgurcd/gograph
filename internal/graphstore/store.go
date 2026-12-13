@@ -10,17 +10,18 @@
 package graphstore
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/ozgurcd/gograph/internal/graph"
 	"github.com/ozgurcd/gograph/internal/memorylimit"
+	"github.com/ozgurcd/gograph/internal/sourcefs"
 )
 
 const (
@@ -38,9 +40,10 @@ const (
 	// DefaultMax is the default size cap of the whole store.
 	DefaultMax int64 = 4 << 30
 
-	entrySuffix = ".json"
-	lockSuffix  = ".lock"
-	lockRetry   = 100 * time.Millisecond
+	entrySuffix  = ".json.gz"
+	legacySuffix = ".json"
+	lockSuffix   = ".lock"
+	lockRetry    = 100 * time.Millisecond
 )
 
 // Store is one store directory with its size cap.
@@ -125,50 +128,65 @@ func Key(g *graph.Graph, precision graph.PrecisionMode, analyzer string) (string
 
 func (s *Store) entryPath(key string) string { return filepath.Join(s.Dir, key+entrySuffix) }
 
-// Load returns the stored bytes for key and marks the entry recently used.
-func (s *Store) Load(key string) ([]byte, bool) {
-	path := s.entryPath(key)
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > graph.MaxArtifactBytes {
-		return nil, false
-	}
-	file, err := os.Open(path)
+// Load streams a cache entry, bounding both the file and its expanded size.
+// Older, uncompressed entries remain usable until they age out.
+func (s *Store) Load(key string) (*graph.Graph, bool) {
+	reader, err := sourcefs.Open(s.Dir)
 	if err != nil {
 		return nil, false
 	}
-	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(io.LimitReader(file, graph.MaxArtifactBytes+1))
-	if err != nil || int64(len(data)) > graph.MaxArtifactBytes {
+	defer func() { _ = reader.Close() }()
+	var g graph.Graph
+	name := key + entrySuffix
+	err = reader.StreamRegularFileLimit(name, graph.MaxArtifactBytes, g.DecodeGzip)
+	if errors.Is(err, fs.ErrNotExist) {
+		name = key + legacySuffix
+		err = reader.StreamRegularFileLimit(name, graph.MaxArtifactBytes, g.Decode)
+	}
+	if err != nil {
 		return nil, false
 	}
 	now := time.Now()
-	_ = os.Chtimes(path, now, now)
-	return data, true
+	_ = os.Chtimes(filepath.Join(s.Dir, name), now, now)
+	return &g, true
 }
 
 // Save publishes data under key atomically, then evicts least recently used
 // entries until the store fits its cap. The new entry is never evicted by its
 // own save.
 func (s *Store) Save(key string, data []byte) error {
-	if int64(len(data)) > s.Max {
-		return fmt.Errorf("graph of %d bytes exceeds the store cap %d", len(data), s.Max)
+	if int64(len(data)) > graph.MaxArtifactBytes {
+		return fmt.Errorf("graph exceeds the artifact limit of %d bytes", graph.MaxArtifactBytes)
 	}
 	tmp, err := os.CreateTemp(s.Dir, key+".tmp-*")
 	if err != nil {
 		return fmt.Errorf("create store entry: %w", err)
 	}
 	tmpName := tmp.Name()
-	_, writeErr := tmp.Write(data)
-	closeErr := tmp.Close()
-	if writeErr != nil || closeErr != nil {
+	z, err := gzip.NewWriterLevel(tmp, gzip.BestSpeed)
+	if err == nil {
+		_, err = z.Write(data)
+		err = errors.Join(err, z.Close())
+	}
+	err = errors.Join(err, tmp.Close())
+	if err != nil {
 		_ = os.Remove(tmpName)
-		return fmt.Errorf("write store entry: %w", errors.Join(writeErr, closeErr))
+		return fmt.Errorf("write store entry: %w", err)
+	}
+	info, err := os.Stat(tmpName)
+	if err != nil || info.Size() > min(s.Max, graph.MaxArtifactBytes) {
+		_ = os.Remove(tmpName)
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("compressed graph of %d bytes exceeds the store or artifact limit", info.Size())
 	}
 	if err := os.Rename(tmpName, s.entryPath(key)); err != nil {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("publish store entry: %w", err)
 	}
-	_, err = Evict(s.Dir, s.Max, map[string]bool{key + entrySuffix: true}, entrySuffix)
+	_ = os.Remove(filepath.Join(s.Dir, key+legacySuffix))
+	_, err = Evict(s.Dir, s.Max, map[string]bool{key + entrySuffix: true}, entrySuffix, legacySuffix)
 	return err
 }
 
@@ -195,10 +213,10 @@ func (s *Store) Lock(ctx context.Context, key string) (unlock func(), waited boo
 }
 
 // Evict removes the least recently used entries of dir whose names end in
-// suffix until their total size is at most max, never removing a name in keep.
+// any supplied suffix until their total size is at most max, never removing a name in keep.
 // Stale temporary files older than an hour are removed too. It returns the
 // number of bytes removed.
-func Evict(dir string, max int64, keep map[string]bool, suffix string) (int64, error) {
+func Evict(dir string, max int64, keep map[string]bool, suffixes ...string) (int64, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0, err
@@ -228,7 +246,7 @@ func Evict(dir string, max int64, keep map[string]bool, suffix string) (int64, e
 			}
 			continue
 		}
-		if !strings.HasSuffix(name, suffix) {
+		if !slices.ContainsFunc(suffixes, func(suffix string) bool { return strings.HasSuffix(name, suffix) }) {
 			continue
 		}
 		total += info.Size()

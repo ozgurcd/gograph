@@ -128,7 +128,9 @@ For PR-protected release branches (or minor/major releases), prepare the release
 make bump-patch   # or make bump-minor / make bump-major
 ```
 
-Each `make bump-*` target runs `go run ./cmd/mcpb-release prepare --repository-root . --bump <kind>`, which updates `.bumpversion.cfg` and `plugin.json`, promotes `## Unreleased` in `RELEASE_NOTES.md` to `## vNEXT — YYYY-MM-DD`, builds and smoke-tests all four deterministic `.mcpb` bundles once, writes `server.json`, and prints the exact `git add ... && git commit -m "Bump version: OLD → NEXT"` command. After the release PR merges into `main` (whether via merge commit or squash merge), pull `main` and run `make release` to verify and push the annotated `vNEXT` tag.
+Each `make bump-*` target runs `go run ./cmd/mcpb-release prepare --repository-root . --bump <kind>`, which updates `.bumpversion.cfg` and `plugin.json`, promotes `## Unreleased` in `RELEASE_NOTES.md` to `## vNEXT — YYYY-MM-DD`, builds and smoke-tests all four deterministic `.mcpb` bundles once, writes `server.json`, and prints the exact `git add ... && git commit -m "Bump version: OLD → NEXT"` command. For a single PR containing both the changes and the release, commit the code, documentation and unreleased notes first. Run `make bump-patch` and use the printed command for the final, metadata-only commit. Choose **Create a merge commit** so that the release coordinator can validate the PR tip as the merge’s second parent. Squashing code into the bump commit fails the release-only file check.
+
+After checks pass and the PR merges, fast-forward local `main` to the merge commit. From a clean tree, run `make release` to verify the prepared version and publish its annotated tag. The tag workflow publishes the GitHub assets and updates the Homebrew tap automatically. No separate tap PR is needed.
 
 The command fails closed before publishing unless HEAD is attached to a branch,
 the worktree is clean, the selected remote's `main` is an ancestor of HEAD, the

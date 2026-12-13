@@ -114,7 +114,9 @@ publication, and freshness contracts enforced by the current binary.
   ceiling for the process, using the same sizes as `--max-memory` (`1536MiB`,
   `2GiB`, `2GB`, or a raw byte count). Values below 1 MiB or above 8 GiB, and
   any unparseable value, refuse startup. This ceiling is not the soft Go
-  runtime target set by `--max-memory`.
+  runtime target set by `--max-memory`. For gzip entries in the shared precise
+  cache and Git revision cache, the same ceiling applies independently to
+  the compressed file and the expanded JSON stream.
 - **SHA-256 digests & incremental reuse:** Every parsed source file stores a
   SHA-256 content digest. Subsequent builds reparse changed packages and reuse
   parser-owned records for unchanged packages; `--precise` still recomputes
@@ -130,8 +132,10 @@ publication, and freshness contracts enforced by the current binary.
 
 ## 5. Low-Memory Execution Policy
 
-`--memory-mode=low` with optional `--max-memory=<size>` (e.g., `768MiB`,
-`1GiB`) adjusts GC cadence, reclaims production type/SSA memory before typed
+The default precise build can load production and test packages together. It builds production SSA from production packages only. If combined loading fails, production loading can retry independently.
+
+`--memory-mode=low` keeps those loads separate. With optional `--max-memory=<size>` (e.g., `768MiB`,
+`1GiB`) it adjusts GC cadence, reclaims production type/SSA memory before typed
 test loading, and avoids full AST JSON duplication.
 
 - `--max-memory` is a soft Go runtime heap target (`GOMEMLIMIT`), **not** a

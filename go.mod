@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/gofrs/flock v0.13.0
-	github.com/mark3labs/mcp-go v0.52.0
+	github.com/mark3labs/mcp-go v1.6.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2
 	golang.org/x/mod v0.40.0
 	golang.org/x/sys v0.47.0

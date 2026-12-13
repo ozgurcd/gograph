@@ -176,15 +176,19 @@ func TestDoctorJudgesTheGraphWithItsRecordedBuildTags(t *testing.T) {
 	}
 
 	t.Setenv("GOFLAGS", "")
-	adopted := adoptRecordedMCPSelection(mcpOptions{Root: root})
+	adopted := mcpOptions{Root: root}
+	g, _, _, err := prepareMCPGraphWithState(&adopted)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if strings.Join(adopted.Tags, ",") != "integration" {
 		t.Fatalf("MCP without --tags must adopt the graph's tags: %v", adopted.Tags)
 	}
-	if kept := adoptRecordedMCPSelection(mcpOptions{Root: root, Tags: []string{"other"}}); strings.Join(kept.Tags, ",") != "other" {
+	if kept := adoptRecordedMCPSelection(mcpOptions{Root: root, Tags: []string{"other"}}, g); strings.Join(kept.Tags, ",") != "other" {
 		t.Fatalf("explicit MCP --tags win: %v", kept.Tags)
 	}
 	t.Setenv("GOFLAGS", "-tags=other")
-	if viaFlags := adoptRecordedMCPSelection(mcpOptions{Root: root}); len(viaFlags.Tags) != 0 {
+	if viaFlags := adoptRecordedMCPSelection(mcpOptions{Root: root}, g); len(viaFlags.Tags) != 0 {
 		t.Fatalf("GOFLAGS -tags wins over recorded tags: %v", viaFlags.Tags)
 	}
 }

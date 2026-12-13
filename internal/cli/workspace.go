@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -298,12 +299,15 @@ func graphArtifactFingerprint(root string) string {
 		return ""
 	}
 	defer func() { _ = reader.Close() }()
-	data, err := reader.ReadRegularFileLimit(".gograph/graph.json", graph.MaxArtifactBytes)
+	sum := sha256.New()
+	err = reader.StreamRegularFileLimit(graphFile, graph.MaxArtifactBytes, func(r io.Reader) error {
+		_, err := io.Copy(sum, r)
+		return err
+	})
 	if err != nil {
 		return ""
 	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+	return hex.EncodeToString(sum.Sum(nil))
 }
 
 func runWorkspaceStatus(args []string) int {

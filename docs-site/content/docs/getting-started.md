@@ -25,6 +25,8 @@ brew install --cask ozgurcd/tap/gograph
 go install github.com/ozgurcd/gograph/cmd/gograph@latest
 ```
 
+For an existing Homebrew installation, run `brew update` and `brew upgrade --cask ozgurcd/tap/gograph`. Restart any running MCP servers so they pick up the new binary.
+
 Verify the installed binary and check for `PATH` shadowing:
 
 ```bash
@@ -56,6 +58,8 @@ From the root of a Go repository, choose the indexing mode suited to the task:
 ```bash
 gograph build . --precise
 ```
+
+The checkout keeps a compact JSON graph. Older indexes with the current source policy remain readable and are compacted on the next rewrite. An unchanged build leaves them alone. New shared precise graphs and cached Git revisions use gzip in the user cache. Run `gograph help caches` for paths and disk limits.
 
 ### Build Options
 

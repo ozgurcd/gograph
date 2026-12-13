@@ -168,12 +168,8 @@ func vendorDigest(absRoot string) (string, error) {
 // policy precise graph of the same source and build context as ast, and is
 // fresh against this checkout's files.
 func loadStoredGraph(store *graphstore.Store, key, absRoot string, ast *graph.Graph, config buildctx.Config) (*graph.Graph, bool) {
-	data, ok := store.Load(key)
+	stored, ok := store.Load(key)
 	if !ok {
-		return nil, false
-	}
-	var stored graph.Graph
-	if err := json.Unmarshal(data, &stored); err != nil {
 		return nil, false
 	}
 	if !stored.UsesCurrentSourcePolicy() || stored.Build == nil || !stored.Build.Complete ||
@@ -187,8 +183,8 @@ func loadStoredGraph(store *graphstore.Store, key, absRoot string, ast *graph.Gr
 	stored.Build.BuildContextFingerprint = ast.Build.BuildContextFingerprint
 	stored.Build.BuildContextInputs = ast.Build.BuildContextInputs
 	stored.Build.Selection = ast.Build.Selection
-	if search.StaleWithConfig(&stored, absRoot, config).IsStale {
+	if search.StaleWithConfig(stored, absRoot, config).IsStale {
 		return nil, false
 	}
-	return &stored, true
+	return stored, true
 }

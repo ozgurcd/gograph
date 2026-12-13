@@ -47,6 +47,7 @@ func TestBuildRepositorySSAExcludesDependencyBodies(t *testing.T) {
 		t.Fatalf("loaded %d initial packages, want 1", len(initial))
 	}
 
+	releaseDependencySyntax(initial)
 	prog := buildRepositorySSA(initial)
 	localPackage := prog.Package(initial[0].Types)
 	if localPackage == nil {
@@ -60,6 +61,9 @@ func TestBuildRepositorySSAExcludesDependencyBodies(t *testing.T) {
 	dependency := initial[0].Imports["strings"]
 	if dependency == nil || dependency.Types == nil {
 		t.Fatal("strings dependency was not loaded")
+	}
+	if dependency.Syntax != nil || dependency.TypesInfo != nil || len(dependency.GoFiles) == 0 {
+		t.Fatal("dependency should retain file metadata but release syntax and type-checking maps")
 	}
 	dependencyPackage := prog.Package(dependency.Types)
 	if dependencyPackage == nil {

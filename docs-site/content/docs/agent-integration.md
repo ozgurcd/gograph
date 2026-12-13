@@ -179,7 +179,7 @@ existing fresh successful precise artifact covering the same selected sources.
 `--tags` selects the same validated, fingerprinted Go build context as CLI
 `build`; an explicit value replaces `GOFLAGS -tags`, and startup plus every
 later MCP refresh retains it. `gograph_capabilities` reports requested and
-effective tags under `analysis_build_context`.
+effective tags under `analysis_build_context`. When neither flag supplies tags, MCP inherits the saved tags from the graph it serves on the first request. It reads that graph once.
 
 On constrained hosts, low-memory mode applies aggressive GC and phase
 reclamation to startup analysis and every later refresh without changing graph

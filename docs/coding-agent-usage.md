@@ -424,6 +424,9 @@ from an HTTP handler to a SQL call without first reading every intermediate
 file. It does not prove that the path executes at runtime.
 
 ### 9. Graph freshness check
+
+CLI and MCP stream the graph from `.gograph/graph.json`. The next rewrite compacts older JSON automatically. An unchanged build can check file digests in `.gograph/graph.meta.json` without reading the full graph. The shared precise cache accepts both new gzip entries and older JSON entries.
+
 `gograph stale` compares the selected-file inventory, effective Go build context, and SHA-256 source-content digests with the persisted graph. Use `gograph stale --tags=integration` for a graph built with that explicit selection; without the option it resolves inherited `GOFLAGS`. It detects byte edits even when mtimes are preserved, plus added, deleted, newly inactive, and newly active source files. The newest mtime remains diagnostic only. It displays the graph age, changed files, whether the build context changed, and the orthogonal `gograph.graph-state.v1` values: persisted source, current/stale freshness, complete/partial parsing, and AST/precise/fallback analysis. The same state appears as top-level `graph_state` in every successful repository graph-backed CLI JSON envelope. It uses the trusted directory from which `graph.json` was loaded—not its serialized `root` metadata—so results are identical from repository subdirectories. Agents should run this before any structural analysis.
 
 On rebuild, gograph reparses every selected file in a changed package and
@@ -614,7 +617,7 @@ func ValidateToken(token string) (bool, error) { ... }
 ### 16. Change plan generation (Safe Edits)
 While `context` is used to *understand* code, `gograph plan <symbol>` is used to *safely edit* code. It aggregates multiple primitives (`impact`, `tests`, `routes`, `sql`, `envs`) into a single actionable checklist. 
 
-Instead of an agent making 5 separate tool calls to check if a function touches SQL or breaks an HTTP route, `gograph plan` gives you everything in one shot:
+Use `gograph plan ValidateToken --with-context` or call `gograph_plan` with `{"symbol":"ValidateToken","with_context":true}` to include source, callers, callees and tests for each declaration in the reading list. A lookup can reuse lines from the same file. Later requests read source again, so you can repeat the plan after editing. Omit the flag for a shorter checklist.
 ```
 gograph plan "ValidateToken"
 ```

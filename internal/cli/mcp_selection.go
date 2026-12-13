@@ -2,8 +2,8 @@ package cli
 
 import (
 	"os"
-	"path/filepath"
 
+	"github.com/ozgurcd/gograph/internal/graph"
 	"github.com/ozgurcd/gograph/internal/search"
 )
 
@@ -12,16 +12,11 @@ import (
 // like CLI queries. Otherwise a --tags=integration graph reads as stale and
 // the server rebuilds it in the default context, dropping the tagged files.
 // Excluded directories stay an explicit startup choice.
-func adoptRecordedMCPSelection(options mcpOptions) mcpOptions {
+func adoptRecordedMCPSelection(options mcpOptions, g *graph.Graph) mcpOptions {
 	if len(options.Tags) > 0 || search.GOFLAGSSetsBuildTags(os.Getenv("GOFLAGS")) {
 		return options
 	}
-	absRoot, err := filepath.Abs(projectRoot(options.Root))
-	if err != nil {
-		return options
-	}
-	g, err := loadGraphIgnoringRev(absRoot)
-	if err != nil || g.Build == nil || g.Build.Selection == nil {
+	if g == nil || g.Build == nil || g.Build.Selection == nil {
 		return options
 	}
 	if tags := g.Build.Selection.BuildTags; len(tags) > 0 {

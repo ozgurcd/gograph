@@ -1,5 +1,58 @@
 # Release Notes
 
+## Unreleased
+
+**Smaller indexes and caches**
+
+- Builds write compact `.gograph/graph.json` with the same fields and all nine Markdown reports. Existing indexes remain readable and switch to compact JSON on the next rewrite. An unchanged build still writes nothing.
+- The freshness sidecar keeps only the path, package name and content digest for each active file. Package names let gograph recognize inactive variants without reopening the full graph.
+- New shared precise graphs use gzip. Older JSON entries remain readable and count toward the same disk limit. Replacing an entry removes its older copy. Reads enforce the artifact limit on both compressed and expanded data.
+
+**Faster builds and lower memory use**
+
+- CLI, MCP and saved baseline readers stream JSON with Go's `encoding/json/v2`. Workspace builds also stream graph fingerprints. The checkout stays in JSON for compatibility with existing readers and to preserve the distinction between empty arrays and null values.
+- Automatic refresh and publication reuse the previous graph while its file identity, size and modification time match. A concurrent replacement triggers a fresh read, even when the size and timestamp match.
+- MCP takes build tags from the graph it serves, avoiding a second full decode on the first request. Explicit tags and `GOFLAGS` still take precedence.
+- Precise builds share package loading across production and test analysis when possible. Only production packages enter production SSA. Dependency syntax and type-checking maps are released early. Low-memory mode keeps separate loads, and a failed combined load retries production independently.
+
+**Measured on the gograph repository**
+
+Both binaries indexed the same 494 Go files on macOS arm64 with Go 1.27.5. All 27 graph sections matched after excluding the generation timestamp. Timings and peak resident memory are local medians over three runs, or five for CLI queries and `stats`. Results vary by repository and host.
+
+| Measurement | v1.7.36 | Updated |
+|---|---:|---:|
+| Checkout graph | 61.68 MB | 41.06 MB |
+| Freshness sidecar | 113.1 kB | 78.5 kB |
+| Shared precise cache entry | 41.06 MB | 4.77 MB |
+| Forced precise rebuild with shared cache disabled | 2.82 s | 2.11 s |
+| Forced precise rebuild with a shared cache hit | 1.15 s | 0.93 s |
+| Unchanged precise build | 0.10 s | 0.10 s |
+| CLI symbol query | 310 ms | 270 ms |
+| Peak memory for `stats` | 174 MiB | 96 MiB |
+| MCP startup through first symbol query | 519 ms | 376 ms |
+| Peak memory through first MCP query | 245 MiB | 123 MiB |
+
+**Faster plans, reviews and revision queries**
+
+- CLI and MCP skip the fuzzy search when exact context was requested. Qualified lookups reject unrelated names before normalizing package paths. Caller and callee queries reuse source lines from the last file within each lookup. The next request reads the file again.
+- Plans and reviews deduplicate call sites once when checking environment reads across several declarations.
+- CLI revision queries use the graph that passed the freshness check. Reviews and test selection reuse the working graph when looking up deleted declarations. Revision and shared caches now use the same streaming gzip decoder with separate limits for compressed and expanded data.
+
+These additional measurements compare the compact-index build above with the same build plus the query changes. Each pair used the same precise index and working tree. Values are medians of three runs. MCP requests used an already running server. The revision was cached.
+
+| Measurement | Before query changes | After query changes |
+|---|---:|---:|
+| `plan loadGraph --with-context` | 2.43 s | 1.11 s |
+| MCP `gograph_plan` with context for `loadGraph` | 2.23 s | 0.91 s |
+| `--rev HEAD query loadGraph` | 0.79 s | 0.56 s |
+| `tests --uncommitted --format go-test --max-depth 3` | 2.12 s | 1.79 s |
+| `review --uncommitted` | 3.20 s | 2.26 s |
+| Peak memory for `review --uncommitted` | 400 MiB | 199 MiB |
+
+**Dependency update**
+
+- Updated `github.com/mark3labs/mcp-go` to v1.6.0 to address [GO-2026-6911](https://pkg.go.dev/vuln/GO-2026-6911). The gograph binary uses the server packages and does not import the affected client transport.
+
 ## v1.7.36 — 2026-12-11
 
 Changed:
