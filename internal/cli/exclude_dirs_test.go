@@ -338,7 +338,7 @@ func TestExcludeDirsRejectsIndividualFileWithoutPublishing(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, graphFile)); !os.IsNotExist(err) {
 		t.Fatalf("invalid exclusion published graph: %v", err)
 	}
-	if _, _, _, err := prepareMCPGraphWithState(mcpOptions{Root: root, ExcludeDirs: []string{"good/good.go"}}); err == nil {
+	if _, _, _, err := prepareMCPGraphWithState(&mcpOptions{Root: root, ExcludeDirs: []string{"good/good.go"}}); err == nil {
 		t.Fatal("MCP accepted a file exclusion")
 	}
 }

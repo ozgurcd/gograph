@@ -73,6 +73,46 @@ func (r *Reader) ReadRegularFileLimit(name string, maxBytes int64) ([]byte, erro
 }
 
 func (r *Reader) readRegularFile(name string, maxBytes int64) ([]byte, error) {
+	file, err := r.openRegularFile(name, maxBytes)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	input := io.Reader(file)
+	if maxBytes > 0 {
+		input = io.LimitReader(file, maxBytes+1)
+	}
+	data, err := io.ReadAll(input)
+	if err != nil {
+		return nil, fmt.Errorf("read repository file %q: %w", name, err)
+	}
+	if maxBytes > 0 && int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("%w %q: content grew beyond %d bytes while reading", ErrFileTooLarge, name, maxBytes)
+	}
+	return data, nil
+}
+
+// StreamRegularFileLimit applies the same confinement and size checks as
+// ReadRegularFileLimit without buffering the whole file. consume must read to
+// EOF on success and must not retain the reader.
+func (r *Reader) StreamRegularFileLimit(name string, maxBytes int64, consume func(io.Reader) error) error {
+	if maxBytes <= 0 {
+		return fmt.Errorf("read repository file %q: invalid byte limit %d", name, maxBytes)
+	}
+	file, err := r.openRegularFile(name, maxBytes)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	input := &io.LimitedReader{R: file, N: maxBytes + 1}
+	err = consume(input)
+	if input.N == 0 {
+		return fmt.Errorf("%w %q: content grew beyond %d bytes while reading", ErrFileTooLarge, name, maxBytes)
+	}
+	return err
+}
+
+func (r *Reader) openRegularFile(name string, maxBytes int64) (*os.File, error) {
 	if r == nil || r.root == nil {
 		return nil, errors.New("repository filesystem is closed")
 	}
@@ -109,29 +149,20 @@ func (r *Reader) readRegularFile(name string, maxBytes int64) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open repository file %q: %w", name, err)
 	}
-	defer func() { _ = file.Close() }()
 	opened, err := file.Stat()
 	if err != nil {
+		_ = file.Close()
 		return nil, fmt.Errorf("inspect opened repository file %q: %w", name, err)
 	}
 	if !opened.Mode().IsRegular() || expected == nil || !os.SameFile(expected, opened) {
+		_ = file.Close()
 		return nil, fmt.Errorf("%w %q: repository entry changed during open", ErrUnsafeSourcePath, name)
 	}
 	if maxBytes > 0 && opened.Size() > maxBytes {
+		_ = file.Close()
 		return nil, fmt.Errorf("%w %q: size %d bytes exceeds %d bytes", ErrFileTooLarge, name, opened.Size(), maxBytes)
 	}
-	input := io.Reader(file)
-	if maxBytes > 0 {
-		input = io.LimitReader(file, maxBytes+1)
-	}
-	data, err := io.ReadAll(input)
-	if err != nil {
-		return nil, fmt.Errorf("read repository file %q: %w", name, err)
-	}
-	if maxBytes > 0 && int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("%w %q: content grew beyond %d bytes while reading", ErrFileTooLarge, name, maxBytes)
-	}
-	return data, nil
+	return file, nil
 }
 
 // ValidateRegularFile verifies that name can be opened as the same regular,

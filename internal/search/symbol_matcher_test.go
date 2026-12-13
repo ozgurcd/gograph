@@ -23,6 +23,12 @@ func TestQualifiedQueryMatchesWholeIdentifiers(t *testing.T) {
 		{commandContext, "exec.CommandContext", true},
 		{method, "p.Store", true},
 		{method, "p.Stor", false},
+		{method, " ./example.com/p::(*Store).Save ", true},
+		{method, "example.com/p.Store::Save", true},
+		{method, "example.com/p.Store.Sav", false},
+		{method, "example.com/p.Store.save", false},
+		{command, "os/exec.Command", true},
+		{commandContext, "os/exec.Command", false},
 	} {
 		if got := MatchSymbol(testCase.symbol, testCase.query); got != testCase.want {
 			t.Errorf("MatchSymbol(%s, %q) = %v, want %v", testCase.symbol.ID, testCase.query, got, testCase.want)

@@ -2,6 +2,7 @@ package sourcefs
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -119,6 +120,22 @@ func TestReaderReadRegularFileLimitRejectsOversizedFileBeforeReading(t *testing.
 	}
 	if _, err := reader.ReadRegularFileLimit("artifact.json", 0); err == nil {
 		t.Fatal("zero read limit unexpectedly accepted")
+	}
+	read := func(input io.Reader) error {
+		_, err := io.Copy(io.Discard, input)
+		return err
+	}
+	if err := reader.StreamRegularFileLimit("artifact.json", 9, read); !errors.Is(err, ErrFileTooLarge) {
+		t.Fatalf("oversized stream error = %v", err)
+	}
+	err = reader.StreamRegularFileLimit("artifact.json", 10, func(input io.Reader) error {
+		if err := os.Truncate(path, 11); err != nil {
+			return err
+		}
+		return read(input)
+	})
+	if !errors.Is(err, ErrFileTooLarge) {
+		t.Fatalf("growth during streaming error = %v", err)
 	}
 }
 

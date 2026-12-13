@@ -5,13 +5,9 @@ import (
 	"compress/gzip"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
-
-	"github.com/ozgurcd/gograph/internal/graph"
-	"github.com/ozgurcd/gograph/internal/sourcefs"
 )
 
 // compressedGraphFile is where a --rev tree keeps its graph. Revision graphs
@@ -63,26 +59,4 @@ func compressRevisionGraph(root string) error {
 	// it can never match, so it goes too.
 	_ = os.Remove(filepath.Join(root, filepath.FromSlash(graphMetaFile)))
 	return os.Remove(plain)
-}
-
-// readCompressedGraph reads graph.json.gz through the confined reader and
-// returns the decompressed JSON, refusing more than graph.MaxArtifactBytes.
-func readCompressedGraph(reader *sourcefs.Reader) ([]byte, error) {
-	packed, err := reader.ReadRegularFileLimit(compressedGraphFile, graph.MaxArtifactBytes)
-	if err != nil {
-		return nil, err
-	}
-	unpacked, err := gzip.NewReader(bytes.NewReader(packed))
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", compressedGraphFile, err)
-	}
-	defer func() { _ = unpacked.Close() }()
-	data, err := io.ReadAll(io.LimitReader(unpacked, graph.MaxArtifactBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", compressedGraphFile, err)
-	}
-	if int64(len(data)) > graph.MaxArtifactBytes {
-		return nil, fmt.Errorf("%s holds more than %d bytes", compressedGraphFile, graph.MaxArtifactBytes)
-	}
-	return data, nil
 }

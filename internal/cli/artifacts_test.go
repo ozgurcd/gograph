@@ -468,6 +468,42 @@ func TestPublishGraphArtifactsRejectsLinkedArtifactLock(t *testing.T) {
 	}
 }
 
+func TestGraphSnapshotReuseTracksReplacement(t *testing.T) {
+	root := writeTestModule(t)
+	g := buildTestGraph(t, root)
+	if _, err := publishGraphArtifacts(root, g, manualArtifactPublication); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := graphSnapshot{}.current(root)
+	if snapshot.g == nil || snapshot.current(root).g != snapshot.g {
+		t.Fatal("an unchanged graph should reuse the decoded snapshot")
+	}
+	path := filepath.Join(root, graphFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, data, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(tmp, snapshot.info.ModTime(), snapshot.info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+	if next := snapshot.current(root); next.g == nil || next.g == snapshot.g {
+		t.Fatal("a same-size replacement with the same timestamp must reload")
+	}
+	if err := os.WriteFile(path, append(data, '{', '}'), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadGraph(root); err == nil {
+		t.Fatal("streaming accepted trailing JSON after a valid graph")
+	}
+}
+
 func TestRenderGraphArtifactsKeepsGraphJSONLast(t *testing.T) {
 	payloads, err := renderGraphArtifacts(&graph.Graph{Version: graph.Version})
 	if err != nil {
@@ -478,6 +514,9 @@ func TestRenderGraphArtifactsKeepsGraphJSONLast(t *testing.T) {
 	}
 	if got := payloads[len(payloads)-1].relPath; got != graphFile {
 		t.Fatalf("last artifact = %q, want %q", got, graphFile)
+	}
+	if bytes.ContainsRune(payloads[len(payloads)-1].data, '\n') {
+		t.Fatal("graph.json should be compact")
 	}
 }
 

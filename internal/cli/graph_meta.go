@@ -25,11 +25,18 @@ type graphMeta struct {
 	GraphSize    int64                `json:"graph_size"`
 	GraphModTime int64                `json:"graph_mod_time_unix_nano"`
 	GeneratedAt  time.Time            `json:"generated_at"`
-	Files        []graph.FileNode     `json:"files"`
+	Files        []fileDigest         `json:"files"`
 	Build        *graph.BuildMetadata `json:"build"`
 	// Inactive carries the inactive files' paths and digests (no symbols),
 	// enough for the freshness check.
 	Inactive []graph.InactiveFile `json:"inactive_files,omitempty"`
+}
+
+// Keep the graph's field names so old and new sidecars are interchangeable.
+type fileDigest struct {
+	Path          string `json:"path"`
+	PackageName   string `json:"package_name"` // identifies inactive variants in this directory
+	ContentDigest string `json:"content_digest"`
 }
 
 // inactiveDigestsOnly copies files without their symbols.
@@ -52,9 +59,13 @@ func writeGraphMeta(absRoot string, g *graph.Graph) {
 		_ = os.Remove(metaPath)
 		return
 	}
+	files := make([]fileDigest, len(g.Files))
+	for i, file := range g.Files {
+		files[i] = fileDigest{Path: file.Path, PackageName: file.PackageName, ContentDigest: file.ContentDigest}
+	}
 	data, err := json.Marshal(graphMeta{
 		GraphSize: info.Size(), GraphModTime: info.ModTime().UnixNano(),
-		GeneratedAt: g.GeneratedAt, Files: g.Files, Build: g.Build,
+		GeneratedAt: g.GeneratedAt, Files: files, Build: g.Build,
 		Inactive: inactiveDigestsOnly(g.InactiveFiles),
 	})
 	if err != nil {
@@ -93,7 +104,11 @@ func loadGraphMeta(absRoot string) *graph.Graph {
 	if err != nil || !info.Mode().IsRegular() || info.Size() != meta.GraphSize || info.ModTime().UnixNano() != meta.GraphModTime {
 		return nil
 	}
-	g := &graph.Graph{Root: absRoot, GeneratedAt: meta.GeneratedAt, Files: meta.Files, Build: meta.Build, InactiveFiles: meta.Inactive}
+	files := make([]graph.FileNode, len(meta.Files))
+	for i, file := range meta.Files {
+		files[i] = graph.FileNode{Path: file.Path, PackageName: file.PackageName, ContentDigest: file.ContentDigest}
+	}
+	g := &graph.Graph{Root: absRoot, GeneratedAt: meta.GeneratedAt, Files: files, Build: meta.Build, InactiveFiles: meta.Inactive}
 	if !g.UsesCurrentSourcePolicy() {
 		return nil
 	}

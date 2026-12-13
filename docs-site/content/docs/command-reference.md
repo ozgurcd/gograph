@@ -112,7 +112,7 @@ this masking. Pass the same exclusion to MCP startup and restart the server.
 ```bash
 gograph build [path] [--precise] [--strict] [--tags=integration[,tag...]] [--exclude-dirs=dir1,dir2] [--memory-mode=low] [--max-memory=1GiB]
 ```
-Walks and parses a Go repository. Generates the structured graph at `.gograph/graph.json` and nine targeted Markdown reports in `.gograph/`.
+Walks and parses a Go repository. Writes compact JSON to `.gograph/graph.json` and nine Markdown reports to `.gograph/`. Existing indented indexes remain readable.
 Adds `.gograph/` to the Git repository root `.gitignore` when available; outside Git, falls back to the build target `.gitignore`.
 The update accepts only an absent or regular `.gitignore`; a symlink or special
 file is refused without modifying its target.
@@ -133,10 +133,14 @@ selected sources instead of publishing a downgrade.
 
 A build of an unchanged checkout writes nothing (`--force` rebuilds and
 rewrites): it reads `.gograph/graph.meta.json`, a sidecar holding the build
-metadata and file digests of the published `graph.json`, and stops when the
+metadata plus each active file’s path, package name and digest, and stops when the
 source, build context and requested precision match and every report exists.
 The sidecar is used only for the `graph.json` whose size and modification time
 it records; otherwise the decision decodes `graph.json`.
+
+A precise build can reuse a complete graph for the same selected source and build context across worktrees and clones. New entries use gzip. Older JSON entries remain readable and count toward the same `GOGRAPH_CACHE_MAX` limit. Run `gograph help caches` for eligibility rules and paths.
+
+On a cache miss, production and test analysis share package loading when possible. Only production packages enter production SSA. Low-memory mode loads them separately to release production data before test analysis.
 
 Every successfully parsed file stores a SHA-256 digest. A later build reparses
 all selected files in each changed package directory and reuses parser-owned

@@ -75,9 +75,11 @@ func NewContextPayload(symbol string, result *ContextResult) ContextPayload {
 // a lightweight architectural role. Returns nil if no symbol matches.
 // rootDir is the repository root for source extraction (pass "." for cwd).
 func Context(g *graph.Graph, rootDir, term string, exactMatch bool) *ContextResult {
-	node := Node(g, term)
+	var node []Result
 	if exactMatch {
 		node = exactContextNodes(g, term)
+	} else {
+		node = Node(g, term)
 	}
 	if len(node) == 0 {
 		return nil

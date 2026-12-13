@@ -67,6 +67,26 @@ func publishGraphArtifactsWithFreshness(root string, candidate *graph.Graph, mod
 }
 
 func publishGraphArtifactsWithFreshnessContext(parent context.Context, root string, candidate *graph.Graph, mode artifactPublicationMode, freshness func(*graph.Graph, string) search.StaleResult) (result graphPublication, err error) {
+	return publishWithPrevious(parent, root, candidate, mode, freshness, graphSnapshot{})
+}
+
+// A query, its automatic rebuild and publication can share one decoded graph.
+// Observe file identity before reading so a concurrent rename invalidates reuse.
+type graphSnapshot struct {
+	g    *graph.Graph
+	info os.FileInfo
+}
+
+func (s graphSnapshot) current(root string) graphSnapshot {
+	info := graphArtifactInfo(filepath.Join(root, graphFile))
+	if s.g != nil && s.g.Root == root && info != nil && !graphArtifactChanged(s.info, info) {
+		return s
+	}
+	g, _ := loadGraph(root)
+	return graphSnapshot{g: g, info: info}
+}
+
+func publishWithPrevious(parent context.Context, root string, candidate *graph.Graph, mode artifactPublicationMode, freshness func(*graph.Graph, string) search.StaleResult, snapshot graphSnapshot) (result graphPublication, err error) {
 	if err := parent.Err(); err != nil {
 		return graphPublication{}, err
 	}
@@ -114,10 +134,8 @@ func publishGraphArtifactsWithFreshnessContext(parent context.Context, root stri
 			candidate.Build.EffectivePrecision() == graph.PrecisionFallback
 		return keepForRefresh || keepPreciseAfterFailedManualRetry
 	}
-	previous, loadErr := loadGraph(absRoot)
-	if loadErr != nil {
-		previous = nil
-	}
+	snapshot = snapshot.current(absRoot)
+	previous := snapshot.g
 	if keepPrevious(previous) {
 		return graphPublication{Graph: previous}, nil
 	}
@@ -159,10 +177,9 @@ func publishGraphArtifactsWithFreshnessContext(parent context.Context, root stri
 	if stale := freshness(candidate, absRoot); stale.IsStale {
 		return graphPublication{}, fmt.Errorf("source changed while staging graph artifacts (%d freshness changes)", stale.ChangeCount())
 	}
-	// Another publisher may have committed while this one rendered. The meta
-	// sidecar says so cheaply; only then is the published graph read again
-	// and the keep-or-replace decision repeated.
-	if publishedGraphChanged(absRoot, previous) {
+	// Recheck after taking the lock, including same-size replacements with
+	// identical timestamps. Only a concurrent change requires another decode.
+	if graphArtifactChanged(snapshot.info, graphArtifactInfo(filepath.Join(absRoot, graphFile))) {
 		current, currentErr := loadGraph(absRoot)
 		if currentErr != nil {
 			current = nil
@@ -283,7 +300,7 @@ func graphPrecisionRank(g *graph.Graph) int {
 }
 
 func renderGraphArtifacts(g *graph.Graph) ([]artifactPayload, error) {
-	graphJSON, err := json.MarshalIndent(g, "", "  ")
+	graphJSON, err := json.Marshal(g)
 	if err != nil {
 		return nil, fmt.Errorf("encoding graph.json: %w", err)
 	}
@@ -385,17 +402,4 @@ func writeJSON(path string, v any) error {
 		return err
 	}
 	return syncDirectory(filepath.Dir(path))
-}
-
-// publishedGraphChanged reports whether the graph published at absRoot is no
-// longer the one read as previous (nil when there was none), judged by the
-// meta sidecar's generation time; a missing or unreadable sidecar counts as
-// changed whenever a graph exists, so the caller reads it again.
-func publishedGraphChanged(absRoot string, previous *graph.Graph) bool {
-	meta := loadGraphMeta(absRoot)
-	if meta == nil {
-		_, err := os.Lstat(filepath.Join(absRoot, graphFile))
-		return err == nil || previous != nil
-	}
-	return previous == nil || !meta.GeneratedAt.Equal(previous.GeneratedAt)
 }

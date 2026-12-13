@@ -272,23 +272,34 @@ func exactCaseSymbolMatch(s graph.SymbolNode, query string) bool {
 	return q == receiver+"."+s.Name || q == s.PackageName+"."+receiver+"."+s.Name
 }
 
+// Keep only the last file, scoped to one query. Calls in a file are
+// usually adjacent, even when their source lines are out of order.
+type callSiteSource struct {
+	reader *sourcefs.Reader
+	file   string
+	lines  []string
+}
+
 // callSiteSnippet enriches a structural call edge with its source line when
 // the graph path can be read safely on the current host. Source text is
 // optional presentation data: an unreadable, unsafe, or foreign-separator path
 // must never suppress an otherwise valid caller/callee result.
-func callSiteSnippet(reader *sourcefs.Reader, file string, line int) string {
-	if reader == nil || line <= 0 {
+func (src *callSiteSource) callSiteSnippet(file string, line int) string {
+	if src.reader == nil || line <= 0 {
 		return ""
 	}
-	data, err := reader.ReadFile(file)
-	if err != nil {
+	if src.file != file {
+		data, err := src.reader.ReadFile(file)
+		if err != nil {
+			return ""
+		}
+		src.file = file
+		src.lines = strings.Split(string(data), "\n")
+	}
+	if line > len(src.lines) {
 		return ""
 	}
-	lines := strings.Split(string(data), "\n")
-	if line > len(lines) {
-		return ""
-	}
-	return strings.TrimSpace(lines[line-1])
+	return strings.TrimSpace(src.lines[line-1])
 }
 
 // Callers returns functions/methods that contain a call expression matching name.
@@ -307,9 +318,11 @@ func Callers(g *graph.Graph, name string, includeTests bool, exactMatch bool) []
 	if sourceReader != nil {
 		defer func() { _ = sourceReader.Close() }()
 	}
+	src := callSiteSource{reader: sourceReader}
 	resolvedTargets, interfaceMethodQuery := resolvedCallTargetIDs(g, name)
-	callerSymbols := make(map[string]graph.SymbolNode)
-	for _, s := range g.Symbols {
+	callerSymbols := make(map[string]*graph.SymbolNode, len(g.Symbols))
+	for i := range g.Symbols {
+		s := &g.Symbols[i]
 		callerSymbols[s.ID] = s
 	}
 
@@ -355,7 +368,7 @@ func Callers(g *graph.Graph, name string, includeTests bool, exactMatch bool) []
 				file, line = sym.File, sym.Line
 			}
 
-			snippet := callSiteSnippet(sourceReader, c.File, c.Line)
+			snippet := src.callSiteSnippet(c.File, c.Line)
 
 			detail := fmt.Sprintf("calls %s", c.CalleeRaw)
 			if snippet != "" {
@@ -389,6 +402,7 @@ func Callees(g *graph.Graph, name string, includeTests bool, exactMatch bool) []
 	if sourceReader != nil {
 		defer func() { _ = sourceReader.Close() }()
 	}
+	src := callSiteSource{reader: sourceReader}
 	nl := strings.ToLower(name)
 	fqQuery := isFullyQualifiedID(name)
 	matchedIDs := make(map[string]bool)
@@ -442,7 +456,7 @@ func Callees(g *graph.Graph, name string, includeTests bool, exactMatch bool) []
 				continue
 			}
 			seen[key] = true
-			snippet := callSiteSnippet(sourceReader, c.File, c.Line)
+			snippet := src.callSiteSnippet(c.File, c.Line)
 
 			detail := fmt.Sprintf("called by %s", c.CallerName)
 			if snippet != "" {

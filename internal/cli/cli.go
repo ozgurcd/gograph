@@ -3,11 +3,11 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"go/build"
 	"go/token"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -540,6 +540,7 @@ need an index:
                              soft Go runtime memory target; may use more GC CPU and is not a hard RSS cap
 
 After build: graph.json + Markdown reports are written to .gograph/.
+The checkout uses compact JSON. New shared precise cache entries use gzip.
 The .gograph/ ignore entry is appended to the Git repository root .gitignore
 when available; outside Git, the build target .gitignore is used.
 If no Go files are found, or none can be parsed, build exits before replacing artifacts.
@@ -1160,6 +1161,10 @@ func projectRoot(path string) string {
 }
 
 func runBuild(args []string) int {
+	return runBuildWithPrevious(args, graphSnapshot{})
+}
+
+func runBuildWithPrevious(args []string, snapshot graphSnapshot) int {
 	options, err := parseBuildArgs(args)
 	if err != nil {
 		return failCommandf("build", "invalid build arguments: %v", err)
@@ -1207,7 +1212,8 @@ func runBuild(args []string) int {
 			return 0
 		}
 	}
-	previous, _ := loadGraph(absRoot)
+	snapshot = snapshot.current(absRoot)
+	previous := snapshot.g
 	if waitedForBuild && configErr == nil && previous != nil &&
 		concurrentBuildFits(previous, options.Precise, search.StaleWithConfig(previous, absRoot, buildConfig).IsStale) {
 		fmt.Printf("  reused the graph the concurrent build just published: %s\n", filepath.Join(absRoot, graphFile))
@@ -1255,9 +1261,9 @@ func runBuild(args []string) int {
 	}
 
 	jsonPath := filepath.Join(absRoot, graphFile)
-	publication, err := publishGraphArtifactsWithFreshness(absRoot, g, manualArtifactPublication, func(candidate *graph.Graph, root string) search.StaleResult {
+	publication, err := publishWithPrevious(context.Background(), absRoot, g, manualArtifactPublication, func(candidate *graph.Graph, root string) search.StaleResult {
 		return search.StaleWithConfig(candidate, root, buildConfig)
-	})
+	}, snapshot)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error publishing graph artifacts: %v\n", err)
 		return 1
@@ -2793,10 +2799,7 @@ func runTestSelectionForChanges(g *graph.Graph, uncommitted bool, sinceRef, pack
 		if input.Change == string(search.ChangeDeleted) && !strings.HasSuffix(input.File, "_test.go") {
 			// The current graph no longer holds a deleted declaration; read
 			// its former callers from the compared revision's graph.
-			root, err := revisionRoot(graphRoot(g), ref)
-			if err == nil {
-				base, err = loadGraphIgnoringRev(root)
-			}
+			base, err = loadRevisionGraph(graphRoot(g), ref, g)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "gograph tests: the graph of %s is unavailable (%v); tests of deleted declarations are not selected\n", ref, err)
 				base = nil
@@ -3506,11 +3509,11 @@ func parseMCPArgs(args []string) (mcpOptions, error) {
 }
 
 func prepareMCPGraph(options mcpOptions) (*graph.Graph, string, error) {
-	g, root, _, err := prepareMCPGraphWithState(options)
+	g, root, _, err := prepareMCPGraphWithState(&options)
 	return g, root, err
 }
 
-func prepareMCPGraphWithState(options mcpOptions) (*graph.Graph, string, graphstate.State, error) {
+func prepareMCPGraphWithState(options *mcpOptions) (*graph.Graph, string, graphstate.State, error) {
 	absRoot, err := filepath.Abs(projectRoot(options.Root))
 	if err != nil {
 		return nil, "", graphstate.State{}, fmt.Errorf("resolving path: %w", err)
@@ -3523,7 +3526,10 @@ func prepareMCPGraphWithState(options mcpOptions) (*graph.Graph, string, graphst
 	refresh := graphstate.Refresh{Policy: "automatic", Attempted: false, Outcome: "not_attempted"}
 	persistence := graphstate.Persistence{Requested: options.PersistRefresh, Outcome: "persisted"}
 	g, err := loadGraph(absRoot)
-	if err != nil {
+	if err == nil {
+		// Use the very same snapshot for tag selection, freshness and serving.
+		*options = adoptRecordedMCPSelection(*options, g)
+	} else {
 		// Graph does not exist yet — build it automatically so Claude Desktop
 		// works without requiring a manual "gograph build ." step first.
 		fmt.Fprintf(os.Stderr, "graph unavailable or rebuild required, building automatically for %s...\n", absRoot)
@@ -3620,10 +3626,7 @@ func runMCP(args []string) int {
 // newMCPScopeHandlers loads or builds the graph for options.Root and returns a
 // complete single-graph tool set bound to that checkout.
 func newMCPScopeHandlers(options mcpOptions, controller *memorylimit.Controller) (mcp.ScopeHandlers, error) {
-	// Adopted tags are the selection every MCP freshness check and refresh
-	// uses, so they are reported (and applied) as the requested tags.
-	options = adoptRecordedMCPSelection(options)
-	g, absRoot, initialState, err := prepareMCPGraphWithState(options)
+	g, absRoot, initialState, err := prepareMCPGraphWithState(&options)
 	if err != nil {
 		return nil, fmt.Errorf("preparing MCP graph: %w", err)
 	}
@@ -3685,18 +3688,21 @@ func loadGraph(root string) (*graph.Graph, error) {
 		if err != nil {
 			return nil, fmt.Errorf("resolving path: %w", err)
 		}
-		revRoot, err := revisionRoot(absRoot, queryRev)
+		revision, err := loadRevisionGraph(absRoot, queryRev, nil)
 		if err != nil {
 			return nil, fmt.Errorf("--rev %s: %w", queryRev, err)
 		}
-		root = revRoot
-		return loadGraphIgnoringRev(root)
+		return revision, nil
+	}
+	var info os.FileInfo
+	if autoRefresh.enabled && !autoRefresh.done {
+		info = graphArtifactInfo(filepath.Join(root, graphFile))
 	}
 	g, err := loadGraphIgnoringRev(root)
 	if err != nil {
 		return nil, err
 	}
-	return refreshStaleLoadedGraph(g), nil
+	return refreshStaleLoadedGraph(g, info), nil
 }
 
 // loadGraphIgnoringRev loads the persisted graph of root without applying --rev.
@@ -3711,24 +3717,31 @@ func loadGraphIgnoringRev(root string) (*graph.Graph, error) {
 		return nil, fmt.Errorf("cannot open repository root %s: %w", absRoot, err)
 	}
 	defer func() { _ = reader.Close() }()
-	data, err := reader.ReadRegularFileLimit(graphFile, graph.MaxArtifactBytes)
+	var g graph.Graph
+	var parseErr error
+	decode := func(input io.Reader) error {
+		// Only filesystem errors should wait for a concurrent build.
+		parseErr = g.Decode(input)
+		return nil
+	}
+	err = reader.StreamRegularFileLimit(graphFile, graph.MaxArtifactBytes, decode)
 	if err != nil && waitForRunningBuild(absRoot) {
-		data, err = reader.ReadRegularFileLimit(graphFile, graph.MaxArtifactBytes)
+		g = graph.Graph{}
+		err = reader.StreamRegularFileLimit(graphFile, graph.MaxArtifactBytes, decode)
 	}
 	if err != nil && errors.Is(err, fs.ErrNotExist) {
 		// A --rev tree keeps its graph compressed.
-		if packed, packedErr := readCompressedGraph(reader); packedErr == nil {
-			data, err = packed, nil
+		if packedErr := reader.StreamRegularFileLimit(compressedGraphFile, graph.MaxArtifactBytes, g.DecodeGzip); packedErr == nil {
+			err = nil
 		} else if !errors.Is(packedErr, fs.ErrNotExist) {
-			err = packedErr
+			err = fmt.Errorf("read %s: %w", compressedGraphFile, packedErr)
 		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("cannot read %s — run `gograph build` first: %w", jsonPath, err)
 	}
-	var g graph.Graph
-	if err := json.Unmarshal(data, &g); err != nil {
-		return nil, fmt.Errorf("parsing graph.json: %w", err)
+	if parseErr != nil {
+		return nil, fmt.Errorf("parsing graph.json: %w", parseErr)
 	}
 	if !g.UsesCurrentSourcePolicy() {
 		return nil, fmt.Errorf("graph.json has a missing or unsupported repository source policy — run `gograph build` to rebuild it safely")
@@ -4221,7 +4234,7 @@ INDEXING
                              package bodies, without dependency-body call graphs. If enrichment fails, warns,
                              publishes the AST graph and records precise_fallback, unless
                              a fresh precise artifact from the same sources is retained.
-                             Test packages are resolved separately; broken tests record
+                             Test resolution stays independent. Broken tests record
                              typed_partial without downgrading production precision.
                              Typed-only test targets are recomputed during reuse.
                              --strict requires --precise and exits non-zero when
@@ -4241,9 +4254,9 @@ INDEXING
                              sources, go.mod ignore paths, AI worktrees, and Git-ignored
                              paths are automatically skipped. The path resolves to its
                              project root (nearest .git or go.mod).
-                             A --precise graph is shared by every worktree or clone with
-                             the same source and tags; one build runs per checkout and
-                             others wait. Details: gograph help caches
+                             One build runs per checkout. Indexes use compact JSON.
+                             Worktrees and clones with the same source and tags share
+                             gzip caches for --precise. See gograph help caches.
   stale [--tags=<tag[,tag...]>] [--exclude-dirs=<dir1,dir2>]
                              Check selected files, build context, and content digests.
                              Exit 0 when current, 2 when stale, and 1 on error;
@@ -7331,11 +7344,7 @@ func runReview(args []string) int {
 		loadBase := func(_ context.Context, ref string) (*graph.Graph, error) {
 			// Deleted declarations' former callers live in the compared
 			// revision's graph (a cached --rev tree).
-			root, err := revisionRoot(graphRoot(g), ref)
-			if err != nil {
-				return nil, err
-			}
-			return loadGraphIgnoringRev(root)
+			return loadRevisionGraph(graphRoot(g), ref, g)
 		}
 		report, reviewErr := search.ReviewSinceWithBaseContext(context.Background(), g, ref, title, loadBase)
 		if reviewErr != nil {

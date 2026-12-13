@@ -1,6 +1,9 @@
 package search_test
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -148,6 +151,37 @@ func TestCallers(t *testing.T) {
 	}
 	if resultsNoTests[0].Name != "(*AuthService).IssueToken" {
 		t.Errorf("expected IssueToken as caller, got %q", resultsNoTests[0].Name)
+	}
+}
+
+func TestCalleeSnippetsFollowFileAndQuery(t *testing.T) {
+	g := &graph.Graph{
+		Root:    t.TempDir(),
+		Symbols: []graph.SymbolNode{{ID: "p::F", Name: "F", Kind: graph.KindFunction}},
+	}
+	for _, site := range []struct {
+		file string
+		line int
+	}{{"a.go", 2}, {"a.go", 1}, {"b.go", 1}, {"a.go", 3}} {
+		g.Calls = append(g.Calls, graph.CallEdge{File: site.file, Line: site.line, CallerSymbolID: "p::F", CallerName: "F", CalleeRaw: "G"})
+	}
+	for _, version := range []string{"first", "second"} {
+		for file, body := range map[string]string{"a.go": "one\ntwo\nthree", "b.go": "other"} {
+			if err := os.WriteFile(filepath.Join(g.Root, file), []byte(version+body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := map[string][]string{"a.go": {version + "one", "two", "three"}, "b.go": {version + "other"}}
+		results := search.Callees(g, "F", true, true)
+		if len(results) != len(g.Calls) {
+			t.Fatalf("got %d call sites, want %d", len(results), len(g.Calls))
+		}
+		for _, result := range results {
+			line := want[result.File][result.Line-1]
+			if !strings.Contains(result.Detail, line) {
+				t.Errorf("%s:%d got %q, want line %q", result.File, result.Line, result.Detail, line)
+			}
+		}
 	}
 }
 

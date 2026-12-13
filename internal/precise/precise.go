@@ -99,7 +99,14 @@ func enrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config, op
 		return fmt.Errorf("prepare precise source policy: %w", err)
 	}
 	defer cleanup()
-	if err := enrichProductionWithConfig(options.Context, absRoot, analysisRoot, g, config, flags, links); err != nil {
+	if err := scanner.ValidateMaskedSourceLinks(absRoot, links); err != nil {
+		return fmt.Errorf("refusing precise analysis of unsafe repository or Go tool input: %w", err)
+	}
+	initial, tests, err := loadPrecisePackages(options, analysisRoot, g, config, flags)
+	if err != nil {
+		return err
+	}
+	if err := enrichProductionWithConfig(options.Context, absRoot, analysisRoot, g, initial, links); err != nil {
 		return err
 	}
 	// The production package/type/SSA graph is now out of scope. In low-memory
@@ -109,14 +116,11 @@ func enrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config, op
 		debug.FreeOSMemory()
 	}
 
-	// Test packages are loaded separately so their type errors cannot weaken
-	// production precision. Successful test packages still contribute exact
-	// selector identities and bounded CHA-possible interface/method-value
-	// targets to TestEdges and their corresponding call edges.
+	// Test errors affect only the test resolution status.
 	if err := options.Context.Err(); err != nil {
 		return err
 	}
-	testResolution, testResolutionErr := enrichTypedTestCalls(options.Context, analysisRoot, g, config, flags)
+	testResolution, testResolutionErr := enrichTypedTestCalls(options.Context, analysisRoot, g, config, flags, tests)
 	if err := options.Context.Err(); err != nil {
 		return err
 	}
@@ -142,41 +146,85 @@ func preciseAnalysisRoot(absRoot string, config buildctx.Config) string {
 	return analysisRoot
 }
 
-func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot string, g *graph.Graph, config buildctx.Config, flags, links []string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := scanner.ValidateMaskedSourceLinks(absRoot, links); err != nil {
-		return fmt.Errorf("refusing precise analysis of unsafe repository or Go tool input: %w", err)
-	}
+// A test load also returns the ordinary production packages. Share their
+// imports and type information but never feed test variants to production SSA.
+// Low-memory mode keeps the two phases separate to bound their live heaps.
+func loadPrecisePackages(options Options, analysisRoot string, g *graph.Graph, config buildctx.Config, flags []string) ([]*packages.Package, []*packages.Package, error) {
 	cfg := &packages.Config{
-		Context: ctx,
+		Context: options.Context,
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
 			packages.NeedImports | packages.NeedDeps | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedSyntax |
-			packages.NeedModule,
+			packages.NeedModule | packages.NeedForTest,
 		Dir:        analysisRoot,
 		Env:        config.Environment(),
 		BuildFlags: flags,
+		Tests:      !options.LowMemory,
 	}
 
 	patterns, err := packagePatterns(g, config)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	initial, err := packages.Load(cfg, patterns...)
+	checkProduction := func(pkgs []*packages.Package) error {
+		if err := packageLoadErrorIn(pkgs, analysisRoot, cfg.Env); err != nil {
+			return err
+		}
+		return validatePackageCoverage(analysisRoot, pkgs, g)
+	}
+	if cfg.Tests {
+		loaded, err := packages.Load(cfg, patterns...)
+		if options.Context.Err() != nil {
+			return nil, nil, options.Context.Err()
+		}
+		var production []*packages.Package
+		for _, pkg := range loaded {
+			if pkg.ForTest != "" || pkg.Name == "main" && strings.HasSuffix(pkg.PkgPath, ".test") {
+				continue
+			}
+			production = append(production, pkg)
+		}
+		// If a test import or a driver interfered with production loading,
+		// retry without tests so production diagnostics stay independent.
+		if err == nil && checkProduction(production) == nil {
+			releaseDependencySyntax(loaded)
+			return production, loaded, nil
+		}
+		cfg.Tests = false
+	}
+	loaded, err := packages.Load(cfg, patterns...)
+	if options.Context.Err() != nil {
+		return nil, nil, options.Context.Err()
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("packages.Load failed: %w", err)
+	}
+	if err := checkProduction(loaded); err != nil {
+		return nil, nil, err
+	}
+	releaseDependencySyntax(loaded)
+	return loaded, nil, nil
+}
+
+// Imported packages still need their types, errors and file lists for SSA
+// stubs, diagnostics and source checks. Only selected packages need bodies.
+func releaseDependencySyntax(roots []*packages.Package) {
+	selected := make(map[*packages.Package]bool, len(roots))
+	for _, pkg := range roots {
+		selected[pkg] = true
+	}
+	packages.Visit(roots, nil, func(pkg *packages.Package) {
+		if !selected[pkg] {
+			pkg.Syntax = nil
+			pkg.TypesInfo = nil
+		}
+	})
+}
+
+func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot string, g *graph.Graph, initial []*packages.Package, links []string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err != nil {
-		return fmt.Errorf("packages.Load failed: %w", err)
-	}
-	if err := packageLoadErrorIn(initial, analysisRoot, cfg.Env); err != nil {
-		return err
-	}
 	if err := validateLoadedSourcePaths(analysisRoot, initial); err != nil {
-		return err
-	}
-	if err := validatePackageCoverage(analysisRoot, initial, g); err != nil {
 		return err
 	}
 	enrichPackageFacts(initial, g)

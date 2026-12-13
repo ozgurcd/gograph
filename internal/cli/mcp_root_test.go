@@ -65,7 +65,7 @@ func TestExplicitSubdirectoryPathsUseTheProjectRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, absRoot, _, err := prepareMCPGraphWithState(options)
+	_, absRoot, _, err := prepareMCPGraphWithState(&options)
 	if err != nil {
 		t.Fatalf("prepare MCP graph: %v", err)
 	}

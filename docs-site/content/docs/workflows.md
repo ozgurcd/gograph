@@ -57,7 +57,7 @@ more specific focused query. `explore` does not replace the required plan step.
    ```bash
    gograph plan <symbol>
    ```
-   This automatically checks for callers, associated tests, and risk profiles (e.g. database transactions or env reads).
+   This checks callers, associated tests, SQL usage and environment reads. To include context for every declaration in the reading list, use `gograph plan <symbol> --with-context` or set `with_context` to `true` in `gograph_plan`. You can then skip the separate context request for those declarations.
 2. **Extract Symbol Context**:
    ```bash
    gograph context <symbol>

@@ -125,10 +125,18 @@ func packagePathSymbolMatch(s graph.SymbolNode, query string) bool {
 	if !ok {
 		return false
 	}
+	query = strings.TrimSpace(query)
+	// All three spellings end in the same member. Reject unrelated
+	// identifiers before building normalized paths for every candidate.
+	// Receiver punctuation can disappear even inside a query's last word.
+	tail := member[strings.LastIndexAny(member, "./:()*")+1:]
+	if !strings.HasSuffix(query, tail) && !strings.ContainsAny(query, "()*") {
+		return false
+	}
 	normalize := func(value string) string {
 		return strings.Replace(receiverNormalizer.Replace(value), "::", ".", 1)
 	}
-	q := normalize(strings.TrimPrefix(strings.TrimSpace(query), "./"))
+	q := normalize(strings.TrimPrefix(query, "./"))
 	full := normalize(pkg + "." + member)
 	if q == full || strings.HasSuffix(full, "/"+q) {
 		return true

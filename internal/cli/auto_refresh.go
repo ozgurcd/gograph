@@ -68,7 +68,7 @@ func reportAutoRefresh(message string) {
 // is current, its build context changed (other tags or GOOS), another
 // caller's session refuses writes, or the rebuild fails. A graph that is
 // still stale afterwards keeps the usual stale warning.
-func refreshStaleLoadedGraph(g *graph.Graph) *graph.Graph {
+func refreshStaleLoadedGraph(g *graph.Graph, info os.FileInfo) *graph.Graph {
 	if !autoRefresh.enabled || autoRefresh.done || g == nil || queryRev != "" {
 		return g
 	}
@@ -82,7 +82,7 @@ func refreshStaleLoadedGraph(g *graph.Graph) *graph.Graph {
 		return g
 	}
 	lastBuildReusedGraph = false
-	if code := runQuietBuild(autoRefreshBuildArgs(g, root)); code != exitSuccess {
+	if code := runQuietBuild(autoRefreshBuildArgs(g, root), graphSnapshot{g, info}); code != exitSuccess {
 		reportAutoRefresh("the graph is stale and the automatic rebuild failed; answering from the stale graph")
 		return g
 	}
@@ -155,7 +155,7 @@ func autoRefreshBuildArgs(g *graph.Graph, root string) []string {
 // so the query's own stdout (text or JSON) stays unchanged. Build warnings
 // still reach stderr, except under --json, whose stderr stays empty. The
 // query's invocation status is preserved.
-func runQuietBuild(args []string) int {
+func runQuietBuild(args []string, snapshot graphSnapshot) int {
 	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err != nil {
 		return 1
@@ -173,5 +173,5 @@ func runQuietBuild(args []string) int {
 	enabled := autoRefresh.enabled
 	autoRefresh.enabled, quietBuildProgress = false, true
 	defer func() { autoRefresh.enabled, quietBuildProgress = enabled, false }()
-	return runBuild(args)
+	return runBuildWithPrevious(args, snapshot)
 }

@@ -5,7 +5,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -81,13 +80,9 @@ func loadGraphFile(projectRoot, path string) (*graph.Graph, error) {
 		return nil, fmt.Errorf("open project root for baseline graph: %w", err)
 	}
 	defer func() { _ = reader.Close() }()
-	data, err := reader.ReadRegularFileLimit(rel, graph.MaxArtifactBytes)
-	if err != nil {
-		return nil, fmt.Errorf("load baseline graph %s: %w", candidate, err)
-	}
 	var g graph.Graph
-	if err := json.Unmarshal(data, &g); err != nil {
-		return nil, fmt.Errorf("parse baseline graph %s: %w", candidate, err)
+	if err := reader.StreamRegularFileLimit(rel, graph.MaxArtifactBytes, g.Decode); err != nil {
+		return nil, fmt.Errorf("load baseline graph %s: %w", candidate, err)
 	}
 	if !g.UsesCurrentSourcePolicy() {
 		return nil, fmt.Errorf("baseline graph %s has a missing or unsupported repository source policy; rebuild or replace it", candidate)

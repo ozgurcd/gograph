@@ -44,35 +44,34 @@ func commandTakesRev(args []string) error {
 	return nil
 }
 
-// revisionRoot returns the directory of projectRoot's tree at ref, extracting
-// it with git archive into the revision cache (shared by every worktree of the
-// repository; see revisionCacheRoot) and building its graph the first time. The tree is immutable, so later queries reuse it; the graph is
-// rebuilt only when the requested build context changes.
-func revisionRoot(projectRoot, ref string) (string, error) {
+// loadRevisionGraph prepares the immutable tree at ref and returns the
+// graph checked for freshness. Comparisons already have a working graph
+// from which to inherit the build context.
+func loadRevisionGraph(projectRoot, ref string, working *graph.Graph) (*graph.Graph, error) {
 	key := projectRoot + "\x00" + ref
 	if root, ok := revisionRoots[key]; ok {
-		return root, nil
+		return loadGraphIgnoringRev(root)
 	}
 	ctx := context.Background()
 	commit, err := baseline.ResolveCommit(ctx, projectRoot, ref)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	cacheRoot, shared, err := revisionCacheRoot(ctx, projectRoot)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if shared {
 		pruneLegacyRevisionCache(projectRoot)
 	}
 	treeDir := filepath.Join(cacheRoot, commit)
 	if err := os.MkdirAll(cacheRoot, 0o755); err != nil {
-		return "", fmt.Errorf("create revision cache %s: %w", cacheRoot, err)
+		return nil, fmt.Errorf("create revision cache %s: %w", cacheRoot, err)
 	}
 	// Held until this process exits, so eviction by another process never
 	// removes the tree this command reads.
 	if err := holdRevisionTree(cacheRoot, commit); err != nil {
-		return "", err
+		return nil, err
 	}
 	root := ""
 	if _, statErr := os.Stat(treeDir); statErr != nil {
@@ -83,41 +82,44 @@ func revisionRoot(projectRoot, ref string) (string, error) {
 		}
 		tmp, err := os.MkdirTemp(cacheRoot, commit+".tmp-")
 		if err != nil {
-			return "", fmt.Errorf("create revision directory: %w", err)
+			return nil, fmt.Errorf("create revision directory: %w", err)
 		}
 		extracted, err := baseline.ExtractProject(ctx, projectRoot, commit, tmp)
 		if err != nil {
 			_ = os.RemoveAll(tmp)
-			return "", err
+			return nil, err
 		}
 		rel, err := filepath.Rel(tmp, extracted)
 		if err != nil {
 			_ = os.RemoveAll(tmp)
-			return "", err
+			return nil, err
 		}
 		if err := os.Rename(tmp, treeDir); err != nil {
 			// Another process may have published the same commit first.
 			_ = os.RemoveAll(tmp)
 			if _, statErr := os.Stat(treeDir); statErr != nil {
-				return "", fmt.Errorf("publish revision tree: %w", err)
+				return nil, fmt.Errorf("publish revision tree: %w", err)
 			}
 		}
 		root = filepath.Join(treeDir, rel)
 	} else {
 		extracted, err := revisionProjectDir(projectRoot, treeDir)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		root = extracted
 	}
 	if err := ensureStandaloneRepository(treeDir); err != nil {
-		return "", err
+		return nil, err
 	}
 	markRevisionUsed(treeDir)
 
 	tags, excludes := queryBuildTags, []string(nil)
 	precise := false
-	if working, err := loadGraphIgnoringRev(projectRoot); err == nil && working.Build != nil {
+	if working == nil {
+		working, _ = loadGraphIgnoringRev(projectRoot)
+	}
+	if working != nil && working.Build != nil {
 		// A precise working graph gets a precise revision graph, so
 		// historical answers are as exact as current ones.
 		precise = working.Build.PreciseRequested()
@@ -128,17 +130,20 @@ func revisionRoot(projectRoot, ref string) (string, error) {
 			}
 		}
 	}
-	fresh := func() bool {
+	fresh := func() *graph.Graph {
 		cached, err := loadGraphIgnoringRev(root)
 		if err != nil || search.StaleForQuery(cached, root, tags).IsStale {
-			return false
+			return nil
 		}
 		// A precise request is met by a precise graph or by a recorded
 		// fallback (the revision does not type-check); retrying it would
 		// fail the same way.
-		return !precise || cached.Build.PreciseRequested()
+		if precise && !cached.Build.PreciseRequested() {
+			return nil
+		}
+		return cached
 	}
-	if fresh() {
+	if cached := fresh(); cached != nil {
 		// A tree from an earlier version may still hold plain graph.json.
 		if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(graphFile))); err == nil {
 			if err := compressRevisionGraph(root); err == nil {
@@ -146,32 +151,34 @@ func revisionRoot(projectRoot, ref string) (string, error) {
 			}
 		}
 		revisionRoots[key] = root
-		return root, nil
+		return cached, nil
 	}
 	// Worktrees share this tree: one builds its graph, the others wait and
 	// reuse it when it fits their build context.
 	absTree, err := filepath.Abs(root)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	unlockBuild, waited, err := acquireBuildLock(absTree)
 	if err != nil {
-		return "", fmt.Errorf("build graph for %s (%s): %w", ref, commit, err)
+		return nil, fmt.Errorf("build graph for %s (%s): %w", ref, commit, err)
 	}
 	defer unlockBuild()
-	if waited && fresh() {
-		revisionRoots[key] = root
-		return root, nil
+	if waited {
+		if cached := fresh(); cached != nil {
+			revisionRoots[key] = root
+			return cached, nil
+		}
 	}
 	if err := buildRevisionGraph(root, tags, excludes, precise); err != nil {
-		return "", fmt.Errorf("build graph for %s (%s): %w", ref, commit, err)
+		return nil, fmt.Errorf("build graph for %s (%s): %w", ref, commit, err)
 	}
 	if err := compressRevisionGraph(root); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: could not compress the graph of %s, it keeps more of %s: %v\n", ref, revisionCacheMaxEnv, err)
 	}
 	revisionRoots[key] = root
 	capRevisionCache(cacheRoot, commit)
-	return root, nil
+	return loadGraphIgnoringRev(root)
 }
 
 // revisionProjectDir maps projectRoot to its directory inside an extracted
