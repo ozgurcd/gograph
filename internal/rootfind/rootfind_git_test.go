@@ -27,7 +27,7 @@ func TestFindRootFromStopsAtGitBoundary(t *testing.T) {
 	outer := t.TempDir()
 	mustMkdir(t, filepath.Join(outer, ".gograph", "sessions"))
 	repo := filepath.Join(outer, "repo")
-	mustMkdir(t, filepath.Join(repo, ".git"))
+	mustWrite(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
 	worktree := filepath.Join(outer, "worktree")
 	mustWrite(t, filepath.Join(worktree, ".git"), "gitdir: "+filepath.Join(repo, ".git", "worktrees", "wt")+"\n")
 
@@ -46,7 +46,7 @@ func TestFindRootFromStopsAtGitBoundary(t *testing.T) {
 // A nested go.mod is its own project, even below an indexed repository.
 func TestProjectRootIsNearestGitOrGoMod(t *testing.T) {
 	repo := t.TempDir()
-	mustMkdir(t, filepath.Join(repo, ".git"))
+	mustWrite(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
 	mustMkdir(t, filepath.Join(repo, ".gograph"))
 	nested := filepath.Join(repo, "tools", "menubar")
 	mustWrite(t, filepath.Join(nested, "go.mod"), "module example.test/menubar\n")
@@ -97,5 +97,23 @@ func TestFindRootUsesRepositoryRootInsideUnindexedCheckout(t *testing.T) {
 	repoRoot, err := filepath.EvalSymlinks(FindRepositoryRoot())
 	if err != nil || repoRoot != got {
 		t.Fatalf("FindRepositoryRoot() = %q (%v), want the session root %q", repoRoot, err, got)
+	}
+}
+
+// Git does not recognize an empty .git directory, which sandboxes leave behind
+// as a mount point, so it must not turn a parent directory into one project.
+func TestProjectRootIgnoresEmptyGitDirectory(t *testing.T) {
+	outer := t.TempDir()
+	mustWrite(t, filepath.Join(outer, "go.mod"), "module example.test/outer\n")
+	placeholder := filepath.Join(outer, "scratch")
+	mustMkdir(t, filepath.Join(placeholder, ".git"))
+	start := filepath.Join(placeholder, "research")
+	mustMkdir(t, start)
+	if got, ok := ProjectRootFrom(start); !ok || got != outer {
+		t.Errorf("ProjectRootFrom = (%q, %v), want (%q, true)", got, ok, outer)
+	}
+	mustWrite(t, filepath.Join(placeholder, ".git", "HEAD"), "ref: refs/heads/main\n")
+	if got, ok := ProjectRootFrom(start); !ok || got != placeholder {
+		t.Errorf("ProjectRootFrom with a real .git = (%q, %v), want (%q, true)", got, ok, placeholder)
 	}
 }

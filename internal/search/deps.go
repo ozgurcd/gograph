@@ -1,6 +1,7 @@
 package search
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/ozgurcd/gograph/internal/graph"
@@ -160,11 +161,7 @@ func Dependents(g *graph.Graph, pkg string) []Result {
 	return results
 }
 
-// sortStrings sorts a string slice in-place (avoids importing sort everywhere).
+// sortStrings sorts a string slice in place.
 func sortStrings(ss []string) {
-	for i := 1; i < len(ss); i++ {
-		for j := i; j > 0 && ss[j] < ss[j-1]; j-- {
-			ss[j], ss[j-1] = ss[j-1], ss[j]
-		}
-	}
+	slices.Sort(ss)
 }

@@ -38,6 +38,11 @@ UNCHANGED CHECKOUT (gograph build)
   prints "graph is current for this source and build context; nothing
   written". --force rebuilds and rewrites.
 
+SOURCE READS (gograph source)
+  Answered from two small files beside graph.json: graph.meta.json (file
+  digests) and graph.symbols.json (declarations), each used only for the
+  graph.json it was written with. Otherwise graph.json is decoded.
+
 ONE BUILD PER CHECKOUT
   A second gograph build of the same checkout waits for the first and prints
   "reused the graph the concurrent build just published" when that graph fits.

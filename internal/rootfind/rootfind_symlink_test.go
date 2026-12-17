@@ -10,7 +10,7 @@ import (
 // nearest real .git or go.mod decides, not the link's lexical parents.
 func TestSymlinkedStartUsesRealAncestors(t *testing.T) {
 	repo := filepath.Join(t.TempDir(), "repo")
-	mustMkdir(t, filepath.Join(repo, ".git"))
+	mustWrite(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
 	sub := filepath.Join(repo, "sub")
 	mustMkdir(t, sub)
 	link := filepath.Join(t.TempDir(), "link-to-sub")
@@ -39,7 +39,7 @@ func TestSymlinkedStartUsesRealAncestors(t *testing.T) {
 // compare against their own paths keep matching.
 func TestUnlinkedStartKeepsLexicalRoot(t *testing.T) {
 	repo := filepath.Join(t.TempDir(), "repo")
-	mustMkdir(t, filepath.Join(repo, ".git"))
+	mustWrite(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
 	mustMkdir(t, filepath.Join(repo, "a", "b"))
 	if got, ok := ProjectRootFrom(filepath.Join(repo, "a", "b")); !ok || got != repo {
 		t.Fatalf("ProjectRootFrom = (%q, %v), want (%q, true)", got, ok, repo)

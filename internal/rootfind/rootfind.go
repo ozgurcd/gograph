@@ -6,6 +6,8 @@
 package rootfind
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -26,7 +28,7 @@ func FindRepositoryRoot() string {
 }
 
 // ProjectRootFrom returns the nearest directory, walking up from start, that
-// holds a .git entry (directory or worktree file) or a go.mod file. The
+// holds a .git entry (non-empty directory or worktree file) or a go.mod file. The
 // boolean is false when no such directory exists.
 //
 // Links in the start directory are resolved before the walk, so a link to a
@@ -118,9 +120,26 @@ func hasRegularFile(dir, name string) bool {
 	return err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular()
 }
 
+// hasGitBoundary reports a .git directory or worktree file in dir. An empty
+// .git directory is no repository to Git either: sandboxes leave one behind as
+// a mount point, and accepting it would make an arbitrary parent directory
+// (and every checkout below it) one project. An unreadable one still counts.
 func hasGitBoundary(dir string) bool {
-	git, err := os.Lstat(filepath.Join(dir, ".git"))
-	return err == nil && git.Mode()&os.ModeSymlink == 0 && (git.IsDir() || git.Mode().IsRegular())
+	path := filepath.Join(dir, ".git")
+	git, err := os.Lstat(path)
+	if err != nil || git.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	if !git.IsDir() {
+		return git.Mode().IsRegular()
+	}
+	entries, err := os.Open(path)
+	if err != nil {
+		return true
+	}
+	defer func() { _ = entries.Close() }()
+	_, err = entries.Readdirnames(1)
+	return !errors.Is(err, io.EOF)
 }
 
 // FindRoot returns the session and state root for the working directory:

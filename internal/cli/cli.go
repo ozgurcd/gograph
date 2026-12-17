@@ -540,6 +540,8 @@ need an index:
                              soft Go runtime memory target; may use more GC CPU and is not a hard RSS cap
 
 After build: graph.json + Markdown reports are written to .gograph/.
+gograph source reads two small files beside graph.json instead of the whole graph,
+so it is the cheapest read; other queries load graph.json.
 The checkout uses compact JSON. New shared precise cache entries use gzip.
 The .gograph/ ignore entry is appended to the Git repository root .gitignore
 when available; outside Git, the build target .gitignore is used.
@@ -4253,7 +4255,7 @@ INDEXING
                              directories, nested modules (even go.work members), generated
                              sources, go.mod ignore paths, AI worktrees, and Git-ignored
                              paths are automatically skipped. The path resolves to its
-                             project root (nearest .git or go.mod).
+                             project root (nearest go.mod or non-empty .git).
                              One build runs per checkout. Indexes use compact JSON.
                              Worktrees and clones with the same source and tags share
                              gzip caches for --precise. See gograph help caches.
@@ -4906,7 +4908,7 @@ OTHER
   help, -h                   Show this help.
 
 OUTPUTS (after 'build')
-  .gograph/graph.json        Machine-readable graph (JSON), committed by same-directory rename.
+  .gograph/graph.json        Machine-readable graph (JSON), committed by rename, plus graph.{meta,symbols}.json
   .gograph/GRAPH_REPORT.md   Master index report.
   .gograph/graph-symbols.md  .gograph/graph-routes.md
   .gograph/graph-sql.md      .gograph/graph-concurrency.md
@@ -5945,9 +5947,15 @@ func runSource(args []string) int {
 	if !ok {
 		return failCommand("source", usage)
 	}
-	g, err := loadGraph(".")
-	if err != nil {
-		return failCommand("source", err.Error())
+	var g *graph.Graph
+	if pkg == "" {
+		g = loadSourceGraph(!readsFileLines(terms, lines))
+	}
+	partial := g != nil
+	if !partial {
+		if g, err = loadGraph("."); err != nil {
+			return failCommand("source", err.Error())
+		}
 	}
 	var pkgScope search.PackageScope
 	if pkg != "" {
@@ -5993,6 +6001,23 @@ func runSource(args []string) int {
 			return search.SourceLines(g, root, term, lines[0], lines[1])
 		}
 		return search.Source(g, root, term)
+	}
+	if partial {
+		// Only a successful answer may come from the partial graph; a failure
+		// is decided, and its hints are written, from the full one.
+		readPartial := read
+		read = func(term string) (string, error) {
+			src, err := readPartial(term)
+			if err == nil || !partial {
+				return src, err
+			}
+			full, loadErr := loadGraph(".")
+			if loadErr != nil {
+				return "", loadErr
+			}
+			g, root, partial = full, graphRoot(full), false
+			return readPartial(term)
+		}
 	}
 	if head > 0 {
 		readAll := read
