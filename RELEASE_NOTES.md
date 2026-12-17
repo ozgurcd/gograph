@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v1.7.39 — 2026-12-17
 
 **Queries read only what they need**
 
