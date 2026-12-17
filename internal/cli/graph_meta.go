@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -30,6 +31,9 @@ type graphMeta struct {
 	// Inactive carries the inactive files' paths and digests (no symbols),
 	// enough for the freshness check.
 	Inactive []graph.InactiveFile `json:"inactive_files,omitempty"`
+	// Sections locates the members of graph.json, so a query can read only
+	// those it needs. Absent in sidecars of older versions.
+	Sections map[string]graph.Section `json:"sections,omitempty"`
 }
 
 // Keep the graph's field names so old and new sidecars are interchangeable.
@@ -63,7 +67,10 @@ func writeGraphMeta(absRoot string, g *graph.Graph) {
 	for i, file := range g.Files {
 		files[i] = fileDigest{Path: file.Path, PackageName: file.PackageName, ContentDigest: file.ContentDigest}
 	}
+	// Without sections a query only loses the shortcut: it reads all of graph.json.
+	sections, _ := scanGraphSections(absRoot)
 	data, err := json.Marshal(graphMeta{
+		Sections:  sections,
 		GraphSize: info.Size(), GraphModTime: info.ModTime().UnixNano(),
 		GeneratedAt: g.GeneratedAt, Files: files, Build: g.Build,
 		Inactive: inactiveDigestsOnly(g.InactiveFiles),
@@ -83,26 +90,74 @@ func writeGraphMeta(absRoot string, g *graph.Graph) {
 	}
 }
 
+// addMissingSections upgrades the sidecar of an older build in place, so a
+// current graph gains section reads without a rebuild. Failure changes nothing.
+func addMissingSections(absRoot string) {
+	_, meta := loadGraphMetaSections(absRoot)
+	if meta == nil || len(meta.Sections) > 0 {
+		return
+	}
+	sections, err := scanGraphSections(absRoot)
+	if err != nil {
+		return
+	}
+	meta.Sections = sections
+	data, err := json.Marshal(meta)
+	if err != nil {
+		return
+	}
+	metaPath := filepath.Join(absRoot, graphMetaFile)
+	temp, err := stageBytes(metaPath, data, 0o640)
+	if err != nil {
+		return
+	}
+	if err := os.Rename(temp, metaPath); err != nil {
+		_ = os.Remove(temp)
+	}
+}
+
+func scanGraphSections(absRoot string) (map[string]graph.Section, error) {
+	reader, err := sourcefs.Open(absRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = reader.Close() }()
+	var sections map[string]graph.Section
+	err = reader.StreamRegularFileLimit(graphFile, graph.MaxArtifactBytes, func(input io.Reader) error {
+		var scanErr error
+		sections, scanErr = graph.ScanSections(input)
+		return scanErr
+	})
+	return sections, err
+}
+
 // loadGraphMeta returns a graph holding only the build metadata and files of
 // absRoot's graph.json, read from the sidecar, or nil when the sidecar does
 // not describe the current graph.json.
 func loadGraphMeta(absRoot string) *graph.Graph {
+	g, _ := loadGraphMetaSections(absRoot)
+	return g
+}
+
+// loadGraphMetaSections is loadGraphMeta plus the recorded sidecar, whose
+// size, time and sections identify and locate graph.json's content.
+func loadGraphMetaSections(absRoot string) (*graph.Graph, *graphMeta) {
 	reader, err := sourcefs.Open(absRoot)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer func() { _ = reader.Close() }()
 	data, err := reader.ReadRegularFileLimit(graphMetaFile, maxGraphMetaBytes)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	var meta graphMeta
 	if err := json.Unmarshal(data, &meta); err != nil {
-		return nil
+		return nil, nil
 	}
 	info, err := os.Lstat(filepath.Join(absRoot, graphFile))
 	if err != nil || !info.Mode().IsRegular() || info.Size() != meta.GraphSize || info.ModTime().UnixNano() != meta.GraphModTime {
-		return nil
+		return nil, nil
 	}
 	files := make([]graph.FileNode, len(meta.Files))
 	for i, file := range meta.Files {
@@ -110,7 +165,7 @@ func loadGraphMeta(absRoot string) *graph.Graph {
 	}
 	g := &graph.Graph{Root: absRoot, GeneratedAt: meta.GeneratedAt, Files: files, Build: meta.Build, InactiveFiles: meta.Inactive}
 	if !g.UsesCurrentSourcePolicy() {
-		return nil
+		return nil, nil
 	}
-	return g
+	return g, &meta
 }

@@ -43,11 +43,11 @@ func finishListResult(command string, request mcp.CallToolRequest, pending pendi
 			return mcp.NewToolResultError("cursor must be a string")
 		}
 	}
-	fingerprint, err := snapshot.Fingerprint()
+	identity, err := snapshot.Identity()
 	if err != nil {
 		return mcp.NewToolResultError(err.Error())
 	}
-	page, err := search.PageResults(fingerprint, command, pending.Rows, limit, cursor)
+	page, err := search.PageResults(identity, command, pending.Rows, limit, cursor)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error())
 	}

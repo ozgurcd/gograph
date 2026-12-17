@@ -51,7 +51,7 @@ gograph build . --precise --strict # CI mode: exit non-zero if precise enrichmen
 gograph stats                      # inspect precision and package/symbol/call counts
 ```
 
-Builds write compact `.gograph/graph.json` and nine Markdown reports. Existing indexes stay readable. The next rewrite compacts the JSON automatically. New shared precise graphs and cached Git revisions use gzip. Two small files beside it, `graph.meta.json` and `graph.symbols.json`, let an unchanged build and `gograph source` answer without reading the whole graph. Run `gograph help caches` for paths and limits.
+Builds write compact `.gograph/graph.json` and nine Markdown reports. Existing indexes stay readable. The next rewrite compacts the JSON automatically. New shared precise graphs and cached Git revisions use gzip. A small file beside it, `graph.meta.json`, lets unchanged builds and common queries answer without decoding the whole graph. Run `gograph help caches` for paths and limits.
 
 To upgrade with Homebrew, run `brew update` and `brew upgrade --cask ozgurcd/tap/gograph`, then restart any running MCP servers. See the [release notes](RELEASE_NOTES.md) for measured build, query and memory improvements.
 

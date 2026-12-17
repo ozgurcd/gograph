@@ -200,7 +200,7 @@ func publishWithPrevious(parent context.Context, root string, candidate *graph.G
 		artifact.tempPath = ""
 	}
 	writeGraphMeta(absRoot, candidate)
-	writeGraphSymbols(absRoot, candidate)
+	_ = os.Remove(filepath.Join(absRoot, retiredSymbolsFile))
 	if err := syncDirectory(outDir); err != nil {
 		return graphPublication{}, fmt.Errorf("syncing artifact directory: %w", err)
 	}

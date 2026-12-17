@@ -38,10 +38,13 @@ UNCHANGED CHECKOUT (gograph build)
   prints "graph is current for this source and build context; nothing
   written". --force rebuilds and rewrites.
 
-SOURCE READS (gograph source)
-  Answered from two small files beside graph.json: graph.meta.json (file
-  digests) and graph.symbols.json (declarations), each used only for the
-  graph.json it was written with. Otherwise graph.json is decoded.
+PARTIAL READS (common queries)
+  graph.meta.json, beside graph.json, records file digests and where each part
+  of graph.json lies, and is used only for the graph.json it was written with.
+  source, query, strings, node, callers, callees, impact, usages, plan, context,
+  explore, tests and review read only the parts they need; stale and file line
+  ranges read none. Otherwise, and with --rev, graph.json is decoded whole.
+  An unchanged build adds the positions to an index of an older version.
 
 ONE BUILD PER CHECKOUT
   A second gograph build of the same checkout waits for the first and prints

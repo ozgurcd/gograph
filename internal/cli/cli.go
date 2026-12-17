@@ -540,8 +540,8 @@ need an index:
                              soft Go runtime memory target; may use more GC CPU and is not a hard RSS cap
 
 After build: graph.json + Markdown reports are written to .gograph/.
-gograph source reads two small files beside graph.json instead of the whole graph,
-so it is the cheapest read; other queries load graph.json.
+Common queries decode only the parts of graph.json they need; gograph source
+is the cheapest read. Details: gograph help caches
 The checkout uses compact JSON. New shared precise cache entries use gzip.
 The .gograph/ ignore entry is appended to the Git repository root .gitignore
 when available; outside Git, the build target .gitignore is used.
@@ -1209,6 +1209,7 @@ func runBuildWithPrevious(args []string, snapshot graphSnapshot) int {
 	if !options.Force && !waitedForBuild && configErr == nil {
 		if meta := loadGraphMeta(absRoot); meta != nil && unchangedGraphFits(absRoot, meta, options.Precise) &&
 			!search.StaleWithConfig(meta, absRoot, buildConfig).IsStale {
+			addMissingSections(absRoot)
 			fmt.Printf("  graph is current for this source and build context; nothing written (--force rebuilds): %s\n", filepath.Join(absRoot, graphFile))
 			lastBuildReusedGraph = true
 			return 0
@@ -2063,11 +2064,11 @@ func resultsUnder(results []search.Result, scope string) []search.Result {
 	return kept
 }
 
-func loadGraphAt(path string) (*graph.Graph, error) {
+func loadGraphAt(path string, omit ...string) (*graph.Graph, error) {
 	if path == "." {
-		return loadGraph(".")
+		return loadGraphWithout(".", omit...)
 	}
-	return loadGraph(projectRoot(path))
+	return loadGraphWithout(projectRoot(path), omit...)
 }
 
 func runQuery(args []string) int {
@@ -2076,7 +2077,7 @@ func runQuery(args []string) int {
 		return failCommand("query", err.Error())
 	}
 	root, scope := pathScope(path)
-	g, err := loadGraphAt(root)
+	g, err := loadGraphAt(root, sectionFlowFunctions, sectionFieldUses, sectionTestEdges)
 	if err != nil {
 		return failCommand("query", err.Error())
 	}
@@ -2106,7 +2107,7 @@ func runStrings(args []string) int {
 		return failCommand("strings", err.Error())
 	}
 	root, scope := pathScope(path)
-	g, err := loadGraphAt(root)
+	g, err := loadGraphAt(root, sectionFlowFunctions, sectionFieldUses, sectionTestEdges, sectionVariableUses, sectionCalls)
 	if err != nil {
 		return failCommand("strings", err.Error())
 	}
@@ -2150,7 +2151,7 @@ func runNode(args []string) int {
 	if len(args) == 0 {
 		return failCommand("node", "usage: gograph node <name>...")
 	}
-	g, err := loadGraph(".")
+	g, err := loadGraphWithout(".", sectionFlowFunctions, sectionFieldUses, sectionTestEdges, sectionVariableUses, sectionCalls)
 	if err != nil {
 		return failCommand("node", err.Error())
 	}
@@ -2206,7 +2207,7 @@ func runCallers(args []string) int {
 		return failCommand("callers", "usage: gograph callers <function-or-method-name> [--no-tests] [--depth N] [--exact]")
 	}
 	term := strings.Join(termParts, " ")
-	g, err := loadGraph(".")
+	g, err := loadGraphWithout(".", sectionFlowFunctions, sectionFieldUses, sectionTestEdges, sectionVariableUses)
 	if err != nil {
 		return failCommand("callers", err.Error())
 	}
@@ -2257,7 +2258,7 @@ func runCallees(args []string) int {
 		return failCommand("callees", "usage: gograph callees <function-or-method-name> [--no-tests] [--depth N]")
 	}
 	term := strings.Join(termParts, " ")
-	g, err := loadGraph(".")
+	g, err := loadGraphWithout(".", sectionFlowFunctions, sectionFieldUses, sectionTestEdges, sectionVariableUses)
 	if err != nil {
 		return failCommand("callees", err.Error())
 	}
@@ -2534,7 +2535,7 @@ func runTests(args []string) int {
 	case pageFlags && (!transitive || format != "" || changeMode):
 		return failCommand("tests", "--limit and --cursor page --transitive results")
 	}
-	g, err := loadGraph(".")
+	g, err := loadGraphWithout(".", sectionFlowFunctions)
 	if err != nil {
 		return failCommandf("tests", "failed to load graph: %v", err)
 	}
@@ -4908,7 +4909,7 @@ OTHER
   help, -h                   Show this help.
 
 OUTPUTS (after 'build')
-  .gograph/graph.json        Machine-readable graph (JSON), committed by rename, plus graph.{meta,symbols}.json
+  .gograph/graph.json        Machine-readable graph (JSON), committed by rename, plus graph.meta.json
   .gograph/GRAPH_REPORT.md   Master index report.
   .gograph/graph-symbols.md  .gograph/graph-routes.md
   .gograph/graph-sql.md      .gograph/graph-concurrency.md
@@ -5203,9 +5204,11 @@ func runStale(rawArgs []string) int {
 	if err != nil {
 		return failCommandf("stale", "invalid --tags: %v", err)
 	}
-	g, err := loadGraph(".")
-	if err != nil {
-		return failCommand("stale", err.Error())
+	g := loadGraphFiles(".")
+	if g == nil {
+		if g, err = loadGraph("."); err != nil {
+			return failCommand("stale", err.Error())
+		}
 	}
 	sr := search.StaleForQuery(g, graphRoot(g), nil)
 	if len(normalizedTags) > 0 || len(excludeDirs) > 0 {
@@ -5593,7 +5596,7 @@ func runContext(args []string) int {
 		return failCommand("context", "usage: gograph context <symbol> [--limit N] [--exact]\n       gograph context --uncommitted [--limit N]")
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadGraphWithout(".", sectionFlowFunctions, sectionFieldUses)
 	if err != nil {
 		return failCommand("context", err.Error())
 	}
@@ -6272,7 +6275,7 @@ func runImpact(args []string) int {
 		return failCommand("impact", "usage: gograph impact <symbol>\n       gograph impact --uncommitted\n       gograph impact --since <ref>")
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadGraphWithout(".", sectionFlowFunctions, sectionFieldUses, sectionTestEdges, sectionVariableUses)
 	if err != nil {
 		return failCommand("impact", err.Error())
 	}
@@ -6760,7 +6763,7 @@ func runUsages(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("usages", "usage: gograph usages <TypeName> [--no-tests]")
 	}
-	g, err := loadGraph(".")
+	g, err := loadGraphWithout(".", sectionFlowFunctions, sectionTestEdges)
 	if err != nil {
 		return failCommand("usages", err.Error())
 	}
@@ -7268,7 +7271,7 @@ func runPlan(args []string) int {
 		return failCommand("plan", "usage: gograph plan <symbol> [--with-context]\n       gograph plan --uncommitted [--with-context]")
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadGraphWithout(".", sectionFlowFunctions, sectionFieldUses)
 	if err != nil {
 		return failCommand("plan", err.Error())
 	}
@@ -7353,7 +7356,7 @@ func runReview(args []string) int {
 		return failCommand("review", usage)
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadGraphWithout(".", sectionFlowFunctions)
 	if err != nil {
 		return failCommand("review", err.Error())
 	}
