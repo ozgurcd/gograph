@@ -1,5 +1,35 @@
 # Release Notes
 
+## v1.7.39 — 2026-12-17
+
+**Queries read only what they need**
+
+- `graph.meta.json` now records where each part of `graph.json` lies. `source`, `query`, `strings`, `node`, `callers`, `callees`, `impact`, `usages`, `plan`, `context`, `explore`, `tests` and `review` decode only the parts they need, and `stale` reads only `graph.meta.json`. Answers are unchanged.
+- `graph.symbols.json`, added in v1.7.38, is no longer needed. The next build that writes a graph removes it.
+- Run `gograph build .` once, with the `--precise` and `--tags` you normally use, to add the positions to an index built by an earlier version. An unchanged graph is not rebuilt. Until then queries work as before, only slower.
+
+**Less work per query**
+
+- `impact`, `plan` and `review` look up call targets in an index instead of comparing each one with every declaration.
+- `review`, `tests --uncommitted`, `tests --since` and `changes --git` parse the old version of changed files only, not of the whole repository. A syntax error in an unchanged file of the old revision no longer fails the comparison.
+- Paged lists no longer hash the whole graph on every call, in the CLI and MCP. A cursor still stops working after a rebuild or when the selected rows change. Cursors issued by an earlier version must be restarted.
+
+Medians of three runs on a precise index of about 1,950 Go files (294 MB `graph.json`) on Linux amd64 with Go 1.27.5. `source` was already fast and is unchanged.
+
+| Command | v1.7.38 | Updated | Peak memory |
+|---|---:|---:|---:|
+| `stale` | 1.20 s | 0.37 s | 494 → 23 MB |
+| `node <symbol>` | 2.09 s | 0.29 s | 697 → 78 MB |
+| `strings <text>` | 2.10 s | 0.50 s | 715 → 81 MB |
+| `query <symbol>` | 1.99 s | 0.70 s | 710 → 446 MB |
+| `callers <symbol>` | 1.92 s | 0.64 s | 706 → 444 MB |
+| `usages <symbol>` | 1.86 s | 1.22 s | 701 → 480 MB |
+| `context <symbol>` | 1.97 s | 1.46 s | 505 → 446 MB |
+| `impact <symbol>` | 7.85 s | 0.68 s | 705 → 440 MB |
+| `plan <symbol>` | 7.12 s | 0.99 s | 712 → 446 MB |
+| `tests --uncommitted` | 8.00 s | 2.17 s | 762 → 485 MB |
+| `review --uncommitted` | 15.83 s | 3.90 s | 1208 → 873 MB |
+
 ## v1.7.38 — 2026-12-17
 
 **Faster `gograph source`**

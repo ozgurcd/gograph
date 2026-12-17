@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/ozgurcd/gograph/internal/graph"
 )
@@ -22,6 +23,20 @@ func selectionBinding(fingerprint, schema string, selection any) (string, error)
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// GraphIdentity names one built graph without hashing its records: every build
+// sets a new generation time. PageResults binds a cursor to it and to every
+// row, so a cursor cannot continue a list whose rows changed. Cursors that do
+// not cover their rows use ResultSnapshotFingerprint.
+func GraphIdentity(g *graph.Graph) (string, error) {
+	if g == nil {
+		g = &graph.Graph{}
+	}
+	return selectionBinding(g.Version, "gograph.graph-identity.v1", struct {
+		GeneratedAt time.Time
+		Build       *graph.BuildMetadata
+	}{g.GeneratedAt.UTC(), g.Build})
 }
 
 func ResultSnapshotFingerprint(g *graph.Graph) (string, error) {

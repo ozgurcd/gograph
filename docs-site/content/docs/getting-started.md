@@ -68,7 +68,7 @@ The checkout keeps a compact JSON graph. Older indexes with the current source p
 - **Constrained CI runners:** Lower heap pressure without sacrificing precision using `--memory-mode=low --max-memory=1GiB`.
 - **Offline execution:** `gograph` makes no network requests of its own, though `--precise` invokes the local `go` toolchain to resolve module metadata and load packages. Set `GOPROXY=off GOTOOLCHAIN=local` to keep toolchain execution offline.
 
-Indexing writes `.gograph/graph.json`, two small sidecar files that speed up unchanged builds and `gograph source`, and nine Markdown reports under `.gograph/`. It also appends `.gograph/` to `.gitignore`. Each parsed file records a SHA-256 content digest so subsequent builds reparse only changed packages. For symlink confinement, publication locking, and source-policy markers, see the [Security & Source Confinement Model](https://github.com/ozgurcd/gograph/blob/main/docs/security-model.md).
+Indexing writes `.gograph/graph.json`, a small sidecar file that speeds up unchanged builds and common queries, and nine Markdown reports under `.gograph/`. It also appends `.gograph/` to `.gitignore`. Each parsed file records a SHA-256 content digest so subsequent builds reparse only changed packages. For symlink confinement, publication locking, and source-policy markers, see the [Security & Source Confinement Model](https://github.com/ozgurcd/gograph/blob/main/docs/security-model.md).
 
 ## 3. Verify Index Health and Freshness
 

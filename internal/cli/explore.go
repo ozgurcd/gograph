@@ -50,7 +50,7 @@ func runExplore(args []string) int {
 		return failCommand("explore", "usage: gograph explore <term...> [--compact|--deep] [--limit N] [--exact]")
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadGraphWithout(".", sectionFlowFunctions, sectionFieldUses)
 	if err != nil {
 		return failCommand("explore", err.Error())
 	}

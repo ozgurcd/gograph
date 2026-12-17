@@ -425,7 +425,7 @@ file. It does not prove that the path executes at runtime.
 
 ### 9. Graph freshness check
 
-CLI and MCP stream the graph from `.gograph/graph.json`. The next rewrite compacts older JSON automatically. An unchanged build can check file digests in `.gograph/graph.meta.json` without reading the full graph, and `gograph source` answers from it and `.gograph/graph.symbols.json`. Graphs built by older versions gain the symbols file at their next rebuild (`gograph build . --force` adds it at once). The shared precise cache accepts both new gzip entries and older JSON entries.
+CLI and MCP stream the graph from `.gograph/graph.json`. The next rewrite compacts older JSON automatically. An unchanged build can check file digests in `.gograph/graph.meta.json` without reading the full graph, and common queries use the positions it records to decode only the parts of `graph.json` they need. Run `gograph build .` once to add those positions to an index built by an older version; it does not rebuild an unchanged graph. The shared precise cache accepts both new gzip entries and older JSON entries.
 
 `gograph stale` compares the selected-file inventory, effective Go build context, and SHA-256 source-content digests with the persisted graph. Use `gograph stale --tags=integration` for a graph built with that explicit selection; without the option it resolves inherited `GOFLAGS`. It detects byte edits even when mtimes are preserved, plus added, deleted, newly inactive, and newly active source files. The newest mtime remains diagnostic only. It displays the graph age, changed files, whether the build context changed, and the orthogonal `gograph.graph-state.v1` values: persisted source, current/stale freshness, complete/partial parsing, and AST/precise/fallback analysis. The same state appears as top-level `graph_state` in every successful repository graph-backed CLI JSON envelope. It uses the trusted directory from which `graph.json` was loaded—not its serialized `root` metadata—so results are identical from repository subdirectories. Agents should run this before any structural analysis.
 
@@ -947,7 +947,8 @@ reports `unknown`. Check the aggregate `evaluation`: `complete`, `partial`, or
 
 `gograph changes --git <ref>` uses the same comparison after extracting a confined
 declaration baseline from Git, without compiling application code. It supports
-additions and deletions as well as modifications. Reference validation and safe
+additions and deletions as well as modifications. Only changed files of the old
+revision are parsed, so a syntax error in an unchanged one does not fail it. Reference validation and safe
 baseline extraction apply. MCP `gograph_changes` exposes the same native
 `gograph.changes.v1` result and evaluation field.
 Both modes reuse the graph's recorded platform/compiler/CGO selection and

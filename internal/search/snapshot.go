@@ -44,6 +44,9 @@ func (s *Snapshot) Fingerprint() (string, error) {
 	return s.fingerprint, s.fingerprintErr
 }
 
+// Identity is GraphIdentity of the snapshot's graph.
+func (s *Snapshot) Identity() (string, error) { return GraphIdentity(s.g) }
+
 func (s *Snapshot) binding(schema string, selection any) (string, error) {
 	fingerprint, err := s.Fingerprint()
 	if err != nil {

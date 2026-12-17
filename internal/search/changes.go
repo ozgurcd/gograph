@@ -63,13 +63,20 @@ func Changes(g *graph.Graph, root string) *ChangesResult {
 }
 
 func ChangesContext(ctx context.Context, g *graph.Graph, root string) *ChangesResult {
+	result, _ := changesContext(ctx, g, root, nil)
+	return result
+}
+
+// changesContext compares root with g. symbols supplies the declarations of a
+// g that holds only a file inventory; its failure is the only error returned.
+func changesContext(ctx context.Context, g *graph.Graph, root string, symbols baselineSymbols) (*ChangesResult, error) {
 	result := &ChangesResult{SchemaVersion: "gograph.changes.v1", GraphAge: g.GeneratedAt,
 		Evaluation: "complete", ChangedFiles: []string{}, Symbols: []ChangedSymbol{}}
 	reader, err := sourcefs.Open(root)
 	if err != nil {
 		result.Evaluation = "cannot_evaluate"
 		result.Diagnostics = []string{err.Error()}
-		return result
+		return result, nil
 	}
 	defer func() { _ = reader.Close() }()
 	config, files, scanErrors := changesSelection(ctx, root, graphSelection(g))
@@ -91,7 +98,7 @@ func ChangesContext(ctx context.Context, g *graph.Graph, root string) *ChangesRe
 	if err != nil {
 		result.Evaluation = "cannot_evaluate"
 		result.Diagnostics = append(result.Diagnostics, err.Error())
-		return result
+		return result, nil
 	}
 	previousFiles := make(map[string]string)
 	oldByFile := make(map[string][]graph.SymbolNode)
@@ -113,6 +120,7 @@ func ChangesContext(ctx context.Context, g *graph.Graph, root string) *ChangesRe
 			oldByFile[rel] = append(oldByFile[rel], symbol)
 		}
 	}
+	currentImportPath, previousImportPath := importPathLookup(current, root), importPathLookup(g, root)
 	existing := make(map[string]bool)
 	changed := make(map[string]bool)
 	evaluated := 0
@@ -134,8 +142,8 @@ func ChangesContext(ctx context.Context, g *graph.Graph, root string) *ChangesRe
 			continue
 		}
 		oldDigest, hadFile := previousFiles[rel]
-		importPath := changesImportPath(current, root, rel)
-		ownershipChanged := importPath != changesImportPath(g, root, rel)
+		importPath := currentImportPath(rel)
+		ownershipChanged := importPath != previousImportPath(rel)
 		if hadFile && digest == oldDigest && !ownershipChanged {
 			evaluated++
 			continue
@@ -154,11 +162,30 @@ func ChangesContext(ctx context.Context, g *graph.Graph, root string) *ChangesRe
 			result.incomplete(err.Error())
 			continue
 		}
+		if hadFile && symbols != nil {
+			if oldByFile[rel], err = symbols(rel); err != nil {
+				return nil, err
+			}
+		}
 		evaluated++
 		compareDeclarations(result, oldByFile[rel], parsed.Symbols, rel)
 	}
 	// A failed inventory is not evidence that an omitted file or symbol vanished.
 	if len(scanErrors) == 0 && ctx.Err() == nil {
+		if symbols != nil {
+			for rel := range previousFiles {
+				if existing[rel] {
+					continue
+				}
+				declared, err := symbols(rel)
+				if err != nil {
+					return nil, err
+				}
+				if len(declared) > 0 {
+					oldByFile[rel] = declared
+				}
+			}
+		}
 		for rel, old := range oldByFile {
 			if existing[rel] {
 				continue
@@ -196,7 +223,7 @@ func ChangesContext(ctx context.Context, g *graph.Graph, root string) *ChangesRe
 		}
 	}
 	finalizeChanges(result)
-	return result
+	return result, nil
 }
 
 func (r *ChangesResult) incomplete(message string) {
@@ -335,15 +362,33 @@ func finalizeChanges(result *ChangesResult) {
 	})
 }
 
-func changesImportPath(g *graph.Graph, root, file string) string {
-	dir := filepath.Dir(file)
+// importPathLookup returns the import path of g's files. It depends only on a
+// file's directory, so each is resolved once.
+func importPathLookup(g *graph.Graph, root string) func(file string) string {
+	declared := make(map[string]string)
 	for _, symbol := range g.Symbols {
-		if filepath.Dir(graphFileRelative(root, symbol.File)) == dir {
-			if pkg, _, ok := strings.Cut(symbol.ID, "::"); ok {
-				return pkg
-			}
+		dir := filepath.Dir(graphFileRelative(root, symbol.File))
+		if _, ok := declared[dir]; ok {
+			continue
+		}
+		if pkg, _, ok := strings.Cut(symbol.ID, "::"); ok {
+			declared[dir] = pkg
 		}
 	}
+	return func(file string) string {
+		dir := filepath.Dir(file)
+		path, ok := declared[dir]
+		if !ok {
+			path = undeclaredImportPath(g, root, dir)
+			declared[dir] = path
+		}
+		return path
+	}
+}
+
+// undeclaredImportPath derives the import path of a directory without known
+// declarations from the package and module inventory.
+func undeclaredImportPath(g *graph.Graph, root, dir string) string {
 	for _, pkg := range g.Packages {
 		if graphFileRelative(root, pkg.Dir) == dir && pkg.ImportPathBestEffort != "" {
 			return pkg.ImportPathBestEffort

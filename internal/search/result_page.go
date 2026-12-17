@@ -51,7 +51,7 @@ type ResultPage struct {
 	Results       []json.RawMessage `json:"results"`
 }
 
-// PageResults binds continuation to an immutable graph fingerprint, operation,
+// PageResults binds continuation to a graph identity, operation,
 // and exact filtered result selection. Equivalent filters yielding the same
 // selection can share cursors across CLI/MCP. Rows are encoded individually to
 // avoid allocating an unbounded complete serialized census.

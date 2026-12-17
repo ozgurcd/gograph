@@ -65,11 +65,11 @@ func listPage(command string, results []search.Result) (search.ResultPage, error
 	outputGraph.RLock()
 	g := outputGraph.graph
 	outputGraph.RUnlock()
-	fingerprint, err := search.ResultSnapshotFingerprint(g)
+	identity, err := search.GraphIdentity(g)
 	if err != nil {
 		return search.ResultPage{}, err
 	}
-	return search.PageResults(fingerprint, command, results, listLimit, listCursor)
+	return search.PageResults(identity, command, results, listLimit, listCursor)
 }
 
 func printListPaginationHelp(command string) {

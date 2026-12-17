@@ -92,6 +92,17 @@ func (r *Reader) readRegularFile(name string, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
+// WithRegularFile passes the opened regular file to use, for callers that read
+// parts of it. The file is closed afterwards.
+func (r *Reader) WithRegularFile(name string, maxBytes int64, use func(*os.File) error) error {
+	file, err := r.openRegularFile(name, maxBytes)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	return use(file)
+}
+
 // StreamRegularFileLimit applies the same confinement and size checks as
 // ReadRegularFileLimit without buffering the whole file. consume must read to
 // EOF on success and must not retain the reader.

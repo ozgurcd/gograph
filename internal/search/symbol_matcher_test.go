@@ -92,5 +92,8 @@ func FuzzPreparedSymbolMatcher(f *testing.F) {
 		if prepareSymbol(symbol).matches(prepareSymbolQuery(query)) != MatchSymbol(symbol, query) {
 			t.Fatalf("prepared matching differs for %#v, query %q", symbol, query)
 		}
+		if _, unique := newSymbolResolver([]graph.SymbolNode{symbol}).unique(query); unique != MatchSymbol(symbol, query) {
+			t.Fatalf("indexed resolution differs for %#v, query %q", symbol, query)
+		}
 	})
 }

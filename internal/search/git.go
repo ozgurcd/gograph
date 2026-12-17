@@ -41,8 +41,16 @@ func ChangesFromRepositoryContext(ctx context.Context, g *graph.Graph, repoRoot,
 	if ref == "" || strings.HasPrefix(ref, "-") || !safeGitRef.MatchString(ref) {
 		return nil, fmt.Errorf("invalid git ref %q", ref)
 	}
-	before, err := baseline.Build(ctx, repoRoot, ref, func(path string) (*graph.Graph, error) {
-		return buildDeclarationBaseline(ctx, path, graphSelection(g))
+	var result *ChangesResult
+	// Compare while the extracted tree exists: the comparison parses the
+	// baseline declarations of changed files from it.
+	_, err := baseline.Build(ctx, repoRoot, ref, func(path string) (*graph.Graph, error) {
+		before, symbols, err := baselineInventory(ctx, path, graphSelection(g))
+		if err != nil {
+			return nil, err
+		}
+		result, err = changesContext(ctx, before, root, symbols)
+		return before, err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build declaration baseline for %s: %w", ref, err)
@@ -50,7 +58,6 @@ func ChangesFromRepositoryContext(ctx context.Context, g *graph.Graph, repoRoot,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	result := ChangesContext(ctx, before, root)
 	result.GraphAge = g.GeneratedAt
 	return result, nil
 }
