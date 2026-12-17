@@ -112,7 +112,7 @@ this masking. Pass the same exclusion to MCP startup and restart the server.
 ```bash
 gograph build [path] [--precise] [--strict] [--tags=integration[,tag...]] [--exclude-dirs=dir1,dir2] [--memory-mode=low] [--max-memory=1GiB]
 ```
-Walks and parses a Go repository. Writes compact JSON to `.gograph/graph.json`, nine Markdown reports and two small sidecar files to `.gograph/`. Existing indented indexes remain readable.
+Walks and parses a Go repository. Writes compact JSON to `.gograph/graph.json`, nine Markdown reports and a small sidecar file to `.gograph/`. Existing indented indexes remain readable.
 Adds `.gograph/` to the Git repository root `.gitignore` when available; outside Git, falls back to the build target `.gitignore`.
 The update accepts only an absent or regular `.gitignore`; a symlink or special
 file is refused without modifying its target.
@@ -133,7 +133,8 @@ selected sources instead of publishing a downgrade.
 
 A build of an unchanged checkout writes nothing (`--force` rebuilds and
 rewrites): it reads `.gograph/graph.meta.json`, a sidecar holding the build
-metadata plus each active file’s path, package name and digest, and stops when the
+metadata, each active file’s path, package name and digest, and the position of
+each part of `graph.json`, and stops when the
 source, build context and requested precision match and every report exists.
 The sidecar is used only for the `graph.json` whose size and modification time
 it records; otherwise the decision decodes `graph.json`.
@@ -656,7 +657,9 @@ are detected even inside surviving files. Existing but deselected files are
 proof of deletion. Missing legacy declaration fingerprints produce `unknown`.
 Git-ref mode extracts a confined declaration baseline and supports new, modified,
 and deleted declarations without compiling Go code; a declaration whose stable ID
-left one file for another is one `moved` change with `from_file`/`from_line`. With `--rev <ref>`,
+left one file for another is one `moved` change with `from_file`/`from_line`.
+Only changed files of the old revision are parsed, so a syntax error in an
+unchanged one does not fail the comparison. With `--rev <ref>`,
 `changes --git <base>` extracts `<base>` from the checkout and compares it
 with the `--rev` tree (`gograph changes --git v1.2.0 --rev v1.3.0`). `gograph.changes.v1` reports
 `complete`, `partial`, or `cannot_evaluate`; incomplete CLI evaluation exits 2.

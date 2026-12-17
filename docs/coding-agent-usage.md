@@ -947,7 +947,8 @@ reports `unknown`. Check the aggregate `evaluation`: `complete`, `partial`, or
 
 `gograph changes --git <ref>` uses the same comparison after extracting a confined
 declaration baseline from Git, without compiling application code. It supports
-additions and deletions as well as modifications. Reference validation and safe
+additions and deletions as well as modifications. Only changed files of the old
+revision are parsed, so a syntax error in an unchanged one does not fail it. Reference validation and safe
 baseline extraction apply. MCP `gograph_changes` exposes the same native
 `gograph.changes.v1` result and evaluation field.
 Both modes reuse the graph's recorded platform/compiler/CGO selection and

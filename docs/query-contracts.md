@@ -200,8 +200,9 @@ CLI text prints the page and a continuation instruction. `--files-only` remains
 a complete deduplicated file census; it is not a dump of every result row.
 Do not combine row pagination with `--files-only` or `--mermaid`.
 
-Cursors bind to graph content, command, and filtered result identities. They
-are not reusable offsets. Graph or result changes reject an old cursor with
+Cursors bind to the graph build (its generation time and build metadata), the
+command, and every filtered row. They are not reusable offsets. A rebuilt graph
+or a changed result rejects an old cursor with
 restart guidance. Changing page size is allowed. No result cell is silently
 shortened: an individual oversized row is refused with narrowing/source guidance.
 
@@ -259,6 +260,7 @@ the comparison instead of publishing a mixed-snapshot change list.
 Aggregate evaluation is `complete`, `partial`, or `cannot_evaluate`. CLI exits
 2 for an incomplete evaluation; MCP exposes the same evaluation and diagnostics
 in its native result. Do not treat incomplete output as a clean change census.
+Git comparisons parse only changed files of the old revision.
 Change-based impact refuses incomplete comparisons. `--uncommitted` consumers
 use the same declaration comparison against `HEAD`, including untracked selected
 Go files, instead of matching Git hunk lines to old symbol ranges. Nested analysis
