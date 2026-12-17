@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v1.7.38 — 2026-12-17
 
 **Faster `gograph source`**
 
