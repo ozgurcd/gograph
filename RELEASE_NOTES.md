@@ -1,5 +1,27 @@
 # Release Notes
 
+## v1.7.38 — 2026-12-17
+
+**Faster `gograph source`**
+
+- `gograph source` answers from two small files beside `graph.json` instead of decoding the whole graph: the existing `graph.meta.json` and a new `graph.symbols.json` that holds the declarations. A file line range needs only the first. Output, errors and hints are unchanged.
+- The full graph is still read for `--package`, `--rev`, a stale graph that is about to be rebuilt, missing or outdated sidecars, and any selector that fails.
+- Graphs built by earlier versions gain `graph.symbols.json` at their next rebuild. Run `gograph build . --force` (with the same `--precise` and `--tags`) to add it at once.
+
+Medians of seven runs on this repository (497 Go files, precise index) on Linux amd64 with Go 1.27.5. Larger indexes gain more. Other queries are unchanged.
+
+| Measurement | v1.7.37 | Updated |
+|---|---:|---:|
+| `source <symbol>` | 203 ms | 65 ms |
+| `source <file> --lines 1-40` | 208 ms | 51 ms |
+| Peak memory for `source <symbol>` | 93 MiB | 31 MiB |
+| Peak memory for `source <file> --lines 1-40` | 92 MiB | 21 MiB |
+
+**Runaway freshness checks fixed**
+
+- Sorting the changed files of a stale graph took quadratic time. In a directory with about two million changed Go files, a query could use a full CPU core for hours. The same check now finishes in about a minute.
+- An empty `.git` directory no longer marks a project root, matching Git. Sandboxes can leave one behind as a mount point, and queries below it then scanned every checkout under that directory. A `.git` directory with content, a linked-worktree `.git` file and `go.mod` still mark the root.
+
 ## v1.7.37 — 2026-12-13
 
 **Smaller indexes and caches**

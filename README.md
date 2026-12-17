@@ -51,7 +51,7 @@ gograph build . --precise --strict # CI mode: exit non-zero if precise enrichmen
 gograph stats                      # inspect precision and package/symbol/call counts
 ```
 
-Builds write compact `.gograph/graph.json` and nine Markdown reports. Existing indexes stay readable. The next rewrite compacts the JSON automatically. New shared precise graphs and cached Git revisions use gzip. Run `gograph help caches` for paths and limits.
+Builds write compact `.gograph/graph.json` and nine Markdown reports. Existing indexes stay readable. The next rewrite compacts the JSON automatically. New shared precise graphs and cached Git revisions use gzip. Two small files beside it, `graph.meta.json` and `graph.symbols.json`, let an unchanged build and `gograph source` answer without reading the whole graph. Run `gograph help caches` for paths and limits.
 
 To upgrade with Homebrew, run `brew update` and `brew upgrade --cask ozgurcd/tap/gograph`, then restart any running MCP servers. See the [release notes](RELEASE_NOTES.md) for measured build, query and memory improvements.
 
@@ -80,7 +80,7 @@ gograph path HandleOrder CommitLedger --mermaid
 
 ### 3. CLI and Built-In MCP Server
 
-- **CLI:** Reads `.gograph/graph.json` produced by `gograph build .` (or `--precise`). Check freshness with `gograph stale` (exit `0` current, `2` stale, `1` error).
+- **CLI:** Reads `.gograph/graph.json` produced by `gograph build .` (or `--precise`); `gograph source` usually needs only the small files beside it. Check freshness with `gograph stale` (exit `0` current, `2` stale, `1` error).
 - **MCP (`gograph mcp .`):** Requires no manual build step. It builds an in-memory graph on first use, incrementally reparses changed packages before queries, and writes no disk artifacts unless started with `--persist-refresh`.
 
 > **Local-only analysis:** `gograph` does not execute target code or transmit source or telemetry to external services. It invokes the installed `go` toolchain for module/build context and `--precise` package loading (set `GOPROXY=off GOTOOLCHAIN=local` for offline runs). See [docs/security-model.md](docs/security-model.md) for symlink confinement, `.artifacts.lock` publication, SHA-256 policy markers, and platform atomicity details.

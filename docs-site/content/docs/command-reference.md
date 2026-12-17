@@ -112,7 +112,7 @@ this masking. Pass the same exclusion to MCP startup and restart the server.
 ```bash
 gograph build [path] [--precise] [--strict] [--tags=integration[,tag...]] [--exclude-dirs=dir1,dir2] [--memory-mode=low] [--max-memory=1GiB]
 ```
-Walks and parses a Go repository. Writes compact JSON to `.gograph/graph.json` and nine Markdown reports to `.gograph/`. Existing indented indexes remain readable.
+Walks and parses a Go repository. Writes compact JSON to `.gograph/graph.json`, nine Markdown reports and two small sidecar files to `.gograph/`. Existing indented indexes remain readable.
 Adds `.gograph/` to the Git repository root `.gitignore` when available; outside Git, falls back to the build target `.gitignore`.
 The update accepts only an absent or regular `.gitignore`; a symlink or special
 file is refused without modifying its target.
@@ -137,6 +137,10 @@ metadata plus each active file’s path, package name and digest, and stops when
 source, build context and requested precision match and every report exists.
 The sidecar is used only for the `graph.json` whose size and modification time
 it records; otherwise the decision decodes `graph.json`.
+
+`gograph source` answers from that sidecar and `.gograph/graph.symbols.json`
+(the declarations) under the same rule, so it does not decode the call graph.
+Failures, `--package`, `--rev` and stale graphs still use `graph.json`.
 
 A precise build can reuse a complete graph for the same selected source and build context across worktrees and clones. New entries use gzip. Older JSON entries remain readable and count toward the same `GOGRAPH_CACHE_MAX` limit. Run `gograph help caches` for eligibility rules and paths.
 
@@ -1619,6 +1623,7 @@ on another host, are kept), printing each, and archives an unselected legacy
 pointer; it then refuses while another owner is still live. A legacy pointer never blocks other callers;
 explicitly select older pointer-based sessions by their printed ID to finish
 them. The project root is the nearest directory with `.git` or `go.mod`; an
+empty `.git` directory does not count, as for Git, and an
 ancestor `.gograph` above it is never used. Unset the CLI
 environment selector after ending. Selectors are cooperative attribution, not
 credentials. Unsafe selected markers fail closed; independent readers never

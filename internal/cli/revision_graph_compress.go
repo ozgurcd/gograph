@@ -55,8 +55,9 @@ func compressRevisionGraph(root string) error {
 		_ = os.Remove(temp)
 		return err
 	}
-	// The meta file describes graph.json's size and time; without graph.json
-	// it can never match, so it goes too.
+	// The sidecars describe graph.json's size and time; without graph.json
+	// they can never match, so they go too.
 	_ = os.Remove(filepath.Join(root, filepath.FromSlash(graphMetaFile)))
+	_ = os.Remove(filepath.Join(root, filepath.FromSlash(graphSymbolsFile)))
 	return os.Remove(plain)
 }

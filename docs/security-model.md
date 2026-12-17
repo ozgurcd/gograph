@@ -81,7 +81,10 @@ publication, and freshness contracts enforced by the current binary.
   keep-or-replace decision) and renames the staged files.
 - **Commit marker protocol:** Publication stages `graph.json` and the nine
   Markdown reports, replaces the nine reports first, and replaces `graph.json`
-  last as the publication commit marker.
+  last as the publication commit marker. The sidecars `graph.meta.json` (build
+  metadata and file digests) and `graph.symbols.json` (declarations) follow it.
+  Each records the size and modification time of its `graph.json` and is
+  ignored when they differ, so a crash between the writes costs only speed.
 - **Platform atomicity caveats:** Same-directory rename replacement is atomic
   on Unix-like systems; Go does not guarantee atomic rename semantics on
   non-Unix platforms (including Windows). The ten-file bundle is not a single
@@ -105,6 +108,10 @@ publication, and freshness contracts enforced by the current binary.
   marker. Artifacts with a missing or unsupported marker are untrusted and
   rebuild-required. Older binaries do not enforce this confinement boundary and
   should not be used on untrusted repositories.
+- **Sidecar reads:** `graph.meta.json` and `graph.symbols.json` are read as
+  regular repository-confined files under the same source-policy marker check.
+  `gograph source` answering from them still refuses a file whose bytes differ
+  from the indexed digest, and falls back to `graph.json` on any failure.
 - **Trusted load root:** Serialized `root` fields inside `graph.json` or saved
   baselines are treated as metadata only and are replaced with the trusted load
   directory.
