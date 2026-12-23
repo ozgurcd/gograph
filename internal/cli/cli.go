@@ -67,7 +67,18 @@ var Version = "dev"
 // Run is the entrypoint called from main.
 func Run(args []string) int {
 	invocationError = false
-	if err := graph.ArtifactLimitError(); err != nil {
+	options, args, err := parseProcessOptions(args)
+	if err == nil {
+		var restore func()
+		restore, err = options.apply()
+		defer restore()
+	}
+	if err != nil {
+		if requestsJSON(args) {
+			jsonMode = true
+			defer resetOutputModes()
+			return failCommand(commandFromArgs(args), err.Error())
+		}
 		fmt.Fprintf(os.Stderr, "gograph: %v\n", err)
 		return 2
 	}
@@ -82,7 +93,10 @@ func Run(args []string) int {
 	// The output modes belong to this invocation. Clear them on return so a
 	// later in-process caller of a run* function (tests run many commands in
 	// one process) never inherits an earlier --json, --files-only or --mermaid.
-	defer resetOutputModes()
+	defer func() {
+		resetOutputModes()
+		queryRev, queryBuildTags = "", nil
+	}()
 	resetOutputGraph()
 	resetAutoRefresh()
 	defer resetAutoRefresh()
@@ -291,12 +305,17 @@ func Run(args []string) int {
 		}
 	}
 
+	if options.timings && (args[0] == "mcp" || args[0] == "workspace" && len(args) > 1 && args[1] == "mcp") {
+		return failCommand(args[0], "--timings reports one command; an MCP server answers many")
+	}
+
 	commandIntention = intention
 	autoRefresh.enabled = !noRefresh && !autoRefreshDisabledByEnv() && queryRev == "" && commandAutoRefreshes(args[0])
 	startTime := time.Now()
 	exitCode := dispatch(args)
 	elapsed := time.Since(startTime)
 	warnIfStaleGraph(args[0])
+	finishTimings()
 
 	// Log command telemetry
 	if args[0] != "session" && args[0] != "--session" && args[0] != "mcp" && args[0] != "hook" {
@@ -585,7 +604,7 @@ and member trees; .git and .gograph are excluded from that preflight;
 graph.json must be a regular file beneath a real .gograph directory, and
 graphs with a missing or unsupported source-policy marker are rebuild-required.
 Whole graph, saved-baseline, validation, MCP-reload, and workspace-overlay JSON
-reads reject artifacts larger than ` + graph.ArtifactLimitPhrase() + ` before allocation. Set GOGRAPH_MAX_ARTIFACT_BYTES to a size from 1 MiB to 8 GiB (default 1 GiB); that ceiling is not the soft --max-memory target. A manual build
+reads reject artifacts larger than ` + graph.ArtifactLimitPhrase() + ` before allocation. Set GOGRAPH_MAX_ARTIFACT_BYTES to a size from 1 MiB to 8 GiB (default 1 GiB); --max-artifact-size sets it for one command; that ceiling is not the soft --max-memory target. A manual build
 treats oversized previous graph state as unusable and reconstructs it from source.
 Serialized graph roots are ignored. Use the current binary when analyzing
 untrusted repositories; older binaries do not enforce this source-confinement contract.
@@ -1232,7 +1251,9 @@ func runBuildWithPrevious(args []string, snapshot graphSnapshot) int {
 	if note := droppedTagsNote(previous, options.Tags); note != "" {
 		fmt.Fprintln(os.Stderr, note)
 	}
+	parsed := startPhase("source parse", "")
 	g, err := buildGraphWithConfig(absRoot, buildConfig, configErr, previous)
+	parsed()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error building graph: %v\n", err)
 		return 1
@@ -1241,10 +1262,12 @@ func runBuildWithPrevious(args []string, snapshot graphSnapshot) int {
 	if options.Precise {
 		controller.Reclaim()
 		var reused bool
+		analyzed := startPhase("type-checked analysis", "")
 		g, reused, preciseErr = preciseFromStore(absRoot, g, buildConfig, configErr, func() error {
 			fmt.Println("  running type-checked precision analysis (this may take a moment)...")
 			return enrichGraphPreciselyWithMemory(absRoot, g, buildConfig, configErr, options.Memory)
 		})
+		analyzed()
 		if reused {
 			fmt.Println("  reused the precise graph stored for this exact source and build context")
 		}
@@ -1264,9 +1287,11 @@ func runBuildWithPrevious(args []string, snapshot graphSnapshot) int {
 	}
 
 	jsonPath := filepath.Join(absRoot, graphFile)
+	published := startPhase("index write", "")
 	publication, err := publishWithPrevious(context.Background(), absRoot, g, manualArtifactPublication, func(candidate *graph.Graph, root string) search.StaleResult {
 		return search.StaleWithConfig(candidate, root, buildConfig)
 	}, snapshot)
+	published()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error publishing graph artifacts: %v\n", err)
 		return 1
@@ -2395,7 +2420,7 @@ func runConcurrency(args []string) int {
 }
 
 const testsUsage = "usage: gograph tests [symbol] [--transitive [--package name] [--exact-only]]\n" +
-	"       gograph tests <symbol> --format run|go-test [--package name] [--exact-only]\n" +
+	"       gograph tests <symbol...> --format run|go-test [--package name] [--exact-only]\n" +
 	"       gograph tests <TestName>/<subtest> --format run|go-test   (one literal t.Run subtest)\n" +
 	"       gograph tests --uncommitted|--since <ref> [--format run|go-test] [--exact-only] [--path F]\n" +
 	"       add --skip-passed [--go-flags '<flags>'] [--input <path>] [--trust-env] to leave out tests that passed on identical inputs\n" +
@@ -2524,9 +2549,9 @@ func runTests(args []string) int {
 		return failCommand("tests", "use either --uncommitted or --since <ref>, not both")
 	case changeMode && len(targets) > 0:
 		return failCommand("tests", "--uncommitted and --since select symbols from the diff; do not pass a symbol (--package narrows the selected test packages)\n"+testsUsage)
-	case len(targets) > 1:
-		return failCommand("tests", testsUsage)
-	case format != "" && !changeMode && len(targets) != 1:
+	case len(targets) > 1 && (format == "" || transitive):
+		return failCommand("tests", "several symbols select tests to run: add --format go-test (or run)\n"+testsUsage)
+	case format != "" && !changeMode && len(targets) == 0:
 		return failCommand("tests", "--format requires a symbol, --uncommitted, or --since <ref>\n"+testsUsage)
 	case transitive && !changeMode && len(targets) != 1:
 		return failCommand("tests", testsUsage)
@@ -2544,6 +2569,13 @@ func runTests(args []string) int {
 	}
 	if changeMode {
 		return runTestSelectionForChanges(g, uncommitted, sinceRef, packageName, changePath, format, exactOnly, pageOptions.MaxDepth)
+	}
+	if len(targets) > 1 {
+		selection, err := search.NewSnapshot(g).SelectTestsForTerms(targets, packageName, exactOnly, pageOptions.MaxDepth)
+		if err != nil {
+			return failCommand("tests", err.Error())
+		}
+		return printTestSelection(selection, format)
 	}
 	term := ""
 	if len(targets) > 0 {
@@ -2706,69 +2738,10 @@ func runTestSelectionForSymbol(g *graph.Graph, term, packageName, format string,
 		fmt.Println(command)
 		return 0
 	}
-	snapshot := search.NewSnapshot(g)
-	report := snapshot.TransitiveTests(term, packageName, false)
-	switch report.Status {
-	case "not_found":
-		// A test function is not a product symbol, but naming one asks for
-		// that test: select it so --format go-test prints its run command.
-		entries := search.ResolveTestEntries(g, term)
-		if packageName != "" {
-			entries = testEntriesInPackage(entries, packageName)
-		}
-		switch len(entries) {
-		case 0:
-			// A type, variable or constant selects the tests of its uses.
-			if declarations := search.ResolveDeclarations(g, term, packageName); len(declarations) == 1 {
-				declaration := declarations[0]
-				selection := snapshot.SelectTestsWithin(term, []search.SelectionInput{{StableID: declaration.ID, Name: declaration.Name, File: declaration.File}}, exactOnly, maxDepth)
-				return printTestSelection(selection, format)
-			} else if len(declarations) > 1 {
-				var candidates []string
-				for _, declaration := range declarations {
-					candidates = append(candidates, fmt.Sprintf("%s [package=%s] %s:%d selector %s", declaration.ID, declaration.PackageName, declaration.File, declaration.Line, search.FileSelector(declaration)))
-				}
-				sort.Strings(candidates)
-				return failCommandf("tests", "%q is ambiguous; retry with a stable ID, a file selector or --package: %s", term, strings.Join(candidates, "; "))
-			}
-			// A test helper selects the tests that reach it.
-			if helpers := search.ResolveTestHelpers(g, term, packageName); len(helpers) == 1 {
-				helper := helpers[0]
-				selection := snapshot.SelectTestsWithin(term, []search.SelectionInput{{StableID: helper.ID, Name: helper.Name, File: helper.File}}, exactOnly, maxDepth)
-				return printTestSelection(selection, format)
-			} else if len(helpers) > 1 {
-				var candidates []string
-				for _, helper := range helpers {
-					candidates = append(candidates, fmt.Sprintf("%s [package=%s] %s:%d selector %s", helper.ID, helper.PackageName, helper.File, helper.Line, search.FileSelector(helper)))
-				}
-				sort.Strings(candidates)
-				return failCommandf("tests", "test helper %q is ambiguous; retry with a file selector or --package: %s", term, strings.Join(candidates, "; "))
-			}
-			if hint := search.FileSelectorHint(g, term); hint != "" {
-				return failCommandf("tests", "product symbol %q was not found; %s", term, hint)
-			}
-			return failCommandf("tests", "product symbol %q was not found; use gograph identity <name> to resolve its stable ID", term)
-		case 1:
-			entry := entries[0]
-			selection := snapshot.SelectTestsWithin(term, []search.SelectionInput{{StableID: entry.ID, Name: entry.Name, File: entry.File}}, exactOnly, maxDepth)
-			return printTestSelection(selection, format)
-		default:
-			var candidates []string
-			for _, entry := range entries {
-				candidates = append(candidates, fmt.Sprintf("%s [package=%s] %s:%d selector %s", entry.ID, entry.PackageName, entry.File, entry.Line, search.FileSelector(entry)))
-			}
-			sort.Strings(candidates)
-			return failCommandf("tests", "test function %q is ambiguous; retry with a file selector or --package: %s", term, strings.Join(candidates, "; "))
-		}
-	case "ambiguous":
-		var candidates []string
-		for _, match := range report.MatchedSymbols {
-			candidates = append(candidates, fmt.Sprintf("%s [package=%s] %s:%d selector %s", match.StableID, match.Package, match.File, match.Line, match.Selector))
-		}
-		return failCommandf("tests", "product symbol %q is ambiguous; retry with a stable ID and, when IDs collide, --package: %s", term, strings.Join(candidates, "; "))
+	selection, err := search.NewSnapshot(g).SelectTestsForTerms([]string{term}, packageName, exactOnly, maxDepth)
+	if err != nil {
+		return failCommand("tests", err.Error())
 	}
-	match := report.MatchedSymbols[0]
-	selection := snapshot.SelectTestsWithin(term, []search.SelectionInput{{StableID: match.StableID, Name: match.Name, File: match.File}}, exactOnly, maxDepth)
 	return printTestSelection(selection, format)
 }
 
@@ -2777,7 +2750,9 @@ func runTestSelectionForChanges(g *graph.Graph, uncommitted bool, sinceRef, pack
 	if uncommitted {
 		ref, selector = "HEAD", "--uncommitted"
 	}
+	compared := startPhase("comparison with "+ref, "")
 	changes, err := search.ChangesByGitRef(g, graphRoot(g), ref)
+	compared()
 	if err != nil {
 		return failCommand("tests", err.Error())
 	}
@@ -3684,7 +3659,7 @@ func loadGraph(root string) (*graph.Graph, error) {
 	// the actual gograph project root by walking upward. This lets commands such
 	// as plan and review work from subdirectories.
 	if root == "." {
-		root = rootfind.FindRepositoryRoot()
+		root = workingProjectRoot()
 	}
 	if queryRev != "" {
 		absRoot, err := filepath.Abs(root)
@@ -3720,6 +3695,7 @@ func loadGraphIgnoringRev(root string) (*graph.Graph, error) {
 		return nil, fmt.Errorf("cannot open repository root %s: %w", absRoot, err)
 	}
 	defer func() { _ = reader.Close() }()
+	defer startPhase("index load", indexDetail(absRoot))()
 	var g graph.Graph
 	var parseErr error
 	decode := func(input io.Reader) error {
@@ -3739,6 +3715,9 @@ func loadGraphIgnoringRev(root string) (*graph.Graph, error) {
 		} else if !errors.Is(packedErr, fs.ErrNotExist) {
 			err = fmt.Errorf("read %s: %w", compressedGraphFile, packedErr)
 		}
+	}
+	if errors.Is(err, sourcefs.ErrFileTooLarge) {
+		return nil, fmt.Errorf("cannot read %s: %w; %s", jsonPath, err, artifactLimitHint())
 	}
 	if err != nil {
 		return nil, fmt.Errorf("cannot read %s — run `gograph build` first: %w", jsonPath, err)
@@ -4202,9 +4181,8 @@ OUTPUT FLAGS
                              path, impact, and endpoint.
                              Bare form (no subcommand): gograph --mermaid → architecture
                              overview diagram (shorthand for 'diagram').
-  Stale-graph warning        A query rebuilds a stale graph first unless --no-refresh or
-                             GOGRAPH_NO_REFRESH=1; then, or when the graph was built for another
-                             build context (never refreshed automatically), it prints a WARNING
+  Stale-graph warning        With --no-refresh, or for another build context (never refreshed
+                             automatically), a query of a stale graph prints a WARNING
                              on stderr (JSON: warning, graph_state.freshness "stale").
   --tags <a,b>               Build tags for a query command's freshness check. Without it
                              (and without GOFLAGS -tags) the graph's recorded build tags
@@ -4217,6 +4195,10 @@ OUTPUT FLAGS
                              rebuilding it first (changed packages; recorded precision, tags
                              and excluded dirs). GOGRAPH_NO_REFRESH=1 sets this for every call.
                              Request only one of --json, --files-only, or --mermaid.
+  --root <dir>               Use exactly this project (holds go.mod or .git; no parent search).
+                             Other relative paths resolve from it.
+  --max-artifact-size <size> graph.json limit, 1MiB to 8GiB; also GOGRAPH_MAX_ARTIFACT_BYTES
+  --timings                  Report each phase on stderr.
   -i, --intention <msg>      Explain the technical rationale for executing the command.
                              MANDATORY for all analytical commands when a session is active,
                              unless the session was created with -i (its default intention).
@@ -4250,16 +4232,13 @@ INDEXING
                              reclamation) without changing precision. --max-memory=<size>
                              (e.g. 1GiB) sets a soft Go runtime memory target in low mode, not
                              an RSS cap: mapped files and toolchain subprocesses can exceed it.
-                             Artifacts over {{artifact-limit}} are rejected before allocation
-                             (GOGRAPH_MAX_ARTIFACT_BYTES). build reconstructs oversized previous state from source.
+                             Artifacts over {{artifact-limit}} are rejected before allocation.
                              Inactive build-constrained files, cmd/go wildcard-excluded
                              directories, nested modules (even go.work members), generated
                              sources, go.mod ignore paths, AI worktrees, and Git-ignored
                              paths are automatically skipped. The path resolves to its
                              project root (nearest go.mod or non-empty .git).
-                             One build runs per checkout. Indexes use compact JSON.
-                             Worktrees and clones with the same source and tags share
-                             gzip caches for --precise. See gograph help caches.
+                             Concurrent builds and shared caches: gograph help caches.
   stale [--tags=<tag[,tag...]>] [--exclude-dirs=<dir1,dir2>]
                              Check selected files, build context, and content digests.
                              Exit 0 when current, 2 when stale, and 1 on error;
@@ -4735,7 +4714,8 @@ EXTRACTION
                              first, with depth and stable-ID path. --max-depth N keeps tests
                              whose shortest path is at most N calls (also for selections).
                              --uncommitted, --since <ref>, or --format select every test that
-                             reaches the changed (or named) symbols and print, per package,
+                             reaches the changed (or named) symbols (several may be named:
+                             one graph load, one merged selection) and print, per package,
                              an anchored -run pattern (gograph.test_selection.v1 with --json);
                              --format go-test prints one runnable go test line per package,
                              with the graph's -tags. A test function name selects that
@@ -5210,7 +5190,7 @@ func runStale(rawArgs []string) int {
 			return failCommand("stale", err.Error())
 		}
 	}
-	sr := search.StaleForQuery(g, graphRoot(g), nil)
+	sr := loadedGraphStale(g)
 	if len(normalizedTags) > 0 || len(excludeDirs) > 0 {
 		if len(excludeDirs) == 0 && g.Build != nil && g.Build.Selection != nil {
 			excludeDirs = g.Build.Selection.ExcludeDirs
@@ -6328,7 +6308,9 @@ func runImpactUncommittedWithOptions(g *graph.Graph, options search.ImpactOption
 // runImpactSince computes the blast radius of all symbols changed since a git ref.
 func runImpactSinceWithOptions(g *graph.Graph, ref string, options search.ImpactOptions) int {
 	root := graphRoot(g)
+	compared := startPhase("comparison with "+ref, "")
 	changes, err := search.ChangesByGitRef(g, root, ref)
+	compared()
 	if err != nil {
 		return failCommand("impact", err.Error())
 	}
@@ -7957,19 +7939,6 @@ func runWhatsnew(args []string) int {
 		fmt.Println("No release notes in this range.")
 	}
 	return 0
-}
-
-// testEntriesInPackage keeps test functions whose package name or import path
-// is packageName.
-func testEntriesInPackage(entries []graph.SymbolNode, packageName string) []graph.SymbolNode {
-	var kept []graph.SymbolNode
-	for _, entry := range entries {
-		importPath, _, _ := strings.Cut(entry.ID, "::")
-		if entry.PackageName == packageName || importPath == packageName {
-			kept = append(kept, entry)
-		}
-	}
-	return kept
 }
 
 // emptyCallGraphMessage tells an absent declaration apart from one with no

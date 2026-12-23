@@ -74,4 +74,7 @@ ARTIFACT CEILING
   an oversized previous graph from source. This is not --max-memory.
   GOGRAPH_MAX_ARTIFACT_BYTES  size from 1MiB to 8GiB (default 1GiB; for example
                               2GiB). An invalid value refuses startup.
+  --max-artifact-size <size>  the same for one command or gograph mcp server;
+                              overrides the variable. A larger graph needs the
+                              limit on every read, so prefer the variable then.
 `

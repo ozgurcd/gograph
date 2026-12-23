@@ -48,6 +48,7 @@ func commandTakesRev(args []string) error {
 // graph checked for freshness. Comparisons already have a working graph
 // from which to inherit the build context.
 func loadRevisionGraph(projectRoot, ref string, working *graph.Graph) (*graph.Graph, error) {
+	defer startPhase("graph of "+ref, "")()
 	key := projectRoot + "\x00" + ref
 	if root, ok := revisionRoots[key]; ok {
 		return loadGraphIgnoringRev(root)

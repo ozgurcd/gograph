@@ -24,6 +24,7 @@ gograph impact Store.Save
 gograph callers Store.Save --mermaid
 gograph tests Store.Save --transitive
 gograph tests --uncommitted --format go-test --max-depth 3
+gograph tests Store.Save Store.Load --format go-test   # several symbols, one graph load
 gograph boundaries && gograph gate
 
 # Built-in stdio MCP server (no manual build step required)

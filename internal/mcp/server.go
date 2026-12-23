@@ -2369,7 +2369,8 @@ func initNewTools(
 		mcp.WithBoolean("transitive", mcp.Description("Return reverse-transitive test attribution; requires symbol")),
 		mcp.WithBoolean("exact_only", mcp.Description("With transitive=true, omit paths containing possible edges")),
 		mcp.WithString("package", mcp.Description("Package name or import path: picks the symbol (transitive/select) or keeps its tests (uncommitted/since)")),
-		mcp.WithBoolean("select", mcp.Description("With symbol: return gograph.test_selection.v1, the tests to run grouped per package with an anchored go test -run pattern and ready commands")),
+		mcp.WithArray("symbols", mcp.WithStringItems(), mcp.Description("Symbols for select=true")),
+		mcp.WithBoolean("select", mcp.Description("With symbol(s): gograph.test_selection.v1, the tests to run per package")),
 		mcp.WithBoolean("uncommitted", mcp.Description("Select the tests to run for all uncommitted changes (gograph.test_selection.v1)")),
 		mcp.WithString("since", mcp.Description("Git ref (e.g. 'main', 'HEAD~1'): select the tests to run for all changes since this ref (gograph.test_selection.v1)")),
 		mcp.WithString("path", mcp.Description("With uncommitted or since: only changes in this repo file or directory")),
@@ -2387,6 +2388,7 @@ func initNewTools(
 		sinceRef := ""
 		packageName := ""
 		changePath := ""
+		var symbols []string
 		pageOptions := search.TestsPageOptions{}
 		if args, ok := request.Params.Arguments.(map[string]any); ok {
 			maxDepth, err := integerArg(args, "max_depth", 0)
@@ -2412,6 +2414,25 @@ func initNewTools(
 			sinceRef, _ = args["since"].(string)
 			packageName, _ = args["package"].(string)
 			changePath, _ = args["path"].(string)
+			if values, ok := args["symbols"].([]any); ok {
+				for _, value := range values {
+					symbol, ok := value.(string)
+					if !ok || strings.TrimSpace(symbol) == "" {
+						return mcp.NewToolResultError("symbols must be non-empty strings"), nil
+					}
+					symbols = append(symbols, symbol)
+				}
+			}
+		}
+		if len(symbols) > 0 {
+			if !selectTests || transitive || uncommitted || sinceRef != "" || strings.TrimSpace(term) != "" {
+				return mcp.NewToolResultError("symbols requires select=true, without symbol, transitive, uncommitted or since"), nil
+			}
+			selection, err := queriesForRequest(ctx).SelectTestsForTerms(symbols, packageName, exactOnly, pageOptions.MaxDepth)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return jsonToolResult(selection)
 		}
 		if changePath != "" && !uncommitted && sinceRef == "" {
 			return mcp.NewToolResultError("path keeps the changes in one file or directory: use it with uncommitted=true or since"), nil

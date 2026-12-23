@@ -1,5 +1,23 @@
 # Release Notes
 
+## Unreleased
+
+**Choose the project, the size limit and see where time goes**
+
+- `--root <dir>` runs any command in exactly that project. The directory itself must hold `go.mod` or `.git`; gograph does not search its parents. Other relative paths resolve from it.
+- A text query answered from the project of a parent directory now names that project on stderr. `--json` output and its empty stderr are unchanged.
+- `--max-artifact-size <size>` sets the largest `graph.json` for one command or MCP server, from 1 MiB to 8 GiB. It overrides `GOGRAPH_MAX_ARTIFACT_BYTES`. The size error names both settings.
+- `--timings` reports the project root, the index size and each phase on stderr. A phase is printed when it starts, so a command stopped by a timeout shows where it was.
+
+**Select tests for several symbols at once**
+
+- `gograph tests A B C --format go-test` loads the graph once and prints one merged selection. MCP: `gograph_tests` with `select=true` and `symbols`. JSON `roots` counts the tests of each symbol. A symbol that does not resolve is listed under `unselected` and makes the selection `partial`; the command fails only when none resolves.
+
+**Faster flow analysis and freshness checks**
+
+- The freshness check that runs before every query reads files in parallel (at most 8 at a time), and `gograph stale` runs it once instead of twice. On a 440 MB index of about 3,600 Go files on an Apple silicon Mac, `stale` went from 1.38 s to 0.39 s, and `callers`, `source` and `plan` became 11 to 20 percent faster. Results are unchanged.
+- `gograph flow` does less repeated work. Findings are unchanged. On gograph's own precise index (41 MB) it went from 11.0 s to 4.6 s, and peak memory from 986 MB to 799 MB.
+
 ## v1.7.39 — 2026-12-17
 
 **Queries read only what they need**

@@ -132,7 +132,9 @@ func loadedGraphStale(g *graph.Graph) search.StaleResult {
 	if outputGraph.stale != nil && outputGraph.graph == g {
 		return *outputGraph.stale
 	}
+	checked := startPhase("freshness check", "")
 	stale := search.StaleForQuery(g, graphRoot(g), queryBuildTags)
+	checked()
 	if outputGraph.graph == g {
 		outputGraph.stale = &stale
 	}
