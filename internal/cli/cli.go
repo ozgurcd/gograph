@@ -575,7 +575,11 @@ Partial builds record parse failures and selection/security warnings in graph.js
 
 CLI graph-backed analysis uses the last trusted persisted graph, written by a manual build or an
 opt-in MCP publication; a query that finds it stale rebuilds it first with its recorded precision,
-tags and excluded dirs (--no-refresh or GOGRAPH_NO_REFRESH=1 turns this off). Repository graph-backed --json envelopes add
+tags and excluded dirs (--no-refresh or GOGRAPH_NO_REFRESH=1 turns this off).
+The project is the nearest directory with go.mod or .git; a text query answered from a
+parent directory's project names it on stderr. --root <dir> uses exactly that project.
+--timings reports each phase on stderr as it starts and ends; use it when a command
+is slow or times out. Repository graph-backed --json envelopes add
 gograph.graph-state.v1 so source, freshness, completeness, precision, refresh,
 and persistence are explicit. Text stats/stale show the persisted state.
 The MCP server checks source freshness and newer persisted graphs per call.
@@ -948,6 +952,9 @@ sql [term] [--table T] [--verb V] [--access read|write|ddl] [--function F]
                        remain included unless --no-tests is set. Pages default to 100,
                        allow at most 200, and expose total/returned/truncated/next_cursor.
 tests [sym] [--transitive] [--exact-only] [--package <name>]
+tests <sym...> --format go-test
+                     : tests to run for one or several symbols; one index load, one merged
+                       selection, unresolved symbols listed as unselected
                      : direct attributed test calls by default; Receiver.Method and stable IDs
                        are accepted. --transitive returns every
                        test with an exact/possible stable-ID path to one product symbol.

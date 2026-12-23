@@ -23,7 +23,7 @@ var TaskIndex = []TaskIndexEntry{
 	{"plan an edit (callers, tests, risk)", "gograph plan <symbol>", "gograph_plan"},
 	{"blast radius of a change", "gograph impact <symbol>|--uncommitted|--since <ref>", "gograph_impact"},
 	{"choose which tests to run for a change", "gograph tests --uncommitted --format go-test", "gograph_tests uncommitted=true"},
-	{"choose which tests to run for a symbol", "gograph tests <symbol> --format go-test --max-depth 3", "gograph_tests select=true"},
+	{"choose which tests to run for a symbol", "gograph tests <symbol...> --format go-test --max-depth 3", "gograph_tests select=true (symbol or symbols)"},
 	{"list tests that reach a symbol", "gograph tests <symbol> --transitive", "gograph_tests transitive=true"},
 	{"what one test exercises (static)", "gograph coverage <test>", "gograph_coverage"},
 	{"find untested code", "gograph untested [--coverprofile cover.out]", "gograph_untested"},

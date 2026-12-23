@@ -198,7 +198,8 @@ cross-package method sets and dispatch targets remain correct.
     and new graphs.
   - **Artifact memory safety**: Whole graph, saved-baseline, validation, MCP
     reload, and workspace-overlay JSON reads reject artifacts larger than 1 GiB
-    before allocation. `GOGRAPH_MAX_ARTIFACT_BYTES` overrides that ceiling
+    before allocation. `GOGRAPH_MAX_ARTIFACT_BYTES`, or `--max-artifact-size`
+    for one command, overrides that ceiling
     (1 MiB to 8 GiB; sizes match `--max-memory`, for example `1536MiB` or
     `2GiB`). An invalid value refuses startup. This is not the soft
     `--max-memory` runtime target. Query-only commands return rebuild guidance.
