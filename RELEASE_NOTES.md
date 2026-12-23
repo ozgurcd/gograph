@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v1.7.40 — 2026-12-23
 
 **Choose the project, the size limit and see where time goes**
 
