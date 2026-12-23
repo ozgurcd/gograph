@@ -1,5 +1,6 @@
 # gograph
 
+[![Go Reference](https://pkg.go.dev/badge/github.com/ozgurcd/gograph.svg)](https://pkg.go.dev/github.com/ozgurcd/gograph)
 [![Go Report Card](https://goreportcard.com/badge/github.com/ozgurcd/gograph)](https://goreportcard.com/report/github.com/ozgurcd/gograph)
 [![Coverage](https://codecov.io/gh/ozgurcd/gograph/graph/badge.svg)](https://codecov.io/gh/ozgurcd/gograph)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
