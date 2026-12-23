@@ -108,8 +108,9 @@ vulnerability-check: build
 	@echo "Scanning the freshly built native binary..."
 	$(GRYPE) file:$(BUILD_DIR)/$(BINARY) --fail-on high
 
+# Counts code that any package's tests run, not only its own package's.
 test-coverage:
-	go test ./... -coverprofile=coverage.out
+	go test -count=1 -coverpkg=./... -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out
 
 test-fuzz:

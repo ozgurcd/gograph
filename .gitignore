@@ -37,3 +37,6 @@ llm-wiki/packages/*
 opencode.json
 docs/private
 docs-site/public/
+
+# Local release checklist
+/RELEASING.md
