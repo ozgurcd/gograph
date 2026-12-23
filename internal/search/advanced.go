@@ -11,6 +11,7 @@ import (
 
 	"github.com/ozgurcd/gograph/internal/buildctx"
 	"github.com/ozgurcd/gograph/internal/graph"
+	"github.com/ozgurcd/gograph/internal/parallel"
 	"github.com/ozgurcd/gograph/internal/pathrank"
 	"github.com/ozgurcd/gograph/internal/scanner"
 	"github.com/ozgurcd/gograph/internal/sourcefs"
@@ -575,11 +576,30 @@ func staleWithSelection(g *graph.Graph, root string, files []string, buildContex
 	if sourceReader != nil {
 		defer func() { _ = sourceReader.Close() }()
 	}
-	for _, path := range files {
+	type currentFile struct {
+		info   os.FileInfo
+		digest string // empty when the file cannot be read or need not be
+	}
+	inspected := make([]currentFile, len(files))
+	parallel.For(len(files), func(index int) {
+		info, err := os.Stat(files[index])
+		if err != nil {
+			return
+		}
+		inspected[index].info = info
+		rel := graphFileRelative(root, files[index])
+		if sourceErr != nil || previousDigests[rel] == "" {
+			return
+		}
+		if source, err := sourceReader.ReadFile(rel); err == nil {
+			inspected[index].digest = graph.SourceDigest(source)
+		}
+	})
+	for index, path := range files {
 		rel := graphFileRelative(root, path)
 		currentFiles[rel] = struct{}{}
-		info, err := os.Stat(path)
-		if err != nil {
+		info := inspected[index].info
+		if info == nil {
 			continue
 		}
 		if newestMtime.IsZero() || info.ModTime().After(newestMtime) {
@@ -595,12 +615,7 @@ func staleWithSelection(g *graph.Graph, root string, files []string, buildContex
 			}
 			continue
 		}
-		if sourceErr != nil {
-			staleFiles[rel] = struct{}{}
-			continue
-		}
-		source, err := sourceReader.ReadFile(rel)
-		if err != nil || graph.SourceDigest(source) != oldDigest {
+		if inspected[index].digest != oldDigest {
 			staleFiles[rel] = struct{}{}
 		}
 	}

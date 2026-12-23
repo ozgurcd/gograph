@@ -18,6 +18,7 @@ import (
 
 	"github.com/ozgurcd/gograph/internal/buildctx"
 	"github.com/ozgurcd/gograph/internal/gitenv"
+	"github.com/ozgurcd/gograph/internal/parallel"
 )
 
 // UnsafeSourceFileError reports a Go build input or metadata entry that could
@@ -484,6 +485,7 @@ func walkSelection(root string, config buildctx.Config) (paths, inactive, nested
 	if moduleErr != nil {
 		errs = append(errs, moduleErr)
 	}
+	var sources []string
 	candidatesByDir := make(map[string][]string)
 
 	walkRoot := root
@@ -542,19 +544,23 @@ func walkSelection(root string, config buildctx.Config) (paths, inactive, nested
 		if aerr == nil && gitIgnore.isIgnored(absPath) {
 			return nil
 		}
-		skip, serr := ShouldIgnoreFile(path)
-		if serr != nil {
-			errs = append(errs, serr)
-			return nil
-		}
-		if !skip {
-			dir := filepath.Dir(path)
-			candidatesByDir[dir] = append(candidatesByDir[dir], path)
-		}
+		sources = append(sources, path)
 		return nil
 	})
 	if err != nil {
 		errs = append(errs, err)
+	}
+	ignored, ignoreErrs := make([]bool, len(sources)), make([]error, len(sources))
+	parallel.For(len(sources), func(index int) {
+		ignored[index], ignoreErrs[index] = ShouldIgnoreFile(sources[index])
+	})
+	for index, path := range sources {
+		if ignoreErrs[index] != nil {
+			errs = append(errs, ignoreErrs[index])
+		} else if !ignored[index] {
+			dir := filepath.Dir(path)
+			candidatesByDir[dir] = append(candidatesByDir[dir], path)
+		}
 	}
 
 	dirs := make([]string, 0, len(candidatesByDir))
@@ -562,9 +568,13 @@ func walkSelection(root string, config buildctx.Config) (paths, inactive, nested
 		dirs = append(dirs, dir)
 	}
 	sort.Strings(dirs)
-	for _, dir := range dirs {
+	packages, importErrs := make([]*build.Package, len(dirs)), make([]error, len(dirs))
+	parallel.For(len(dirs), func(index int) {
+		packages[index], importErrs[index] = buildContext.ImportDir(dirs[index], 0)
+	})
+	for index, dir := range dirs {
 		candidates := candidatesByDir[dir]
-		pkg, importErr := buildContext.ImportDir(dir, 0)
+		pkg, importErr := packages[index], importErrs[index]
 		if pkg == nil {
 			// Without partial package metadata there is no trustworthy way to
 			// classify the directory. Preserve AST mode's historical fail-open
