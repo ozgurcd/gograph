@@ -110,6 +110,31 @@ func TestCLIAndMCPTransitiveTestsParity(t *testing.T) {
 	}
 }
 
+func TestCLIAndMCPSeveralSymbolSelectionParity(t *testing.T) {
+	g := attributionParityGraph()
+	symbols := []string{"example.com/parity::HandleRevoke", "Missing"}
+	want, err := search.NewSnapshot(g).SelectTestsForTerms(symbols, "", false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want.Status != "partial" || len(want.Roots) != 1 || len(want.Unselected) != 1 || want.TestCount == 0 {
+		t.Fatalf("CLI-native selection = %#v", want)
+	}
+	handler := setupHandlers(t, g)["gograph_tests"]
+	text := callTool(t, handler, map[string]any{"symbols": []any{symbols[0], symbols[1]}, "select": true})
+	var got search.TestSelection
+	if err := json.Unmarshal([]byte(text), &got); err != nil {
+		t.Fatalf("decode MCP selection: %v\n%s", err, text)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("MCP selection = %#v, want CLI-native %#v", got, want)
+	}
+	result, err := handler(context.Background(), mcp.CallToolRequest{Params: mcp.CallToolParams{Arguments: map[string]any{"symbols": []any{symbols[0]}}}})
+	if err != nil || !result.IsError {
+		t.Fatalf("symbols without select=true was accepted: %v %#v", err, result)
+	}
+}
+
 func TestMCPDirectTestsAcceptsReceiverQualifiedMethod(t *testing.T) {
 	g := attributionParityGraph()
 	g.TestEdges = append(g.TestEdges, graph.TestEdge{

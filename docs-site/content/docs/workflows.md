@@ -87,6 +87,8 @@ more specific focused query. `explore` does not replace the required plan step.
 6. **Run only the tests that reach the change**:
    ```bash
    gograph tests --uncommitted --format go-test --max-depth 3
+   # or name several symbols; the index is loaded once
+   gograph tests Store.Save Store.Load --format go-test
    ```
    Prints one `go test <package> -run '^(TestA|TestB)$'` line per package
    (with the graph's `-tags`); run them. Drop `--max-depth` for every reaching

@@ -46,7 +46,7 @@ func ProjectRootFrom(start string) (string, bool) {
 		dir = lexical
 	}
 	for {
-		if hasGitBoundary(dir) || hasRegularFile(dir, "go.mod") {
+		if IsProjectRoot(dir) {
 			return lexicalAlias(lexical, dir), true
 		}
 		parent := filepath.Dir(dir)
@@ -55,6 +55,11 @@ func ProjectRootFrom(start string) (string, bool) {
 		}
 		dir = parent
 	}
+}
+
+// IsProjectRoot reports whether dir itself holds a .git entry or a go.mod file.
+func IsProjectRoot(dir string) bool {
+	return hasGitBoundary(dir) || hasRegularFile(dir, "go.mod")
 }
 
 // lexicalAlias returns the lexical ancestor of start that is the same

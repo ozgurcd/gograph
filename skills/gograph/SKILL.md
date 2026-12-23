@@ -98,7 +98,9 @@ Packaged and generated registrations keep refresh persistence off by default.
    `max_depth=3` (`--max-depth 3`) to keep nearby tests when the selection is
    broad, and `exact_only=true` to drop dynamic-dispatch paths. For one symbol
    use `symbol=<symbol>` with `select=true` (a test helper in a `_test.go` file selects the tests that reach it), or `transitive=true` to list
-   reaching tests in bounded pages. CLI `gograph tests --uncommitted
+   reaching tests in bounded pages. For several symbols pass them in one call:
+   `symbols=[...]` with `select=true` (CLI `gograph tests A B --format go-test`).
+   CLI `gograph tests --uncommitted
    --skip-passed --run` also skips tests that already passed on identical
    inputs (`gograph help test-memory`). Still run the repository's required
    checks before finishing.

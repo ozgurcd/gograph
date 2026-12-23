@@ -24,6 +24,7 @@ gograph impact Store.Save
 gograph callers Store.Save --mermaid
 gograph tests Store.Save --transitive
 gograph tests --uncommitted --format go-test --max-depth 3
+gograph tests Store.Save Store.Load --format go-test   # several symbols, one graph load
 gograph boundaries && gograph gate
 
 # Built-in stdio MCP server (no manual build step required)
@@ -80,7 +81,7 @@ gograph path HandleOrder CommitLedger --mermaid
 
 ### 3. CLI and Built-In MCP Server
 
-- **CLI:** Reads `.gograph/graph.json` produced by `gograph build .` (or `--precise`); `gograph source` usually needs only the small files beside it. Check freshness with `gograph stale` (exit `0` current, `2` stale, `1` error).
+- **CLI:** Reads `.gograph/graph.json` produced by `gograph build .` (or `--precise`); `gograph source` usually needs only the small files beside it. Check freshness with `gograph stale` (exit `0` current, `2` stale, `1` error). `--root <dir>` selects exactly one project, `--timings` shows where a slow command spends its time, and `--max-artifact-size` raises the 1 GiB index limit.
 - **MCP (`gograph mcp .`):** Requires no manual build step. It builds an in-memory graph on first use, incrementally reparses changed packages before queries, and writes no disk artifacts unless started with `--persist-refresh`.
 
 > **Local-only analysis:** `gograph` does not execute target code or transmit source or telemetry to external services. It invokes the installed `go` toolchain for module/build context and `--precise` package loading (set `GOPROXY=off GOTOOLCHAIN=local` for offline runs). See [docs/security-model.md](docs/security-model.md) for symlink confinement, `.artifacts.lock` publication, SHA-256 policy markers, and platform atomicity details.
@@ -134,7 +135,7 @@ Query and composed-analysis commands support `--json`; `--files-only` emits dedu
 | **Navigation** | `explore`, `query`, `strings`, `callers [--depth N]`, `callees [--depth N]`, `path`, `source`, `node` | Ranked discovery, symbol/string search, call chains, exact AST source extraction. |
 | **Context** | `context`, `explain`, `focus`, `endpoint`, `summary` | Bundled structural evidence in a single call. |
 | **Change Analysis** | `plan`, `review [--uncommitted]`, `risk`, `impact [--uncommitted\|--since]`, `changes [--git]`, `api --since` | Pre-edit impact planning, post-edit review, blast radius, and API drift. |
-| **Testing & Coverage** | `tests [symbol] [--transitive]`, `tests --uncommitted\|--since <ref> --format go-test [--package <pkg>]`, `tests ... --skip-passed --run [--max-time D] [--stop-on-fail]`, `coverage <TestFunc>`, `untested [--coverprofile]`, `uncovered --uncommitted --coverprofile`, `fixtures`, `mocks` | Direct/transitive test attribution, runnable `go test -run` selection, untested paths, and unexecuted changed lines. |
+| **Testing & Coverage** | `tests [symbol] [--transitive]`, `tests <symbol...> --format go-test`, `tests --uncommitted\|--since <ref> --format go-test [--package <pkg>]`, `tests ... --skip-passed --run [--max-time D] [--stop-on-fail]`, `coverage <TestFunc>`, `untested [--coverprofile]`, `uncovered --uncommitted --coverprofile`, `fixtures`, `mocks` | Direct/transitive test attribution, runnable `go test -run` selection, untested paths, and unexecuted changed lines. |
 | **Architecture & CI** | `boundaries [--create]`, `gate [init]`, `check [--since\|--uncommitted]`, `coupling`, `complexity [--no-tests] [--top N]`, `godobj`, `orphans`, `arity`, `snapshot` | Layer import rules (`gograph/boundaries.json`), CI metric gates (`.gograph.yml`), complexity, coupling, and unreachable-symbol sweeps. |
 | **Machine Validation** | `version --json`, `validate --repo PATH --binding-json JSON --json`, `whatsnew [--since vX.Y.Z]` | Closed structural and policy predicates (`imports_only_from`, `callers_only_from`, `call_arg_constant`) with tri-state exit codes (`0` pass, `1` fail, `2` cannot evaluate). |
 | **Types & Infrastructure** | `implementers`, `interfaces`, `fields`, `embeds`, `constructors`, `literals`, `usages`, `mutate`, `schema`, `routes`, `sql`, `envs`, `errors`, `concurrency [--locks <function>]`, `globals`, `httpcalls`, `deps`, `dependents`, `imports` | Interface satisfaction, mutations, HTTP routes, static PostgreSQL queries, env reads, concurrency (with per-function lock scopes), and package dependencies. |

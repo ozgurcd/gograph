@@ -456,6 +456,16 @@ fi
 Avoid `gograph stale || gograph build .`: that also rebuilds after exit `1` and
 can mask a real freshness-check failure.
 
+The project is the nearest directory with `go.mod` or `.git`. A text query from
+a subdirectory names that project on stderr; `--root <dir>` selects exactly one
+project instead, without searching parents (use it in scratch directories). If
+a command is slow or times out, repeat it with `--timings`: each phase is
+printed as it starts. Raise the 1 GiB index limit with `--max-artifact-size`
+or `GOGRAPH_MAX_ARTIFACT_BYTES`.
+
+To choose tests for several symbols, pass them together, `gograph tests A B C
+--format go-test` (MCP `select=true`, `symbols`), so the graph is loaded once.
+
 Graph queries do this themselves: a CLI query that finds the graph stale
 rebuilds it (changed packages only, with the recorded precision, tags and
 excluded directories) and prints `gograph: rebuilt the stale graph ...` on

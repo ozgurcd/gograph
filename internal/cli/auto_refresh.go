@@ -82,6 +82,7 @@ func refreshStaleLoadedGraph(g *graph.Graph, info os.FileInfo) *graph.Graph {
 		return g
 	}
 	lastBuildReusedGraph = false
+	defer startPhase("index rebuild", "")()
 	if code := runQuietBuild(autoRefreshBuildArgs(g, root), graphSnapshot{g, info}); code != exitSuccess {
 		reportAutoRefresh("the graph is stale and the automatic rebuild failed; answering from the stale graph")
 		return g

@@ -119,7 +119,8 @@ publication, and freshness contracts enforced by the current binary.
   directory.
 - **1 GiB artifact cap:** Whole-artifact JSON reads (graph load, saved
   baselines, validation, MCP reload, workspace overlays) reject files larger
-  than 1 GiB before allocation. `GOGRAPH_MAX_ARTIFACT_BYTES` overrides that
+  than 1 GiB before allocation. `GOGRAPH_MAX_ARTIFACT_BYTES`, or
+  `--max-artifact-size` for one command, overrides that
   ceiling for the process, using the same sizes as `--max-memory` (`1536MiB`,
   `2GiB`, `2GB`, or a raw byte count). Values below 1 MiB or above 8 GiB, and
   any unparseable value, refuse startup. This ceiling is not the soft Go

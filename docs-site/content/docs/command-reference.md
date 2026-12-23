@@ -47,6 +47,21 @@ Global flags may appear before or after the command:
   by `session create`. The flag overrides the environment. Omission keeps a
   read-only caller outside other agents' audits; writes still refuse when another
   caller owns an active session. Independent callers may create concurrently.
+- `--root <dir>`: Run in this project instead of the one found from the current
+  directory. `dir` itself must hold `go.mod` or `.git`; its parents are not
+  searched. Other relative paths on the command line resolve from it, as with
+  `git -C`. Without `--root`, the project is the nearest directory with
+  `go.mod` or `.git`, and a text query whose project is a parent of the current
+  directory names it on stderr (not under `--json`, whose stderr stays empty).
+  MCP tools take `root`.
+- `--timings`: Report on stderr the project root, the index file and size, and
+  each phase (root lookup, freshness check, index load, index rebuild, source
+  parse, type-checked analysis, comparison with a revision) as it starts and
+  ends, then the query and the total. After a timeout the last line shows the
+  phase that was running. Not accepted by `mcp`.
+- `--max-artifact-size <size>`: The ceiling described next, for one command or
+  one `gograph mcp` server. It overrides the variable. A graph built above
+  1 GiB needs the raised limit on every later read, so prefer the variable then.
 - `GOGRAPH_MAX_ARTIFACT_BYTES`: Ceiling for whole graph, saved-baseline,
   validation, MCP-reload, and workspace-overlay JSON reads. The default is
   1 GiB. Sizes match `--max-memory` (`1536MiB`, `2GiB`, `2GB`, or a raw byte
@@ -183,7 +198,8 @@ cross-package method sets and dispatch targets remain correct.
     and new graphs.
   - **Artifact memory safety**: Whole graph, saved-baseline, validation, MCP
     reload, and workspace-overlay JSON reads reject artifacts larger than 1 GiB
-    before allocation. `GOGRAPH_MAX_ARTIFACT_BYTES` overrides that ceiling
+    before allocation. `GOGRAPH_MAX_ARTIFACT_BYTES`, or `--max-artifact-size`
+    for one command, overrides that ceiling
     (1 MiB to 8 GiB; sizes match `--max-memory`, for example `1536MiB` or
     `2GiB`). An invalid value refuses startup. This is not the soft
     `--max-memory` runtime target. Query-only commands return rebuild guidance.
@@ -866,7 +882,7 @@ Finds potential paths from untrusted inputs to security-sensitive operations. Te
 gograph tests [symbol] [--json]
 gograph tests <symbol> --transitive [--exact-only] [--package name] [--max-depth N] [--limit N] [--cursor T] [--json]
 gograph tests --uncommitted|--since <ref> [--format run|go-test] [--exact-only] [--max-depth N] [--json]
-gograph tests <symbol> --format run|go-test [--package name] [--exact-only] [--max-depth N] [--json]
+gograph tests <symbol...> --format run|go-test [--package name] [--exact-only] [--max-depth N] [--json]
 ```
 **Which tests to run for a change.** `--uncommitted` (working tree against
 `HEAD`), `--since <ref>`, or `--format` with one symbol select every test that
@@ -883,6 +899,12 @@ commands, one per package, with the graph's `-tags`:
 go test -tags=integration example.com/app/calc -run '^(TestMul|TestTotal)$'
 go test example.com/app/api
 ```
+
+Several symbols (`gograph tests A B C --format go-test`, MCP `select=true` with
+`symbols`) load the graph once and return one merged selection: `roots` counts
+the tests of each symbol, and a symbol that does not resolve is listed under
+`unselected` and makes the status `partial`. The command fails only when none
+resolves. Select a subtest on its own.
 
 A package whose every test is selected runs without `-run`, and long patterns
 are split at 16 KiB. `--path F` (MCP `path`) keeps only the changes in file or directory `F` and

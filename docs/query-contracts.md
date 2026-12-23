@@ -158,6 +158,17 @@ MCP has no per-call revision.
 
 A CLI query uses the revision graph that passed its freshness check. The reader streams the compressed JSON and enforces the artifact limit on both the stored and expanded graph. For a deleted declaration, CLI review and test selection can use the base revision to recover former callers and tests. They inherit the working graph’s build context.
 
+A CLI query answers from the nearest directory with `go.mod` or `.git`. When
+that is a parent of the working directory, text output names it on stderr;
+`--json` keeps stderr empty. `--root <dir>` (MCP `root`) selects exactly one
+project and never falls back to a parent. `--timings` adds phase lines to stderr
+only; it never changes stdout.
+
+`gograph tests A B --format go-test` and MCP `gograph_tests` with `select=true`
+and `symbols` return the same `gograph.test_selection.v1`: `roots` holds the test
+count of each symbol, and unresolved names are in `unselected` with status
+`partial`. The call fails only when no name resolves.
+
 A CLI graph query whose persisted graph is stale for the same build context
 rebuilds it once before answering (as `gograph build` would, with the graph's
 recorded precision, build tags and excluded directories) and reports that on

@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/ozgurcd/gograph/internal/graph"
-	"github.com/ozgurcd/gograph/internal/rootfind"
 	"github.com/ozgurcd/gograph/internal/search"
 	"github.com/ozgurcd/gograph/internal/sourcefs"
 )
@@ -56,6 +55,7 @@ func loadGraphSections(root string, want func(string) bool) *graph.Graph {
 		return nil
 	}
 	defer func() { _ = reader.Close() }()
+	defer startPhase("index load", "needed parts of "+indexDetail(meta.Root))()
 	var g *graph.Graph
 	err = reader.WithRegularFile(graphFile, graph.MaxArtifactBytes, func(file *os.File) error {
 		info, err := file.Stat()
@@ -104,7 +104,7 @@ func partialGraphSource(root string) (*graph.Graph, *graphMeta) {
 		return nil, nil
 	}
 	if root == "." {
-		root = rootfind.FindRepositoryRoot()
+		root = workingProjectRoot()
 	}
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
@@ -116,7 +116,9 @@ func partialGraphSource(root string) (*graph.Graph, *graphMeta) {
 // partialFreshness checks the files meta records. It reports false when the
 // graph is stale and the full load may rebuild it.
 func partialFreshness(meta *graph.Graph) (search.StaleResult, bool) {
+	checked := startPhase("freshness check", "")
 	stale := search.StaleForQuery(meta, meta.Root, queryBuildTags)
+	checked()
 	return stale, !stale.IsStale || !autoRefresh.enabled || autoRefresh.done
 }
 
