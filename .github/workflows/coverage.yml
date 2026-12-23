@@ -1,0 +1,48 @@
+name: Coverage
+
+# Publishes the test coverage report. It is not a verification gate: every gate
+# stays in checks.yml.
+#
+# It does not run on pushes. A main push usually runs no tests, because its pull
+# request already passed them, and a run after a go.sum change could save main's
+# build cache before warm-caches.yml fills it with the test builds.
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage
+  cancel-in-progress: true
+
+jobs:
+  coverage:
+    # Only main's report is public, and forks have no upload token.
+    if: ${{ github.ref == 'refs/heads/main' && github.repository == 'ozgurcd/gograph' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ozgurcd/lictor/.github/actions/go-toolchain@fda0c2afaa765f190b7e331113a71570db802199
+
+      # Counts code that any package's tests run, not only its own package's.
+      - name: Measure coverage
+        run: make test-coverage
+
+      - name: Upload the report to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.out
+          disable_search: true
+          plugins: noop
+          cleanup: true
+          fail_ci_if_error: true
