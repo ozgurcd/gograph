@@ -1,12 +1,14 @@
 package search
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -375,7 +377,7 @@ func loadFlowConfig(g *graph.Graph, requestedPath string) (FlowConfig, error) {
 // flowPath is an immutable, shared list of steps, newest first. Traces that
 // extend the same prefix share it instead of copying the whole path.
 type flowPath struct {
-	step   FlowStep
+	step   *FlowStep // shared by every path through the same fact
 	prev   *flowPath
 	length int
 }
@@ -390,15 +392,15 @@ func (p *flowPath) len() int {
 func (p *flowPath) steps() []FlowStep {
 	result := make([]FlowStep, p.len())
 	for node, index := p, p.len()-1; node != nil; node, index = node.prev, index-1 {
-		result[index] = node.step
+		result[index] = *node.step
 	}
 	return result
 }
 
-func appendFlowPath(path *flowPath, step FlowStep) *flowPath {
+func appendFlowPath(path *flowPath, step *FlowStep) *flowPath {
 	if path != nil {
 		last := path.step
-		if last.Kind == step.Kind && last.File == step.File && last.Line == step.Line && last.Detail == step.Detail {
+		if last == step || last.Kind == step.Kind && last.File == step.File && last.Line == step.Line && last.Detail == step.Detail {
 			return path
 		}
 	}
@@ -420,6 +422,9 @@ func compareFlowPaths(left, right *flowPath) int {
 		}
 	}
 	a, b := left.step, right.step
+	if a == b {
+		return 0
+	}
 	for _, pair := range [][2]string{{a.File, b.File}, {a.Kind, b.Kind}, {a.Function, b.Function}, {a.Detail, b.Detail}} {
 		if c := strings.Compare(pair[0], pair[1]); c != 0 {
 			return c
@@ -466,13 +471,41 @@ type flowSource struct {
 // flowState holds the traces reaching each value of one function. Values are
 // indexed by their root identifier because related refs share it.
 type flowState struct {
-	values  map[string]map[flowTraceKey]flowTrace
+	values  map[string]*flowValue
 	byRoot  map[string][]string
 	returns []string
 }
 
 func newFlowState() *flowState {
-	return &flowState{values: make(map[string]map[flowTraceKey]flowTrace), byRoot: make(map[string][]string)}
+	return &flowState{values: make(map[string]*flowValue), byRoot: make(map[string][]string)}
+}
+
+// flowValue holds the best trace per key of one value. A value is read far
+// more often than it changes, so its sorted form is kept until it does.
+type flowValue struct {
+	best   map[flowTraceKey]flowTrace
+	sorted []flowTrace
+}
+
+// traces returns the value's traces in key order. Callers must not modify the
+// slice; a later change builds a new one, so a caller may keep iterating.
+func (v *flowValue) traces() []flowTrace {
+	if v.sorted == nil {
+		v.sorted = make([]flowTrace, 0, len(v.best))
+		for _, trace := range v.best {
+			v.sorted = append(v.sorted, trace)
+		}
+		slices.SortFunc(v.sorted, compareFlowTraceKeys)
+	}
+	return v.sorted
+}
+
+func compareFlowTraceKeys(left, right flowTrace) int {
+	return cmp.Or(
+		cmp.Compare(left.key.source, right.key.source),
+		cmp.Compare(left.key.sanitized, right.key.sanitized),
+		cmp.Compare(left.key.stack, right.key.stack),
+	)
 }
 
 func flowRefRoot(ref string) string {
@@ -522,6 +555,8 @@ type flowAnalyzer struct {
 	sanIndex    map[string]int
 	stacks      [][]int
 	stackIndex  map[string]int
+	pushed      map[[2]int]int // stack and frame to the stack after the call
+	popped      map[int]int    // stack to the stack before its last call
 	frameIndex  map[string]int
 
 	queue  []int
@@ -577,6 +612,8 @@ func newFlowAnalyzer(g *graph.Graph, options FlowOptions, config FlowConfig) *fl
 		sanIndex:      map[string]int{"": 0},
 		stacks:        [][]int{nil},
 		stackIndex:    map[string]int{"": 0},
+		pushed:        make(map[[2]int]int),
+		popped:        make(map[int]int),
 		frameIndex:    make(map[string]int),
 		maxWork:       options.MaxWork,
 		contextDepth:  options.ContextDepth,
@@ -703,15 +740,29 @@ func (a *flowAnalyzer) internStack(frames []int) int {
 // pushFrame enters a call. Beyond the context depth the oldest frame is dropped.
 func (a *flowAnalyzer) pushFrame(trace flowTrace, frame int) flowTrace {
 	current := a.stacks[trace.key.stack]
-	frames := make([]int, 0, len(current)+1)
-	frames = append(frames, current...)
-	frames = append(frames, frame)
-	if len(frames) > a.contextDepth {
-		frames = frames[len(frames)-a.contextDepth:]
+	if len(current)+1 > a.contextDepth {
 		trace.truncated = true
 	}
-	trace.key.stack = a.internStack(frames)
+	call := [2]int{trace.key.stack, frame}
+	stack, ok := a.pushed[call]
+	if !ok {
+		frames := append(slices.Clone(current), frame)
+		stack = a.internStack(frames[max(0, len(frames)-a.contextDepth):])
+		a.pushed[call] = stack
+	}
+	trace.key.stack = stack
 	return trace
+}
+
+// popFrame returns the stack before the last call of a non-empty stack.
+func (a *flowAnalyzer) popFrame(stack int) int {
+	caller, ok := a.popped[stack]
+	if !ok {
+		frames := a.stacks[stack]
+		caller = a.internStack(frames[:len(frames)-1])
+		a.popped[stack] = caller
+	}
+	return caller
 }
 
 func (a *flowAnalyzer) internSanitized(base int, kinds map[string]bool) int {
@@ -750,7 +801,7 @@ func (a *flowAnalyzer) sourceTrace(function graph.FlowFunction, fact graph.FlowF
 		}})
 		a.sourceIndex[key] = id
 	}
-	return flowTrace{key: flowTraceKey{source: id}, path: appendFlowPath(nil, FlowStep{
+	return flowTrace{key: flowTraceKey{source: id}, path: appendFlowPath(nil, &FlowStep{
 		Kind: "source", Function: function.Name, Detail: fact.Detail,
 		File: function.File, Line: fact.Line,
 	})}
@@ -791,11 +842,12 @@ func (a *flowAnalyzer) process(index int) {
 			}
 			a.addTrace(index, fact.Target, a.sourceTrace(function, fact))
 		case "transfer", "return":
+			step := &FlowStep{
+				Kind: fact.Kind, Function: function.Name, Detail: fact.Detail,
+				File: function.File, Line: fact.Line,
+			}
 			for _, trace := range a.tracesFor(index, fact.Inputs) {
-				trace.path = appendFlowPath(trace.path, FlowStep{
-					Kind: fact.Kind, Function: function.Name, Detail: fact.Detail,
-					File: function.File, Line: fact.Line,
-				})
+				trace.path = appendFlowPath(trace.path, step)
 				a.addTrace(index, fact.Target, trace)
 			}
 		case "call":
@@ -835,20 +887,21 @@ func (a *flowAnalyzer) addTrace(index int, target string, trace flowTrace) {
 		return
 	}
 	state := a.states[index]
-	byKey := state.values[target]
-	if byKey == nil {
-		byKey = make(map[flowTraceKey]flowTrace)
-		state.values[target] = byKey
+	value := state.values[target]
+	if value == nil {
+		value = &flowValue{best: make(map[flowTraceKey]flowTrace)}
+		state.values[target] = value
 		root := flowRefRoot(target)
 		state.byRoot[root] = append(state.byRoot[root], target)
 		if flowReturnIndex(target) >= 0 {
 			state.returns = append(state.returns, target)
 		}
 	}
-	if existing, exists := byKey[trace.key]; exists && !betterFlowTrace(trace, existing) {
+	if existing, exists := value.best[trace.key]; exists && !betterFlowTrace(trace, existing) {
 		return
 	}
-	byKey[trace.key] = trace
+	value.best[trace.key] = trace
+	value.sorted = nil
 	a.enqueue(index)
 	if flowReturnIndex(target) >= 0 {
 		for _, caller := range a.callers[index] {
@@ -857,49 +910,64 @@ func (a *flowAnalyzer) addTrace(index int, target string, trace flowTrace) {
 	}
 }
 
+// tracesForRefs returns the best trace per key over every value related to
+// refs, in key order. Callers must not modify the slice.
 func (s *flowState) tracesForRefs(refs []string) []flowTrace {
-	best := make(map[flowTraceKey]flowTrace)
+	var lists [][]flowTrace
 	for _, ref := range refs {
-		for _, value := range s.byRoot[flowRefRoot(ref)] {
-			if !flowRefsRelated(ref, value) {
+		for _, name := range s.byRoot[flowRefRoot(ref)] {
+			if !flowRefsRelated(ref, name) {
 				continue
 			}
-			for key, trace := range s.values[value] {
-				if existing, ok := best[key]; !ok || betterFlowTrace(trace, existing) {
-					best[key] = trace
-				}
+			lists = append(lists, s.values[name].traces())
+		}
+	}
+	return mergeFlowTraces(lists)
+}
+
+// mergeFlowTraces merges lists sorted by unique key into one such list with
+// the best trace per key. It leaves the lists unchanged.
+func mergeFlowTraces(lists [][]flowTrace) []flowTrace {
+	switch len(lists) {
+	case 0:
+		return nil
+	case 1:
+		return lists[0]
+	}
+	middle := len(lists) / 2
+	left, right := mergeFlowTraces(lists[:middle]), mergeFlowTraces(lists[middle:])
+	merged := make([]flowTrace, 0, len(left)+len(right))
+	for len(left) > 0 && len(right) > 0 {
+		switch order := compareFlowTraceKeys(left[0], right[0]); {
+		case order < 0:
+			merged, left = append(merged, left[0]), left[1:]
+		case order > 0:
+			merged, right = append(merged, right[0]), right[1:]
+		default:
+			best := left[0]
+			if betterFlowTrace(right[0], best) {
+				best = right[0]
 			}
+			merged, left, right = append(merged, best), left[1:], right[1:]
 		}
 	}
-	return sortedFlowTraces(best)
+	return append(append(merged, left...), right...)
 }
 
-func sortedFlowTraces(best map[flowTraceKey]flowTrace) []flowTrace {
-	result := make([]flowTrace, 0, len(best))
-	for _, trace := range best {
-		result = append(result, trace)
-	}
-	sort.Slice(result, func(i, j int) bool {
-		left, right := result[i].key, result[j].key
-		if left.source != right.source {
-			return left.source < right.source
-		}
-		if left.sanitized != right.sanitized {
-			return left.sanitized < right.sanitized
-		}
-		return left.stack < right.stack
-	})
-	return result
-}
-
+// dedupeFlowTraces sorts traces by key in place and keeps the best per key.
 func dedupeFlowTraces(traces []flowTrace) []flowTrace {
-	best := make(map[flowTraceKey]flowTrace, len(traces))
+	slices.SortFunc(traces, compareFlowTraceKeys)
+	kept := traces[:0]
 	for _, trace := range traces {
-		if existing, ok := best[trace.key]; !ok || betterFlowTrace(trace, existing) {
-			best[trace.key] = trace
+		if last := len(kept) - 1; last >= 0 && kept[last].key == trace.key {
+			if betterFlowTrace(trace, kept[last]) {
+				kept[last] = trace
+			}
+			continue
 		}
+		kept = append(kept, trace)
 	}
-	return sortedFlowTraces(best)
+	return kept
 }
 
 // returnTraces collects a callee's return traces visible at one call site:
@@ -910,14 +978,13 @@ func (a *flowAnalyzer) returnTraces(target, frame int) map[int][]flowTrace {
 	state := a.states[target]
 	for _, value := range state.returns {
 		index := flowReturnIndex(value)
-		for _, trace := range state.values[value] {
+		for _, trace := range state.values[value].traces() {
 			frames := a.stacks[trace.key.stack]
 			if len(frames) > 0 {
-				last := len(frames) - 1
-				if frames[last] != frame {
+				if frames[len(frames)-1] != frame {
 					continue
 				}
-				trace.key.stack = a.internStack(frames[:last])
+				trace.key.stack = a.popFrame(trace.key.stack)
 			} else if trace.truncated {
 				// The matching call site was dropped from the stack; this
 				// return may reach callers that never passed the value.
@@ -944,14 +1011,14 @@ func (a *flowAnalyzer) propagateCall(callerIndex int, fact graph.FlowFact, call 
 				parameterIndex = len(target.Params) - 1
 			}
 			parameter := target.Params[parameterIndex]
+			step := &FlowStep{
+				Kind: "call", Function: caller.Name, Detail: "passes value to " + target.Name,
+				File: caller.File, Line: fact.Line,
+			}
 			for _, trace := range a.tracesFor(callerIndex, refs) {
 				trace = a.pushFrame(trace, call.frame)
 				trace.low = trace.low || call.uncertain
-				trace.path = appendFlowPath(trace.path, FlowStep{
-					Kind: "call", Function: caller.Name,
-					Detail: fmt.Sprintf("passes value to %s", target.Name),
-					File:   caller.File, Line: fact.Line,
-				})
+				trace.path = appendFlowPath(trace.path, step)
 				a.addTrace(targetIndex, parameter.Name, trace)
 			}
 		}
@@ -965,12 +1032,13 @@ func (a *flowAnalyzer) propagateCall(callerIndex int, fact graph.FlowFact, call 
 	}
 	if len(call.sanitized) > 0 {
 		firstReturn := append(returnTraces[0], inputTraces...)
+		step := &FlowStep{
+			Kind: "sanitizer", Function: caller.Name, Detail: fact.Detail,
+			File: caller.File, Line: fact.Line,
+		}
 		for _, trace := range dedupeFlowTraces(firstReturn) {
 			trace.key.sanitized = a.internSanitized(trace.key.sanitized, call.sanitized)
-			trace.path = appendFlowPath(trace.path, FlowStep{
-				Kind: "sanitizer", Function: caller.Name,
-				Detail: fact.Detail, File: caller.File, Line: fact.Line,
-			})
+			trace.path = appendFlowPath(trace.path, step)
 			a.addTrace(callerIndex, fact.Target, trace)
 			a.addTrace(callerIndex, fact.Target+":0", trace)
 		}
@@ -983,15 +1051,16 @@ func (a *flowAnalyzer) propagateCall(callerIndex int, fact graph.FlowFact, call 
 			indexes = append(indexes, index)
 		}
 		sort.Ints(indexes)
+		step := &FlowStep{
+			Kind: "return", Function: caller.Name, Detail: "returns from " + fact.Callee,
+			File: caller.File, Line: fact.Line,
+		}
 		for _, index := range indexes {
+			result := fmt.Sprintf("%s:%d", fact.Target, index)
 			for _, trace := range dedupeFlowTraces(returnTraces[index]) {
 				trace.low = trace.low || call.uncertain
-				trace.path = appendFlowPath(trace.path, FlowStep{
-					Kind: "return", Function: caller.Name,
-					Detail: fmt.Sprintf("returns from %s", fact.Callee),
-					File:   caller.File, Line: fact.Line,
-				})
-				a.addTrace(callerIndex, fmt.Sprintf("%s:%d", fact.Target, index), trace)
+				trace.path = appendFlowPath(trace.path, step)
+				a.addTrace(callerIndex, result, trace)
 				if index == 0 {
 					a.addTrace(callerIndex, fact.Target, trace)
 				}
@@ -1000,12 +1069,13 @@ func (a *flowAnalyzer) propagateCall(callerIndex int, fact graph.FlowFact, call 
 		return
 	}
 
+	step := &FlowStep{
+		Kind: "external_call", Function: caller.Name, Detail: fact.Detail,
+		File: caller.File, Line: fact.Line,
+	}
 	for _, trace := range inputTraces {
 		trace.low = true
-		trace.path = appendFlowPath(trace.path, FlowStep{
-			Kind: "external_call", Function: caller.Name,
-			Detail: fact.Detail, File: caller.File, Line: fact.Line,
-		})
+		trace.path = appendFlowPath(trace.path, step)
 		a.addTrace(callerIndex, fact.Target, trace)
 		a.addTrace(callerIndex, fact.Target+":0", trace)
 	}
@@ -1230,7 +1300,7 @@ func (a *flowAnalyzer) findings() []FlowResult {
 			result := FlowResult{
 				Severity: resultSeverity, Confidence: confidence, ParameterOnly: parameterOnly,
 				Source: source.endpoint, Sink: sink,
-				Path: appendFlowPath(trace.path, FlowStep{
+				Path: appendFlowPath(trace.path, &FlowStep{
 					Kind: "sink", Function: function.Name, Detail: fact.Detail,
 					File: function.File, Line: fact.Line,
 				}).steps(),
