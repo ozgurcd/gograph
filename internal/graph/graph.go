@@ -81,6 +81,10 @@ type Graph struct {
 	// html/template text. Only precise builds record them, and only test
 	// selection follows them.
 	TemplateCalls []TemplateCall `json:"template_calls,omitempty"`
+	// UnfollowedCalls are places where code outside the call graph may call
+	// repository methods. Test selection warns about them; no other query
+	// treats them as calls. Only precise graphs record them.
+	UnfollowedCalls []UnfollowedCall `json:"unfollowed_calls,omitempty"`
 }
 
 // TemplateCall links the declaration that holds a constant template text (a
@@ -94,22 +98,35 @@ type TemplateCall struct {
 	Line         int    `json:"line"`
 }
 
-// UnfollowedCall is a place that may call repository methods in a way static
-// analysis cannot follow, such as a template whose text is read at run time.
+// UnfollowedCall is one place from which repository methods may be called
+// without a recorded call edge.
 type UnfollowedCall struct {
-	// Kind names the mechanism, for example "template".
+	// Kind is external (a value handed to a function outside the
+	// repository), reflection or template. An implementers record is no
+	// place: it lists once, under the name in Method, the Targets that other
+	// records refer to by that name.
 	Kind           string `json:"kind"`
 	CallerSymbolID string `json:"caller"`
 	File           string `json:"file"`
 	Line           int    `json:"line"`
-	Detail         string `json:"detail"`
-	// Targets are the methods the place may call, when they are known.
+	// Detail names the function called or the reason, for display.
+	Detail string `json:"detail"`
+	// Targets are the symbol IDs that may be called, or names of
+	// implementers records.
 	Targets []string `json:"targets,omitempty"`
-	// AnyMethod is set when the place may call a method of any type.
-	AnyMethod bool `json:"any_method,omitempty"`
-	// Method is the name of the called method, when only that is known.
-	Method string `json:"method,omitempty"`
+	// AnyMethod is set when the receiver is unknown: every exported method
+	// may be called, or every one named Method.
+	AnyMethod bool   `json:"any_method,omitempty"`
+	Method    string `json:"method,omitempty"`
 }
+
+// Kinds of UnfollowedCall.
+const (
+	UnfollowedExternal     = "external"
+	UnfollowedReflection   = "reflection"
+	UnfollowedTemplate     = "template"
+	UnfollowedImplementers = "implementers"
+)
 
 // InactiveFile is one Go file excluded by build constraints, with the
 // declarations it would contribute on its own platform.

@@ -26,6 +26,7 @@ type TestSelection struct {
 	BuildTags          []string                     `json:"build_tags"`
 	Roots              []SelectionRoot              `json:"roots"`
 	Unselected         []UnselectedRoot             `json:"unselected"`
+	Unfollowed         []UnfollowedPath             `json:"unfollowed,omitempty"`
 	Packages           []TestPackageSelection       `json:"packages"`
 	TestCount          int                          `json:"test_count"`
 	ExactCount         int                          `json:"exact_count"`
@@ -160,17 +161,22 @@ func (snapshot *Snapshot) SelectTestsWithBase(selector string, roots []Selection
 		}
 	}
 	tests := make(map[string]chosen)
+	// reaching also holds the tests exactOnly and maxDepth leave out: a test
+	// dropped on request is not one the graph failed to find.
+	reaching := make(map[string]bool)
+	unfollowed := snapshot.newUnfollowedFinder(symbols)
 	consider := func(symbol graph.SymbolNode, state reverseAttributionState) bool {
+		key := testKey(symbol)
+		if deleted[key] {
+			return false
+		}
+		reaching[key] = true
 		if exactOnly && state.resolution != "exact" {
 			return false
 		}
 		if maxDepth > 0 && state.depth > maxDepth {
 			return false
 		}
-		if deleted[symbol.ID+"\x00"+path.Clean(symbol.File)] {
-			return false
-		}
-		key := symbol.ID + "\x00" + path.Clean(symbol.File)
 		if previous, ok := tests[key]; !ok || betterAttributionPath(state.resolution, state.depth, previous.state.resolution, previous.state.depth) {
 			tests[key] = chosen{symbol: symbol, state: state}
 		}
@@ -238,6 +244,7 @@ func (snapshot *Snapshot) SelectTestsWithBase(selector string, roots []Selection
 			count := 0
 			for _, id := range ids {
 				attribution, best := snapshot.reverseSelectionReach(id)
+				unfollowed.collect(symbol, best)
 				for testID, state := range best {
 					test, ok := attribution.tests[testID]
 					if !ok {
@@ -290,6 +297,7 @@ func (snapshot *Snapshot) SelectTestsWithBase(selector string, roots []Selection
 			}
 		}
 		attribution, best := snapshot.reverseSelectionReach(root.StableID)
+		unfollowed.collect(symbol, best)
 		for id, state := range best {
 			test, ok := attribution.tests[id]
 			if !ok {
@@ -367,10 +375,11 @@ func (snapshot *Snapshot) SelectTestsWithBase(selector string, roots []Selection
 		selection.Packages = append(selection.Packages, *pkg)
 	}
 
+	selection.Unfollowed = unfollowed.report(reaching, deleted)
 	switch {
 	case len(selection.Roots) == 0 && len(selection.Unselected) == 0:
 		selection.Status = "empty"
-	case len(selection.Unselected) > 0:
+	case len(selection.Unselected) > 0 || len(selection.Unfollowed) > 0:
 		selection.Status = "partial"
 	}
 	return selection

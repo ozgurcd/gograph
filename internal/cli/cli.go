@@ -2812,10 +2812,12 @@ func printTestSelection(selection search.TestSelection, format string) int {
 			}
 		}
 		if testMemory.run {
+			printUnfollowedNotes(selection)
 			return runSelectedTests(selection, testMemory)
 		}
 	}
 	if filesOnlyMode {
+		printUnfollowedNotes(selection)
 		seen := make(map[string]bool)
 		var files []string
 		for _, pkg := range selection.Packages {
@@ -2846,6 +2848,7 @@ func printTestSelection(selection search.TestSelection, format string) int {
 		for _, unselected := range selection.Unselected {
 			fmt.Fprintf(os.Stderr, "unselected: %s: %s\n", unselectedLabel(unselected), unselected.Reason)
 		}
+		printUnfollowedNotes(selection)
 		if len(selection.Packages) == 0 && len(selection.Unselected) == 0 && len(selection.PreviouslyPassed) == 0 {
 			if selection.MaxDepth > 0 {
 				fmt.Fprintf(os.Stderr, "gograph tests: no test reaches %s within --max-depth %d; drop --max-depth to search every caller\n", selection.Selector, selection.MaxDepth)
@@ -2879,12 +2882,47 @@ func printTestSelection(selection search.TestSelection, format string) int {
 			fmt.Printf("  %s: %s\n", unselectedLabel(unselected), unselected.Reason)
 		}
 	}
+	if len(selection.Unfollowed) > 0 {
+		fmt.Printf("\nNot followed (%d), so tests may be missing:\n", len(selection.Unfollowed))
+		for _, line := range unfollowedLines(selection) {
+			fmt.Printf("  %s\n", line)
+		}
+	}
 	if len(selection.Packages) > 0 {
 		fmt.Println("\nnext: add --format go-test to print runnable go test commands")
 	}
 	printDistantSelectionHint(selection)
 	printPossibleSelectionHint(selection)
 	return 0
+}
+
+// maxUnfollowedLines bounds the unfollowed calls printed as text; JSON output
+// lists all of them.
+const maxUnfollowedLines = 10
+
+func unfollowedLines(selection search.TestSelection) []string {
+	var lines []string
+	for i, path := range selection.Unfollowed {
+		if i == maxUnfollowedLines {
+			lines = append(lines, fmt.Sprintf("%d more: --json lists them", len(selection.Unfollowed)-i))
+			break
+		}
+		place := fmt.Sprintf("%s:%d", path.File, path.Line)
+		if path.Places > 1 {
+			place += fmt.Sprintf(" and %d more", path.Places-1)
+		}
+		lines = append(lines, fmt.Sprintf("%s: %s (%s); %d unselected test(s) reach that place",
+			path.StableID[strings.LastIndex(path.StableID, "/")+1:], path.Reason, place, path.UnselectedTests))
+	}
+	return lines
+}
+
+// printUnfollowedNotes keeps the warnings off stdout, which holds only
+// commands, files or go test output in the formats that call it.
+func printUnfollowedNotes(selection search.TestSelection) {
+	for _, line := range unfollowedLines(selection) {
+		fmt.Fprintf(os.Stderr, "not followed: %s\n", line)
+	}
 }
 
 // printPossibleSelectionHint tells how much of a selection rests only on

@@ -125,9 +125,7 @@ func enrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config, op
 	if err := options.Context.Err(); err != nil {
 		return err
 	}
-	// finish also returns the template calls that could not be followed. They
-	// are not stored yet.
-	_ = templates.finish(g)
+	addUnfollowedCalls(g, templates.finish(g))
 	if g.Build != nil {
 		g.Build.TestCallResolution = testResolution
 		if testResolutionErr != nil {
@@ -232,6 +230,8 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 		return nil, err
 	}
 	enrichPackageFacts(initial, g)
+	g.UnfollowedCalls = nil
+	collectUnfollowedCalls(initial, g, false)
 
 	// Build SSA. ssa.InstantiateGenerics monomorphises generic functions
 	// and methods so CHA can see their call sites with source positions

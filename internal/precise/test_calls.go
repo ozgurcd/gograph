@@ -112,6 +112,7 @@ func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, c
 	enrichPackageFacts(loaded, g)
 	collectTestFieldUses(loaded, g)
 	templates.addTests(loaded, g, absRoot)
+	collectUnfollowedCalls(loaded, g, true)
 
 	for testFile := range selectedTests {
 		if _, ok := seenTests[testFile]; !ok {
