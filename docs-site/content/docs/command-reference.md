@@ -942,6 +942,41 @@ call through that interface. `--max-depth N` keeps tests whose shortest call pat
 most N, `--exact-only` drops paths through dynamic dispatch. `--json` returns
 `gograph.test_selection.v1`.
 
+**What the status means.** `status` in `--json` and MCP is one of:
+
+- `complete`: every changed or named declaration was found, and every call
+  gograph can follow was followed. It does not promise that no other test
+  reaches the change: `unfollowed_notes` lists the places that might.
+- `partial`: a declaration could not be used (`unselected`), or outside code
+  known by name may call a changed method itself from a place that unselected
+  tests reach, as `fmt.Fprint` calls `String` (`unfollowed`). Tests may be
+  missing; run the package's tests, or more.
+- `empty`: no Go declaration changed.
+
+`unfollowed_notes` holds the vaguer cases and never changes the status:
+reflection, templates whose text or data is known only at run time, and outside
+code that may reach the change only through one of its callers.
+`unfollowed_places` counts their places. Both lists are always present, empty
+when there is nothing to report; an entry has the symbol, the method called
+(`via`), `kind`, `reason`, `file`, `line` and `unselected_tests`. The text report
+then says `Status: complete for the calls gograph can follow; N places could not
+be followed`, and `--format go-test` says it on stderr, so stdout holds only
+commands. The status never changes the exit code.
+
+Calls of `testing` and of assertion helpers are not listed, because they format
+values only for failure messages. Not detected at all: a method called only
+because its value sits in a field of an outside struct
+(`http.Server{Handler: h}`), and two such calls in a row. An AST index detects
+only templates; build with `--precise`. `impact`, `callers`, `plan` and `review`
+do not report these places and do not follow templates yet.
+
+**Exact and possible.** The text report lists the `exact` and the `possible`
+tests of each package, and JSON has `exact_count` and `possible_count` for the
+selection and for each package. A test is `exact` when every call on its path
+has one known target. It is `possible` when a step is a guess: a call through an
+interface, a template, or a name match on an AST index. `--exact-only` and
+`--max-depth` leave tests out on request, which never makes a selection partial.
+
 Default mode lists direct attributed test edges for compatibility and accepts
 `Receiver.Method` (including pointer-receiver stable targets) or a full stable
 symbol ID without conflating another receiver's same-named method; a selector

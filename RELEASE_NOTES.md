@@ -19,6 +19,20 @@
 
 - `tests --uncommitted` and `tests --since` select the tests that reached a deleted function in the compared revision, as documented. They selected none before, with status `complete`.
 
+**Calls gograph cannot follow**
+
+- A test selection no longer reads as simply `complete` when a test may be missing. If outside code known by name may call a changed method itself (`fmt.Fprint` calling `String`, `json.Marshal` calling `MarshalJSON`) and an unselected test reaches that place, the status is `partial` and `unfollowed` names the method, the reason and the place.
+- Vaguer cases keep the status and are listed in the new JSON field `unfollowed_notes`, counted by `unfollowed_places`: reflection, templates known only at run time, and outside code that may reach the change only through one of its callers. The text report then says `complete for the calls gograph can follow; N places could not be followed`.
+- Scripts and MCP clients that compare `status` with `complete` will see `partial` more often. No exit code changes. `--format go-test` prints only commands on stdout; warnings and notes go to stderr.
+- The text report lists the `exact` and the `possible` tests of each package, and JSON has both counts per package. `--package` also subtracts the benchmarks it drops from the totals.
+- `impact`, `callers`, `plan` and `review` do not report these places yet.
+
+**Calls matched by name only**
+
+- On precise graphs, deferred and `go` calls are resolved like any other call. They were matched by name before.
+- A call is matched with a declaration only in the exact case, so `string(x)` is no call of a method `String`. On precise graphs `len(x)` or `close(ch)` is never a call of a method with that name.
+- In tests, a call of a method outside the repository, and a call through an interface that no repository type implements, is no longer matched with a repository method of the same name. Selections, `callers`, `impact`, `plan` and `review` lose such false links.
+
 ## v1.7.40 — 2026-12-23
 
 **Choose the project, the size limit and see where time goes**
