@@ -4,6 +4,7 @@ weight: 2
 date: 2026-05-23
 lastmod: 2026-11-25
 description: "Complete reference for all 66+ gograph CLI commands, flags, JSON/Mermaid output modes, federated workspaces, and MCP server tool parity."
+summary: "Every command available in the gograph CLI, with its flags, output modes and MCP tool equivalents."
 ---
 
 This reference documents every command available in the `gograph` CLI, compiled directly from the production source code.
@@ -22,7 +23,7 @@ Global flags may appear before or after the command:
   `endpoint`, `dependents`, `deps`, `path`, and `coupling`. Bare
   `gograph --mermaid` is shorthand for `gograph diagram`.
 - `-i <message>` / `--intention <message>`: Technical rationale recorded with
-  CLI command telemetry. It is mandatory for analytical commands while an
+  CLI command telemetry. It is mandatory for analytical commands while
   the caller selects an active audit session; session, MCP startup, build, installation, help,
   version, doctor, stale, stats, capabilities, wiki, and doc commands do not require it.
 - `--rev <ref>`: Answer a graph query from the tree of a Git commit, branch or
