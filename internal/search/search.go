@@ -1877,7 +1877,7 @@ func Tests(g *graph.Graph, term string) []Result {
 			// calls that can name it; substring matches on test or target
 			// names would add unrelated tests (TestStoreRead for Manager.Read).
 			matched = te.TargetSymbolID == term || te.TargetSymbolID == "" &&
-				selected.rawCallMayTarget(graph.CallEdge{CalleeRaw: te.Target, QualifierType: te.QualifierType, File: te.File}, "", selectedSymbol)
+				selected.rawCallMayTarget(graph.CallEdge{CalleeRaw: te.Target, QualifierType: te.QualifierType, File: te.File, Resolution: te.Resolution}, "", selectedSymbol)
 		} else {
 			matched = matchTestTarget(te.Target, te.TestFunc, term) || te.TargetSymbolID != "" && matchTestTarget(te.TargetSymbolID, te.TestFunc, term)
 		}

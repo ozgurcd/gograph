@@ -1,6 +1,7 @@
 package search
 
 import (
+	"go/types"
 	"math/bits"
 	"path"
 	"sort"
@@ -636,7 +637,7 @@ func buildAttributionGraph(g *graph.Graph) attributionGraphData {
 	}
 	for _, edge := range g.TestEdges {
 		fromIDs := testsBySite[edge.TestFunc+"\x00"+path.Clean(edge.File)]
-		if len(fromIDs) == 0 {
+		if len(fromIDs) == 0 || edge.Resolution == graph.CallResolutionFuncValue {
 			continue
 		}
 		resolution := callResolution(edge.Resolution)
@@ -874,6 +875,10 @@ func (index *unresolvedTargetIndex) receiverTargetIDs(raw, callerPackage, qualif
 		if !matched && symbol.Name == name {
 			matched = strings.Contains(raw, ".") || symbol.PackageName == callerPackage
 		}
+		// raw is Go source, where case matters: string(x) calls no String.
+		if matched && (!strings.Contains(raw, symbol.Name) || symbol.Kind == graph.KindMethod && index.predeclaredCall(raw, file)) {
+			matched = false
+		}
 		if matched && file != "" && strings.Contains(symbol.ID, "::") {
 			matched = index.qualifierMayCall(raw, file, symbol)
 		}
@@ -892,6 +897,17 @@ func (index *unresolvedTargetIndex) receiverTargetIDs(raw, callerPackage, qualif
 	}
 	sort.Strings(ids)
 	return ids
+}
+
+// predeclaredCall reports whether an unresolved call spelled raw in file is a
+// builtin call or a conversion such as len(x) or string(x). The parser spells
+// a method call on a call result, open().len(), the same way; only where types
+// were known is an unresolved one certain not to be a method.
+func (index *unresolvedTargetIndex) predeclaredCall(raw, file string) bool {
+	if types.Universe.Lookup(raw) == nil || index.g.Build.EffectivePrecision() != graph.PrecisionPrecise {
+		return false
+	}
+	return file != "" && (!strings.HasSuffix(file, "_test.go") || index.g.Build.TestCallResolution == graph.TestCallResolutionTyped)
 }
 
 // FilterUntested excludes repository-relative source paths using path.Match

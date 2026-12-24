@@ -10,7 +10,8 @@ import (
 )
 
 // bruteForceUnresolvedTargetIDs is the original full-scan resolver. The
-// indexed resolver must return exactly the same IDs for every input.
+// indexed resolver must return exactly the same IDs for every input. A call
+// is written in the case of the declaration it names.
 func bruteForceUnresolvedTargetIDs(g *graph.Graph, raw, callerPackage string) []string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -33,7 +34,7 @@ func bruteForceUnresolvedTargetIDs(g *graph.Graph, raw, callerPackage string) []
 		if !matched && symbol.Name == name {
 			matched = strings.Contains(raw, ".") || symbol.PackageName == callerPackage
 		}
-		if matched && !seen[symbol.ID] {
+		if matched && strings.Contains(raw, symbol.Name) && !seen[symbol.ID] {
 			seen[symbol.ID] = true
 			ids = append(ids, symbol.ID)
 		}

@@ -64,9 +64,15 @@ func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, c
 	}
 
 	symbolIDs := make(map[string]struct{}, len(g.Symbols))
+	names := make(map[string]bool)
 	for _, symbol := range g.Symbols {
 		symbolIDs[symbol.ID] = struct{}{}
+		if symbol.Kind == graph.KindFunction || symbol.Kind == graph.KindMethod {
+			names[symbol.Name] = true
+		}
 	}
+
+	interfaces := newInterfaceCallTargets(loaded, g)
 
 	selectedTests := make(map[string]struct{})
 	for _, file := range g.Files {
@@ -104,7 +110,7 @@ func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, c
 				continue
 			}
 			seenTests[rel] = struct{}{}
-			resolveTestFileCalls(pkg, syntax, rel, symbolIDs, g, resolved)
+			resolveTestFileCalls(pkg, syntax, rel, symbolIDs, names, interfaces, g, resolved)
 		}
 	}
 
@@ -146,7 +152,7 @@ func repositoryTestPath(root, path string) (string, bool) {
 	return filepath.Clean(rel), true
 }
 
-func resolveTestFileCalls(pkg *packages.Package, file *ast.File, rel string, symbolIDs map[string]struct{}, g *graph.Graph, resolved map[testCallSite]map[string]graph.CallResolution) {
+func resolveTestFileCalls(pkg *packages.Package, file *ast.File, rel string, symbolIDs map[string]struct{}, names map[string]bool, interfaces *interfaceCallTargets, g *graph.Graph, resolved map[testCallSite]map[string]graph.CallResolution) {
 	bindings := make(map[types.Object][]typedTestTarget)
 	exactReceivers := exactInterfaceReceiverTypes(pkg.TypesInfo, file)
 	ast.Inspect(file, func(node ast.Node) bool {
@@ -196,6 +202,12 @@ func resolveTestFileCalls(pkg *packages.Package, file *ast.File, rel string, sym
 			return true
 		}
 		targets := resolveTypedTestExpr(pkg.TypesInfo, call.Fun, bindings, exactReceivers, symbolIDs, g)
+		if len(targets) == 0 {
+			targets = outsideFunctionTarget(pkg.TypesInfo, call.Fun, exactReceivers, names)
+		}
+		if len(targets) == 0 {
+			targets = interfaces.testCall(pkg.TypesInfo, call.Fun)
+		}
 		if len(targets) == 0 {
 			return true
 		}
@@ -390,6 +402,59 @@ func concreteMethodTarget(dynamicType types.Type, interfaceMethod *types.Func, s
 func repositoryFunctionTarget(function *types.Func, symbolIDs map[string]struct{}) []typedTestTarget {
 	id := typesFunctionSymbolID(function)
 	if _, ok := symbolIDs[id]; !ok {
+		// The graph names the declarations of an external test package after
+		// the package it tests.
+		if function == nil || function.Pkg() == nil || !strings.HasSuffix(function.Pkg().Name(), "_test") {
+			return nil
+		}
+		tested, external := strings.CutSuffix(function.Pkg().Path(), "_test")
+		id = tested + strings.TrimPrefix(id, function.Pkg().Path())
+		if _, ok := symbolIDs[id]; !external || !ok {
+			return nil
+		}
+	}
+	return []typedTestTarget{{id: id, resolution: graph.CallResolutionStatic}}
+}
+
+// outsideFunctionTarget is the target of a call of a function or concrete
+// method declared outside the repository. It is recorded only when names
+// holds its name, so that the call is never taken for one of a repository
+// function that merely shares the name.
+func outsideFunctionTarget(info *types.Info, expression ast.Expr, exactReceivers map[types.Object]types.Type, names map[string]bool) []typedTestTarget {
+	var identifier *ast.Ident
+	expression = ast.Unparen(expression)
+	switch value := expression.(type) {
+	case *ast.Ident:
+		identifier = value
+	case *ast.SelectorExpr:
+		identifier = value.Sel
+	default:
+		return nil
+	}
+	function, ok := info.Uses[identifier].(*types.Func)
+	if !ok || !names[function.Name()] {
+		return nil
+	}
+	if signature, _ := function.Type().(*types.Signature); signature != nil && signature.Recv() != nil && types.IsInterface(signature.Recv().Type()) {
+		selector, ok := expression.(*ast.SelectorExpr)
+		if !ok {
+			return nil
+		}
+		// Only a receiver whose dynamic type is known tells what is called.
+		dynamicType, ok := exactReceiverType(info, selector.X, exactReceivers)
+		if !ok {
+			return nil
+		}
+		selection := types.NewMethodSet(dynamicType).Lookup(function.Pkg(), function.Name())
+		if selection == nil {
+			return nil
+		}
+		if function, ok = selection.Obj().(*types.Func); !ok {
+			return nil
+		}
+	}
+	id := typesFunctionSymbolID(function.Origin())
+	if id == "" {
 		return nil
 	}
 	return []typedTestTarget{{id: id, resolution: graph.CallResolutionStatic}}

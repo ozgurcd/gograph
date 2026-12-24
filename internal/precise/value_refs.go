@@ -172,28 +172,34 @@ type interfaceImplementers struct {
 	resolved map[*types.Interface]map[string][]string
 }
 
+// list collects the package-level types, except interfaces and generic types.
+func (i *interfaceImplementers) list() {
+	if i.listed {
+		return
+	}
+	i.listed = true
+	for _, pkg := range i.loaded {
+		if pkg.Types == nil {
+			continue
+		}
+		scope := pkg.Types.Scope()
+		for _, name := range scope.Names() {
+			typeName, ok := scope.Lookup(name).(*types.TypeName)
+			if !ok || typeName.IsAlias() || types.IsInterface(typeName.Type()) {
+				continue
+			}
+			if named, ok := typeName.Type().(*types.Named); ok && named.TypeParams().Len() == 0 {
+				i.concrete = append(i.concrete, types.NewPointer(named))
+			}
+		}
+	}
+}
+
 func (i *interfaceImplementers) methods(iface *types.Interface, method *types.Func) []string {
 	if ids, ok := i.resolved[iface][method.Name()]; ok {
 		return ids
 	}
-	if !i.listed {
-		i.listed = true
-		for _, pkg := range i.loaded {
-			if pkg.Types == nil {
-				continue
-			}
-			scope := pkg.Types.Scope()
-			for _, name := range scope.Names() {
-				typeName, ok := scope.Lookup(name).(*types.TypeName)
-				if !ok || typeName.IsAlias() || types.IsInterface(typeName.Type()) {
-					continue
-				}
-				if named, ok := typeName.Type().(*types.Named); ok && named.TypeParams().Len() == 0 {
-					i.concrete = append(i.concrete, types.NewPointer(named))
-				}
-			}
-		}
-	}
+	i.list()
 	found := map[string]bool{}
 	for _, concrete := range i.concrete {
 		// The pointer's method set also holds the methods of the value.

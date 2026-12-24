@@ -422,7 +422,7 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 					continue
 				}
 
-				pos := prog.Fset.Position(edge.Site.Pos())
+				pos := prog.Fset.Position(callSitePos(edge.Site))
 				if pos.Filename == "" || !pathWithinRoot(pos.Filename, analysisRoot) {
 					continue
 				}
@@ -565,7 +565,7 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 			}
 		}
 		g.Calls = materializeInvokeCalls(g.Calls, invokeGroups)
-		markCallSitesOutsideCHA(prog, cg, g, analysisRoot)
+		markCallSitesOutsideCHA(prog, cg, g, analysisRoot, newInterfaceCallTargets(initial, g))
 	}
 
 	// 3. Indirect mutations via mutating-method calls (Bug 17/28).
