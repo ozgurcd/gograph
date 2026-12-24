@@ -2869,6 +2869,7 @@ func printTestSelection(selection search.TestSelection, format string) int {
 		if pkg.RunAll {
 			fmt.Println("  every test in the package is selected (no -run filter)")
 		}
+		printTestResolutions(pkg)
 		for _, pattern := range pkg.RunPatterns {
 			fmt.Printf("  -run '%s'\n", pattern)
 		}
@@ -2894,6 +2895,33 @@ func printTestSelection(selection search.TestSelection, format string) int {
 	printDistantSelectionHint(selection)
 	printPossibleSelectionHint(selection)
 	return 0
+}
+
+// maxNamedTests bounds the names printed for the larger of a package's two
+// groups of tests; the -run pattern beside it holds every name.
+const maxNamedTests = 20
+
+// printTestResolutions tells which selected tests of a package are exact and
+// which only possible.
+func printTestResolutions(pkg search.TestPackageSelection) {
+	names := map[string][]string{}
+	for _, test := range pkg.Tests {
+		names[test.Resolution] = append(names[test.Resolution], test.Name)
+	}
+	for _, resolution := range []string{"exact", "possible"} {
+		group := names[resolution]
+		if len(group) == 0 {
+			continue
+		}
+		listed := strings.Join(group, ", ")
+		others := len(pkg.Tests) - len(group)
+		if others == 0 {
+			listed = "all"
+		} else if len(group) > maxNamedTests && len(group) >= others {
+			listed = "the others"
+		}
+		fmt.Printf("  %s (%d): %s\n", resolution, len(group), listed)
+	}
 }
 
 // maxUnfollowedLines bounds the unfollowed calls printed as text; JSON output

@@ -65,6 +65,9 @@ type TestPackageSelection struct {
 	ImportPath string         `json:"import_path"`
 	Dir        string         `json:"dir"`
 	Tests      []SelectedTest `json:"tests"`
+	// ExactCount and PossibleCount count Tests by resolution.
+	ExactCount    int `json:"exact_count"`
+	PossibleCount int `json:"possible_count"`
 	// RunAll is true when every test, fuzz and example function of the
 	// package is selected; the package then runs without -run.
 	RunAll bool `json:"run_all"`
@@ -340,8 +343,10 @@ func (snapshot *Snapshot) SelectTestsWithBase(selector string, roots []Selection
 		selection.TestCount++
 		if entry.state.resolution == "exact" {
 			selection.ExactCount++
+			pkg.ExactCount++
 		} else {
 			selection.PossibleCount++
+			pkg.PossibleCount++
 		}
 	}
 	importPaths := make([]string, 0, len(byPackage))

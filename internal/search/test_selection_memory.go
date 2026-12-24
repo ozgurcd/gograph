@@ -32,8 +32,10 @@ func (s *TestSelection) SkipPassed(passed func(importPath, dir, name string) boo
 				s.TestCount--
 				if test.Resolution == "exact" {
 					s.ExactCount--
+					pkg.ExactCount--
 				} else {
 					s.PossibleCount--
+					pkg.PossibleCount--
 				}
 				continue
 			default:
@@ -70,17 +72,9 @@ func (s *TestSelection) KeepPackages(keep func(pkg TestPackageSelection) bool) {
 			kept = append(kept, pkg)
 			continue
 		}
-		for _, test := range pkg.Tests {
-			if isGoTestEntryName(test.Name, "Benchmark") {
-				continue
-			}
-			s.TestCount--
-			if test.Resolution == "exact" {
-				s.ExactCount--
-			} else {
-				s.PossibleCount--
-			}
-		}
+		s.TestCount -= len(pkg.Tests)
+		s.ExactCount -= pkg.ExactCount
+		s.PossibleCount -= pkg.PossibleCount
 	}
 	s.Packages = kept
 }
