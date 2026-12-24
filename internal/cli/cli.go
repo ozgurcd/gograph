@@ -954,7 +954,8 @@ sql [term] [--table T] [--verb V] [--access read|write|ddl] [--function F]
 tests [sym] [--transitive] [--exact-only] [--package <name>]
 tests <sym...> --format go-test
                      : tests to run for one or several symbols; one index load, one merged
-                       selection, unresolved symbols listed as unselected
+                       selection, unresolved symbols listed as unselected. Status partial
+                       or unfollowed_places above 0: tests may be missing, run the package
                      : direct attributed test calls by default; Receiver.Method and stable IDs
                        are accepted. --transitive returns every
                        test with an exact/possible stable-ID path to one product symbol.
@@ -4834,11 +4835,10 @@ EXTRACTION
                              selected tests of that package; --path F only the changes in F.
                              A declaration the change deleted selects the tests that reached
                              it in the compared revision.
-                             Without --max-depth, a note on stderr counts tests reached only
-                             through more than 3 call levels; an empty selection says so.
-                             Another note counts tests selected only through possible paths
-                             (interface dispatch, a signature naming a type) and what
-                             --exact-only keeps.
+                             Notes on stderr count tests reached only through over 3 calls
+                             or possible paths, and places gograph cannot follow. Status
+                             partial: code outside the repository may call a changed
+                             method, so tests may be missing.
                              Direct lookup accepts Receiver.Method, (*T).M, stable IDs and
                              pkg::Name; when it finds none, it counts the reaching tests.
                              Test memory (skip tests that passed on identical inputs, in
