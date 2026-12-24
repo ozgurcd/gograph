@@ -65,7 +65,7 @@ func collectValueRefs(fset *token.FileSet, info *types.Info, file *ast.File, rel
 		verdict.function = true
 		if iface := interfaceOfMethodValue(info, expression, function); iface != nil {
 			verdict.ofInterface = true
-			for _, id := range implementers.methods(iface, function) {
+			for _, id := range implementers.selected(info, expression, iface, function) {
 				if verdict.possible == nil {
 					verdict.possible = map[string]bool{}
 				}
@@ -103,6 +103,10 @@ func collectValueRefs(fset *token.FileSet, info *types.Info, file *ast.File, rel
 		case *ast.UnaryExpr:
 			walk(pos, value.X)
 		case *ast.ParenExpr:
+			walk(pos, value.X)
+		case *ast.IndexExpr:
+			walk(pos, value.X)
+		case *ast.IndexListExpr:
 			walk(pos, value.X)
 		}
 	}
@@ -169,6 +173,7 @@ type interfaceImplementers struct {
 	symbols  map[string]bool
 	concrete []types.Type
 	listed   bool
+	generics *genericCalls // nil until the test packages are loaded
 	resolved map[*types.Interface]map[string][]string
 }
 
@@ -193,6 +198,20 @@ func (i *interfaceImplementers) list() {
 			}
 		}
 	}
+}
+
+// selected lists the methods that expression, a selector taking method from a
+// value of the interface type iface or of a type parameter, may denote.
+func (i *interfaceImplementers) selected(info *types.Info, expression ast.Expr, iface *types.Interface, method *types.Func) []string {
+	receiver, _ := dynamicReceiver(info, expression)
+	if i.generics == nil || receiver == nil {
+		return i.methods(iface, method)
+	}
+	ids := i.generics.targets(receiver, method).ids
+	if len(freeParameters(receiver)) == 0 {
+		ids = append(append([]string(nil), ids...), i.methods(iface, method)...)
+	}
+	return ids
 }
 
 func (i *interfaceImplementers) methods(iface *types.Interface, method *types.Func) []string {
@@ -241,11 +260,21 @@ func applyValueRefs(g *graph.Graph, verdicts map[string]*valueRefVerdict) {
 	}
 	kept := make([]graph.CallEdge, 0, len(g.Calls))
 	for _, call := range g.Calls {
+		var verdict *valueRefVerdict
+		if call.FunctionValue {
+			verdict = verdicts[valueRefKey(call.File, call.Line, call.Column, call.CalleeRaw)]
+			if verdict != nil && verdict.ofInterface && call.Resolution == graph.CallResolutionCHA {
+				// An earlier pass, without the test packages, saw fewer types.
+				if call.Precise {
+					continue
+				}
+				call.CalleeSymbolID, call.Resolution = "", ""
+			}
+		}
 		if !call.FunctionValue || call.CalleeSymbolID != "" {
 			kept = append(kept, call)
 			continue
 		}
-		verdict := verdicts[valueRefKey(call.File, call.Line, call.Column, call.CalleeRaw)]
 		switch {
 		case verdict == nil:
 		case !verdict.function && verdict.other:

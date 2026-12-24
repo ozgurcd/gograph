@@ -1910,6 +1910,12 @@ func collectRefs(e ast.Expr, out *[]string, requireCallable bool) {
 		collectRefs(x.X, out, requireCallable)
 	case *ast.ParenExpr:
 		collectRefs(x.X, out, requireCallable)
+	case *ast.IndexExpr:
+		// A generic function with its type argument, or an element of a
+		// variable, which names no callable.
+		collectRefs(x.X, out, requireCallable)
+	case *ast.IndexListExpr:
+		collectRefs(x.X, out, requireCallable)
 	}
 }
 

@@ -80,6 +80,7 @@ func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, c
 			selectedTests[filepath.Clean(file.Path)] = struct{}{}
 		}
 	}
+	generics := newGenericCalls(loaded, g, testPackagesComplete(absRoot, loaded, selectedTests))
 	seenTests := make(map[string]struct{})
 	resolved := make(map[testCallSite]map[string]graph.CallResolution)
 	var problems []string
@@ -110,12 +111,13 @@ func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, c
 				continue
 			}
 			seenTests[rel] = struct{}{}
-			resolveTestFileCalls(pkg, syntax, rel, symbolIDs, names, interfaces, g, resolved)
+			resolveTestFileCalls(pkg, syntax, rel, symbolIDs, names, interfaces, generics, g, resolved)
 		}
 	}
 
 	applyTypedTestTargets(g, resolved)
-	enrichPackageFacts(loaded, g)
+	enrichPackageFacts(loaded, g, generics)
+	generics.settle(loaded, g)
 	collectTestFieldUses(loaded, g)
 	templates.addTests(loaded, g, absRoot)
 	collectUnfollowedCalls(loaded, g, true)
@@ -141,6 +143,28 @@ func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, c
 	return graph.TestCallResolutionPartial, fmt.Errorf("typed test call resolution reported %d problem(s): %s", len(problems), message)
 }
 
+// testPackagesComplete reports whether every selected test file was loaded
+// and every package type-checked.
+func testPackagesComplete(root string, loaded []*packages.Package, selected map[string]struct{}) bool {
+	seen := make(map[string]bool, len(selected))
+	for _, pkg := range loaded {
+		if len(pkg.Errors) > 0 || pkg.Fset == nil || pkg.TypesInfo == nil {
+			return false
+		}
+		for _, file := range pkg.Syntax {
+			if rel, ok := repositoryTestPath(root, pkg.Fset.Position(file.Pos()).Filename); ok {
+				seen[rel] = true
+			}
+		}
+	}
+	for file := range selected {
+		if !seen[file] {
+			return false
+		}
+	}
+	return true
+}
+
 func repositoryTestPath(root, path string) (string, bool) {
 	if path == "" {
 		return "", false
@@ -152,7 +176,7 @@ func repositoryTestPath(root, path string) (string, bool) {
 	return filepath.Clean(rel), true
 }
 
-func resolveTestFileCalls(pkg *packages.Package, file *ast.File, rel string, symbolIDs map[string]struct{}, names map[string]bool, interfaces *interfaceCallTargets, g *graph.Graph, resolved map[testCallSite]map[string]graph.CallResolution) {
+func resolveTestFileCalls(pkg *packages.Package, file *ast.File, rel string, symbolIDs map[string]struct{}, names map[string]bool, interfaces *interfaceCallTargets, generics *genericCalls, g *graph.Graph, resolved map[testCallSite]map[string]graph.CallResolution) {
 	bindings := make(map[types.Object][]typedTestTarget)
 	exactReceivers := exactInterfaceReceiverTypes(pkg.TypesInfo, file)
 	ast.Inspect(file, func(node ast.Node) bool {
@@ -208,6 +232,7 @@ func resolveTestFileCalls(pkg *packages.Package, file *ast.File, rel string, sym
 		if len(targets) == 0 {
 			targets = interfaces.testCall(pkg.TypesInfo, call.Fun)
 		}
+		targets = generics.testTargets(pkg.TypesInfo, call.Fun, targets)
 		if len(targets) == 0 {
 			return true
 		}

@@ -9,6 +9,14 @@
 - A method value of an interface (`r.Use(d.Do)`) is a `possible` use of `Do` on every repository type that implements the interface, and no longer matches a same-named method of another type.
 - The first query after an upgrade rebuilds an index whose analysis is older, and says so on stderr. Before, an unchanged repository kept the old index until the next edit. `--no-refresh` turns this off.
 
+**Calls in generic code**
+
+- On precise graphs, a method call on a type parameter (`v.Render(x)` with `v` of type `V`), or on an interface that uses one (`interface{ Render(T) string }`), reaches the methods of every type argument the repository and its tests use, also through aliases and through generic code that uses other generic code. Before, it had only the types that production code itself ran, and one of them counted as `exact`. These calls are `possible` now.
+- A type that fits a constraint but is never a type argument is not a target. If a package or test does not type-check, type arguments may be unknown: the selection is then `partial` and names the call.
+- An interface call also reaches the generic types that implement the interface, the unexported types that only tests put in it, and the fakes declared in test files.
+- A generic function passed as a value with its type argument (`Convert(s, parse[int])`) counts as used, and a direct call on a type whose type argument comes from a package (`Named[pkg.Item]`) keeps its target.
+- `tests`, `callers`, `impact`, `plan` and `review` all use these calls.
+
 **Methods called by templates**
 
 - On precise graphs, test selection follows `text/template` and `html/template`. When the text is a constant in the Go code, a method it names (`{{.UseLine}}`) selects the tests that reach the text. The text and the data are traced through parameters, results, fields and variables, and a method counts only on the types the template can receive.

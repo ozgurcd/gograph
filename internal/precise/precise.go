@@ -229,7 +229,7 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 	if err := validateLoadedSourcePaths(analysisRoot, initial); err != nil {
 		return nil, err
 	}
-	enrichPackageFacts(initial, g)
+	enrichPackageFacts(initial, g, nil)
 	g.UnfollowedCalls = nil
 	collectUnfollowedCalls(initial, g, false)
 
@@ -1138,14 +1138,15 @@ func formatReceiverType(t types.Type) string {
 		prefix = "*"
 		s = s[1:]
 	}
-	if i := strings.LastIndex(s, "."); i >= 0 {
-		s = s[i+1:]
-	}
 	// Strip generic instantiation suffix ("[int]", "[T]" etc.) so methods
 	// on List[int] and List[string] map to the same symbol ID — matches
 	// the parser's behaviour (Bug 9 mitigation is intentional here too).
+	// It goes first: a type argument can hold a package path.
 	if i := strings.Index(s, "["); i >= 0 {
 		s = s[:i]
+	}
+	if i := strings.LastIndex(s, "."); i >= 0 {
+		s = s[i+1:]
 	}
 	return prefix + s
 }

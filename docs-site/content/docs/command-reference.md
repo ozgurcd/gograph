@@ -949,8 +949,10 @@ most N, `--exact-only` drops paths through dynamic dispatch. `--json` returns
   reaches the change: `unfollowed_notes` lists the places that might.
 - `partial`: a declaration could not be used (`unselected`), or outside code
   known by name may call a changed method itself from a place that unselected
-  tests reach, as `fmt.Fprint` calls `String` (`unfollowed`). Tests may be
-  missing; run the package's tests, or more.
+  tests reach, as `fmt.Fprint` calls `String` (`unfollowed`). A call through a
+  type parameter counts too when a package or test does not type-check, because
+  its type arguments are then not all known. Tests may be missing; run the
+  package's tests, or more.
 - `empty`: no Go declaration changed.
 
 `unfollowed_notes` holds the vaguer cases and never changes the status:
@@ -975,7 +977,9 @@ do not report these places and do not follow templates yet.
 tests of each package, and JSON has `exact_count` and `possible_count` for the
 selection and for each package. A test is `exact` when every call on its path
 has one known target. It is `possible` when a step is a guess: a call through an
-interface, a template, or a name match on an AST index. `--exact-only` and
+interface or a type parameter, a template, or a name match on an AST index. On
+precise graphs a call through a type parameter reaches the methods of the type
+arguments the repository and its tests use, not of every type that would fit. `--exact-only` and
 `--max-depth` leave tests out on request, which never makes a selection partial.
 
 Default mode lists direct attributed test edges for compatibility and accepts

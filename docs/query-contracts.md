@@ -171,8 +171,10 @@ count of each symbol, and unresolved names are in `unselected` with status
 
 In `gograph.test_selection.v1`, `status` is `complete` when every declaration
 was found and every call gograph can follow was followed. It is `partial` when a
-declaration is in `unselected`, or when `unfollowed` names outside code that may
-call a changed method itself from a place unselected tests reach.
+declaration is in `unselected`, or when `unfollowed` names, at a place unselected
+tests reach, outside code that may call a changed method itself, or a call
+through a type parameter whose type arguments are not all known because a
+package or test does not type-check (`kind` is `generic`).
 `unfollowed_notes` lists vaguer places (reflection, callbacks
 registered in a package-level variable, templates known only at run
 time, outside calls that reach a caller of the change) and leaves the status as

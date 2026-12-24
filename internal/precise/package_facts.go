@@ -15,7 +15,7 @@ import (
 // enrichPackageFacts uses the already loaded type information. No source is
 // reparsed and no user getter is executed. Getter facts are conditional: an
 // injected function may replace the default os.Getenv implementation.
-func enrichPackageFacts(loaded []*packages.Package, g *graph.Graph) {
+func enrichPackageFacts(loaded []*packages.Package, g *graph.Graph, generics *genericCalls) {
 	files := make(map[string]string)
 	symbols := make(map[string]bool)
 	for _, f := range g.Files {
@@ -35,7 +35,7 @@ func enrichPackageFacts(loaded []*packages.Package, g *graph.Graph) {
 		namedReads[fmt.Sprintf("%s:%d:%s", e.File, e.Line, e.Key)] = true
 	}
 	valueRefs := make(map[string]*valueRefVerdict)
-	implementers := &interfaceImplementers{loaded: loaded, symbols: symbols}
+	implementers := &interfaceImplementers{loaded: loaded, symbols: symbols, generics: generics}
 	for _, pkg := range loaded {
 		if pkg.Fset == nil || pkg.TypesInfo == nil {
 			continue

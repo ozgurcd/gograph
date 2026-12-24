@@ -168,11 +168,12 @@ func (finder *unfollowedFinder) collect(root graph.SymbolNode, reached map[strin
 }
 
 // named reports whether match is outside code, known by name, that may call
-// the selected symbol itself. The others are vaguer: reflection, a template
-// or a call that reaches the symbol only through one of its callers.
+// the selected symbol itself, or a call in this repository whose targets are
+// not all known. The others are vaguer: reflection, a template or a call that
+// reaches the symbol only through one of its callers.
 func (finder *unfollowedFinder) named(root graph.SymbolNode, match unfollowedMatch) bool {
 	call := finder.index.calls[match.call]
-	return call.Kind == graph.UnfollowedExternal && !call.AnyMethod && match.via == root.ID
+	return call.Kind == graph.UnfollowedGeneric || call.Kind == graph.UnfollowedExternal && !call.AnyMethod && match.via == root.ID
 }
 
 // report returns the calls from which a test outside selected may reach a
@@ -300,6 +301,8 @@ func unfollowedReason(root graph.SymbolNode, via string, call graph.UnfollowedCa
 		return subject + " may be called through reflection (" + call.Detail + ")"
 	case graph.UnfollowedCallback:
 		return subject + " is, or registers, a callback kept in " + call.Detail + ", which is called here"
+	case graph.UnfollowedGeneric:
+		return subject + " may be called through the type parameter " + call.Detail + ", whose type arguments are not all known: some packages or tests did not type-check"
 	default:
 		return subject + " may be called from a " + call.Kind + ": " + call.Detail
 	}
