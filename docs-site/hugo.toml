@@ -21,8 +21,6 @@ disableKinds = ["taxonomy", "term"]
   disableAnchoredHeadings = false
   comments = false
 
-  homeInfoParams = { Title = "gograph", Content = "Local Go call-graph, blast-radius, and CI architecture-gate CLI, with a built-in stdio MCP server." }
-
   [params.schema]
     publisherType = "Person"
 
