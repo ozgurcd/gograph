@@ -1859,6 +1859,7 @@ func filterPotentialCalls(g *graph.Graph) {
 		if call.Potential && !callables[potentialCallName(call.CalleeRaw)] {
 			continue
 		}
+		call.FunctionValue = call.FunctionValue || call.Potential
 		call.Potential = false
 		filtered = append(filtered, call)
 	}

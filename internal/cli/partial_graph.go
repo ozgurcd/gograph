@@ -114,12 +114,12 @@ func partialGraphSource(root string) (*graph.Graph, *graphMeta) {
 }
 
 // partialFreshness checks the files meta records. It reports false when the
-// graph is stale and the full load may rebuild it.
+// graph is stale or outdated and the full load may rebuild it.
 func partialFreshness(meta *graph.Graph) (search.StaleResult, bool) {
 	checked := startPhase("freshness check", "")
 	stale := search.StaleForQuery(meta, meta.Root, queryBuildTags)
 	checked()
-	return stale, !stale.IsStale || !autoRefresh.enabled || autoRefresh.done
+	return stale, !stale.IsStale && !analysisOutdated(meta) || !autoRefresh.enabled || autoRefresh.done
 }
 
 func rememberPartialGraph(g *graph.Graph, stale search.StaleResult) {

@@ -1407,32 +1407,10 @@ func extractFuncDecl(fset *token.FileSet, d *ast.FuncDecl, relPath, pkgName, pkg
 			return true
 		})
 
-		// Function values that leave the function through a return value,
-		// a local var initializer or a channel send are invoked later by
-		// another code path, like the assignment and argument forms below
-		// and above:
-		//   return launcher{start: startWeb}
-		//   var handler = h.method
-		//   ready <- onReady
-		// Each value is keyed at its own expression position; precise
-		// enrichment (collectValueRefs) uses the same coordinates.
+		// Function values that leave the function in another way than the
+		// argument form above and the assignment form below.
 		ast.Inspect(d.Body, func(n ast.Node) bool {
-			var values []ast.Expr
-			switch statement := n.(type) {
-			case *ast.ReturnStmt:
-				values = statement.Results
-			case *ast.ValueSpec:
-				values = statement.Values
-			case *ast.SendStmt:
-				values = []ast.Expr{statement.Value}
-			default:
-				return true
-			}
-			for _, value := range values {
-				if _, isCall := value.(*ast.CallExpr); isCall {
-					// Arguments of a call already produce edges at the call.
-					continue
-				}
+			for _, value := range FunctionValueExprs(n) {
 				var refs []string
 				collectFuncRefs(value, &refs)
 				valuePos := fset.Position(value.Pos())

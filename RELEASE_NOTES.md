@@ -1,5 +1,14 @@
 # Release Notes
 
+## Unreleased
+
+**Methods passed as values**
+
+- On precise graphs, test files recorded the wrong target for a method passed to a repository function: in `r.Use(m.Handler)`, `m.Handler` pointed at `Use`. `tests`, `impact`, `plan` and `review` therefore missed the method, and `callers Use` listed the value as a second call. The value now has its own target. Tests that install middleware or callbacks this way are selected, as `exact`.
+- Values in a table a `range` loop reads (`for _, c := range []T{{F: m.Handler}}`) and in a literal used directly (`T{F: m.Handler}.Run()`) are followed too.
+- A method value of an interface (`r.Use(d.Do)`) is a `possible` use of `Do` on every repository type that implements the interface, and no longer matches a same-named method of another type.
+- The first query after an upgrade rebuilds an index whose analysis is older, and says so on stderr. Before, an unchanged repository kept the old index until the next edit. `--no-refresh` turns this off.
+
 ## v1.7.40 — 2026-12-23
 
 **Choose the project, the size limit and see where time goes**

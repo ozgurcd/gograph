@@ -133,7 +133,7 @@ func loadRevisionGraph(projectRoot, ref string, working *graph.Graph) (*graph.Gr
 	}
 	fresh := func() *graph.Graph {
 		cached, err := loadGraphIgnoringRev(root)
-		if err != nil || search.StaleForQuery(cached, root, tags).IsStale {
+		if err != nil || analysisOutdated(cached) || search.StaleForQuery(cached, root, tags).IsStale {
 			return nil
 		}
 		// A precise request is met by a precise graph or by a recorded

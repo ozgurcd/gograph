@@ -35,6 +35,7 @@ func enrichPackageFacts(loaded []*packages.Package, g *graph.Graph) {
 		namedReads[fmt.Sprintf("%s:%d:%s", e.File, e.Line, e.Key)] = true
 	}
 	valueRefs := make(map[string]*valueRefVerdict)
+	implementers := &interfaceImplementers{loaded: loaded, symbols: symbols}
 	for _, pkg := range loaded {
 		if pkg.Fset == nil || pkg.TypesInfo == nil {
 			continue
@@ -42,7 +43,7 @@ func enrichPackageFacts(loaded []*packages.Package, g *graph.Graph) {
 		info := pkg.TypesInfo
 		for _, file := range pkg.Syntax {
 			if rel, selected := files[filepath.Clean(pkg.Fset.Position(file.Pos()).Filename)]; selected {
-				collectValueRefs(pkg.Fset, info, file, rel, symbols, valueRefs)
+				collectValueRefs(pkg.Fset, info, file, rel, symbols, implementers, valueRefs)
 			}
 		}
 		// A summary maps a helper's key parameter to an invocation of a

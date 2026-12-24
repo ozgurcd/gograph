@@ -485,7 +485,9 @@ func applyTypedTestTargets(g *graph.Graph, resolved map[testCallSite]map[string]
 
 	var calls []graph.CallEdge
 	for _, call := range g.Calls {
-		if call.Synthetic || !strings.HasSuffix(filepath.ToSlash(call.File), "_test.go") {
+		// A function value passed to a call shares the call's position, but
+		// the call's target is not the value's: applyValueRefs resolves it.
+		if call.Synthetic || call.FunctionValue || !strings.HasSuffix(filepath.ToSlash(call.File), "_test.go") {
 			calls = append(calls, call)
 			continue
 		}

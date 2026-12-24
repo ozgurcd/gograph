@@ -28,7 +28,7 @@ const CurrentSourcePolicyVersion = 2
 // CurrentAnalysisCacheVersion identifies graphs whose file-level records can
 // be decomposed back into parser output and safely reused by an incremental
 // build. Bump this whenever parser/precise provenance changes.
-const CurrentAnalysisCacheVersion = 16
+const CurrentAnalysisCacheVersion = 17
 
 // CurrentWorkspaceFactsVersion identifies repository graphs that carry the
 // local module and interaction facts required by workspace resolution. It is
@@ -621,6 +621,10 @@ type CallEdge struct {
 	// assignment. BuildGraph resolves these candidates against repository
 	// function and method symbols before serializing the graph.
 	Potential bool `json:"-"`
+	// FunctionValue marks a function or method named as a value: passed as an
+	// argument, assigned, stored or returned. It may share the position of the
+	// call that receives it, so that call's target is never its target.
+	FunctionValue bool `json:"function_value,omitempty"`
 }
 
 type CallResolution string

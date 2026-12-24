@@ -335,6 +335,10 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 		astSiteIndices := make(map[string][]int) // callee + exact source site → all edges
 		syntheticEdges := make(map[string]struct{})
 		for i, edge := range g.Calls {
+			if edge.FunctionValue {
+				// Not a call: applyValueRefs has resolved it already.
+				continue
+			}
 			key := preciseCallKey(edge.CallerName, edge.CalleeRaw, edge.File, edge.Line, edge.Column)
 			astEdgeIdx[key] = i
 			astEdgeIndices[key] = append(astEdgeIndices[key], i)

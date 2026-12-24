@@ -26,7 +26,7 @@ import (
 func markCallSitesOutsideCHA(prog *ssa.Program, cg *callgraph.Graph, g *graph.Graph, analysisRoot string) {
 	sites := make(map[string][]int, len(g.Calls))
 	for i, call := range g.Calls {
-		if call.File == "" || call.Line == 0 {
+		if call.File == "" || call.Line == 0 || call.FunctionValue {
 			continue
 		}
 		sites[callSiteKey(call.File, call.Line, call.Column)] = append(sites[callSiteKey(call.File, call.Line, call.Column)], i)
