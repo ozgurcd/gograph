@@ -23,6 +23,11 @@
 - These tests are `possible`: which names a template evaluates depends on its data. `--exact-only` leaves them out, and a template call counts as one call for `--max-depth`. A method named in a widely used template, such as a command's usage text, can select many tests.
 - Only `tests` selections and `tests --transitive` follow templates. `impact`, `callers`, `plan`, `review` and `untested` do not yet.
 
+**Changed variables and constants**
+
+- On precise graphs, a variable, constant or type made from a changed variable or constant passes on its own users: with `var matcher = regexp.MustCompile(pattern)`, a change of `pattern` selects the tests that reach `matcher`. Before, such a change selected nothing, or only the tests of the functions that read the constant itself.
+- A use in one of several same-named methods of a file is no longer lost.
+
 **Tests of deleted functions**
 
 - `tests --uncommitted` and `tests --since` select the tests that reached a deleted function in the compared revision, as documented. They selected none before, with status `complete`.

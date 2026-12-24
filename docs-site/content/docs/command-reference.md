@@ -922,7 +922,7 @@ the tests of the functions that use it: its methods (exact), functions that conv
 assert it (`x.(T)`, type switch cases) (exact), functions whose
 signatures name it and composite literals of it (possible), and, on precise
 graphs, its field uses (exact); its root reports `users`. A changed variable or
-constant selects the tests of its uses on precise graphs only; on AST graphs it
+constant selects the tests of its uses, and of the users of what is made from it, on precise graphs only; on AST graphs it
 is reported under `unselected` with a `--precise` hint. When a change reaches
 the `main` function of a package, that package's tests that start a process
 (`exec.Command`/`exec.CommandContext`, directly or through a helper) are
