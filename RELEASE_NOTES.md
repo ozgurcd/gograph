@@ -15,6 +15,10 @@
 - These tests are `possible`: which names a template evaluates depends on its data. `--exact-only` leaves them out, and a template call counts as one call for `--max-depth`. A method named in a widely used template, such as a command's usage text, can select many tests.
 - Only `tests` selections and `tests --transitive` follow templates. `impact`, `callers`, `plan`, `review` and `untested` do not yet.
 
+**Tests of deleted functions**
+
+- `tests --uncommitted` and `tests --since` select the tests that reached a deleted function in the compared revision, as documented. They selected none before, with status `complete`.
+
 ## v1.7.40 — 2026-12-23
 
 **Choose the project, the size limit and see where time goes**

@@ -515,11 +515,12 @@ func (snapshot *Snapshot) considerFormerTests(base *graph.Graph, root SelectionI
 	attribution, best := baseSnapshot.reverseSelectionReach(root.StableID)
 	count := 0
 	for id, state := range best {
-		if _, ok := attribution.tests[id]; !ok {
+		former, ok := attribution.tests[id]
+		if !ok {
 			continue
 		}
-		for _, test := range current[id] {
-			if isTestEntrySymbol(test) && consider(test, state) {
+		for _, test := range current[former.ID] {
+			if isTestEntrySymbol(test) && test.PackageName == former.PackageName && consider(test, state) {
 				count++
 			}
 		}
