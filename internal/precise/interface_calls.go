@@ -67,9 +67,9 @@ func (targets *interfaceCallTargets) testCall(info *types.Info, expression ast.E
 }
 
 // narrow returns the repository methods named like method that a call of it
-// through iface may reach. ok is false when types rule none of them out, so
-// that the call can stay as it is. A method whose receiver type was not
-// loaded or is generic is never ruled out.
+// through iface may reach. ok is false when types say nothing about any of
+// them, so that the call can stay as it is. A method whose receiver type was
+// not loaded or is generic is never ruled out.
 func (targets *interfaceCallTargets) narrow(iface *types.Interface, method *types.Func) (ids []string, ok bool) {
 	named := targets.byName[method.Name()]
 	if len(named) == 0 {
@@ -97,5 +97,5 @@ func (targets *interfaceCallTargets) narrow(iface *types.Interface, method *type
 			ids = append(ids, id)
 		}
 	}
-	return ids, len(ids) < len(named)
+	return ids, len(ids) < len(named) || len(callable) > 0
 }

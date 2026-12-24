@@ -28,7 +28,7 @@ const CurrentSourcePolicyVersion = 2
 // CurrentAnalysisCacheVersion identifies graphs whose file-level records can
 // be decomposed back into parser output and safely reused by an incremental
 // build. Bump this whenever parser/precise provenance changes.
-const CurrentAnalysisCacheVersion = 18
+const CurrentAnalysisCacheVersion = 19
 
 // CurrentWorkspaceFactsVersion identifies repository graphs that carry the
 // local module and interaction facts required by workspace resolution. It is

@@ -42,15 +42,25 @@ func ShutLater(c io.Closer) { defer c.Close() }
 func Listen() { l, _ := net.Listen("tcp", "127.0.0.1:0"); _ = l.Close() }
 
 func Hang() { c, _ := net.Dial("tcp", "127.0.0.1:0"); defer c.Close() }
+
+type first struct{}
+type second struct{}
+
+func (*first) Flush()  {}
+func (*second) Flush() {}
+
+func pick() any { return &second{} }
 `
 
 const nameMatchTests = `package lib
 
 import (
 	"net"
+	"net/http"
 	"testing"
 )
 
+func TestFlush(t *testing.T)     { pick().(http.Flusher).Flush() }
 func TestDeferred(t *testing.T)  { Deferred() }
 func TestStarted(t *testing.T)   { Started() }
 func TestShutLater(t *testing.T) { ShutLater(&Bucket{}) }
@@ -115,6 +125,9 @@ func TestSelectionIgnoresCallsThatOnlyShareAName(t *testing.T) {
 		{"(*Bucket).Close", []string{"TestDeferred", "TestShut", "TestShutLater"}, []string{"TestDeferred"}},
 		{"(*Bucket).len", []string{"TestChained"}, []string{"TestChained"}},
 		{"(*writer).String", []string{"TestWriter"}, []string{"TestWriter"}},
+		// Every method named Flush fits the interface.
+		{"(*first).Flush", []string{"TestFlush"}, nil},
+		{"(*second).Flush", []string{"TestFlush"}, nil},
 		{"helper", []string{"TestWriter"}, []string{"TestWriter"}},
 	} {
 		if got, _ := templateSelection(g, "example.com/names::"+test.symbol, false, 0); !slices.Equal(got, test.want) {
