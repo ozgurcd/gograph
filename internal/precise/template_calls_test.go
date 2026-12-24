@@ -39,7 +39,7 @@ func templateCallsOf(t *testing.T, library, tests string, symbols ...graph.Symbo
 		t.Fatal("test packages were not loaded")
 	}
 	prog := buildRepositorySSA(production)
-	facts := collectTemplateCalls(prog, cha.CallGraph(prog), production, g, root)
+	facts := collectTemplateCalls(newRepositoryFlow(prog, cha.CallGraph(prog), g, root), production, g)
 	facts.addTests(loaded, g, root)
 	return g, facts.finish(g)
 }

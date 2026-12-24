@@ -28,7 +28,7 @@ const CurrentSourcePolicyVersion = 2
 // CurrentAnalysisCacheVersion identifies graphs whose file-level records can
 // be decomposed back into parser output and safely reused by an incremental
 // build. Bump this whenever parser/precise provenance changes.
-const CurrentAnalysisCacheVersion = 17
+const CurrentAnalysisCacheVersion = 18
 
 // CurrentWorkspaceFactsVersion identifies repository graphs that carry the
 // local module and interaction facts required by workspace resolution. It is
@@ -102,7 +102,8 @@ type TemplateCall struct {
 // without a recorded call edge.
 type UnfollowedCall struct {
 	// Kind is external (a value handed to a function outside the
-	// repository), reflection or template. An implementers record is no
+	// repository), reflection, template or callback (a function kept in the
+	// package-level variable Detail names). An implementers record is no
 	// place: it lists once, under the name in Method, the Targets that other
 	// records refer to by that name.
 	Kind           string `json:"kind"`
@@ -125,6 +126,7 @@ const (
 	UnfollowedExternal     = "external"
 	UnfollowedReflection   = "reflection"
 	UnfollowedTemplate     = "template"
+	UnfollowedCallback     = "callback"
 	UnfollowedImplementers = "implementers"
 )
 

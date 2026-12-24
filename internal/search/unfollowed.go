@@ -298,6 +298,8 @@ func unfollowedReason(root graph.SymbolNode, via string, call graph.UnfollowedCa
 		return subject + " may be called by " + call.Detail + ", which is outside this repository"
 	case graph.UnfollowedReflection:
 		return subject + " may be called through reflection (" + call.Detail + ")"
+	case graph.UnfollowedCallback:
+		return subject + " is, or registers, a callback kept in " + call.Detail + ", which is called here"
 	default:
 		return subject + " may be called from a " + call.Kind + ": " + call.Detail
 	}

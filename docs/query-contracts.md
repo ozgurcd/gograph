@@ -173,7 +173,8 @@ In `gograph.test_selection.v1`, `status` is `complete` when every declaration
 was found and every call gograph can follow was followed. It is `partial` when a
 declaration is in `unselected`, or when `unfollowed` names outside code that may
 call a changed method itself from a place unselected tests reach.
-`unfollowed_notes` lists vaguer places (reflection, templates known only at run
+`unfollowed_notes` lists vaguer places (reflection, callbacks
+registered in a package-level variable, templates known only at run
 time, outside calls that reach a caller of the change) and leaves the status as
 it is; `unfollowed_places` counts them. Both lists are always present. A machine
 gate that must not miss a test should require `complete` and

@@ -611,7 +611,9 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 	collectFieldUses(initial, g)
 	verifyRouteReceivers(initial, g)
 	enrichRouteFactories(initial, g)
-	templates := collectTemplateCalls(prog, cg, initial, g, analysisRoot)
+	flow := newRepositoryFlow(prog, cg, g, analysisRoot)
+	addUnfollowedCalls(g, collectCallbackCalls(flow))
+	templates := collectTemplateCalls(flow, initial, g)
 	if err := scanner.ValidateMaskedSourceLinks(absRoot, links); err != nil {
 		return nil, fmt.Errorf("repository source became unsafe during precise analysis: %w", err)
 	}

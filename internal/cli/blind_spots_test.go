@@ -66,6 +66,32 @@ func (l L) Swap(i, j int)      { l[i], l[j] = l[j], l[i] }
 func Sort()                    { sort.Sort(L{2, 1}) }
 
 func Plain() int { return 1 }
+
+var callbacks []func()
+
+func Register(callback func()) { callbacks = append(callbacks, callback) }
+func init()                    { Register(func() { registered() }) }
+func registered()              {}
+func RunCallbacks() {
+	for _, callback := range callbacks {
+		callback()
+	}
+}
+
+var byName = map[string]func(){}
+
+func init()              { byName["a"] = mapped }
+func mapped()            {}
+func RunMapped(n string) { byName[n]() }
+
+var listed = []func(){inList}
+
+func inList() {}
+func RunListed() {
+	for _, callback := range listed {
+		callback()
+	}
+}
 `
 
 const blindSpotTests = `package blind
@@ -87,6 +113,9 @@ func TestPrint(t *testing.T)   { Print(io.Discard) }
 func TestMarshal(t *testing.T) { Marshal() }
 func TestSort(t *testing.T)    { Sort() }
 func TestPlain(t *testing.T)   { _ = Plain() }
+func TestCallbacks(t *testing.T) { RunCallbacks() }
+func TestMapped(t *testing.T)    { RunMapped("a") }
+func TestListed(t *testing.T)    { RunListed() }
 func TestServe(t *testing.T) {
 	s := httptest.NewServer(H{})
 	defer s.Close()
@@ -122,6 +151,7 @@ func TestSelectionNeverHidesABlindSpot(t *testing.T) {
 		partial, noted, reason string // the kind of the entry or note, and its reason
 		via, more              string
 		tests                  int // unselected tests reaching the place, 1 when 0
+		places                 int // places noted, one per note when 0
 	}{
 		{symbol: "T.TmplConst", selected: "TestConst"},
 		{symbol: "T.TmplHelper", selected: "TestHelper"},
@@ -137,6 +167,13 @@ func TestSelectionNeverHidesABlindSpot(t *testing.T) {
 		{symbol: "T.Reflected", noted: "reflection", reason: "MethodByName", via: "(T).Reflected"},
 		{symbol: "inner", noted: "external", reason: "its caller (H).ServeHTTP", via: "(H).ServeHTTP"},
 		{symbol: "Plain", selected: "TestPlain"},
+		// Only an init function registers these callbacks. A list written in
+		// the variable itself is followed.
+		{symbol: "registered", noted: "callback", reason: "kept in blind.callbacks", via: "init"},
+		// The init functions of a package share one stable ID, so the place
+		// calling the other callback counts as well.
+		{symbol: "mapped", noted: "callback", reason: "kept in blind.byName", via: "mapped", tests: 2, places: 2, more: " and 1 more)"},
+		{symbol: "inList", selected: "TestListed"},
 	} {
 		got := selectUnfollowed(t, root, test.symbol)
 		text, _ := run("tests", test.symbol, "--format", "run")
@@ -170,7 +207,7 @@ func TestSelectionNeverHidesABlindSpot(t *testing.T) {
 		for _, entry := range got.Notes {
 			gotNotes = append(gotNotes, entry.Kind)
 		}
-		if got.Status != status || !slices.Equal(gotKinds, kinds) || !slices.Equal(gotNotes, notes) || got.Places != len(notes) {
+		if got.Status != status || !slices.Equal(gotKinds, kinds) || !slices.Equal(gotNotes, notes) || got.Places != max(test.places, len(notes)) {
 			t.Errorf("%s: status %q, unfollowed %v, notes %v at %d places; want %q, %v, %v", test.symbol, got.Status, gotKinds, gotNotes, got.Places, status, kinds, notes)
 		}
 		if test.reason != "" {
@@ -193,7 +230,7 @@ func TestSelectionNeverHidesABlindSpot(t *testing.T) {
 			continue
 		}
 		want := limited
-		if len(notes) == 2 {
+		if got.Places == 2 {
 			want = strings.Replace(limited, "1 place", "2 places", 1)
 		}
 		if strings.Contains(text, "Status: complete.") || !strings.Contains(text, "Status: "+want+".\n") || !strings.Contains(stderr, want) {

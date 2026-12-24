@@ -4,11 +4,9 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"path/filepath"
 	"sort"
 	"strings"
 
-	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
 
@@ -104,7 +102,7 @@ const (
 // collectTemplateCalls links the declarations holding constant template text
 // to the repository methods the text names, for every template parsed in
 // production code.
-func collectTemplateCalls(prog *ssa.Program, cg *callgraph.Graph, initial []*packages.Package, g *graph.Graph, analysisRoot string) *templateFacts {
+func collectTemplateCalls(flow *repositoryFlow, initial []*packages.Package, g *graph.Graph) *templateFacts {
 	facts := &templateFacts{
 		textParams: map[templateParam][]*templateSite{},
 		dataParams: map[templateParam][]*templateSite{},
@@ -113,37 +111,13 @@ func collectTemplateCalls(prog *ssa.Program, cg *callgraph.Graph, initial []*pac
 	if !importsTemplates(initial) {
 		return facts
 	}
-	functions := repositoryFunctions(prog, analysisRoot)
-	if cg != nil {
-		known := make(map[*ssa.Function]bool, len(functions))
-		for _, fn := range functions {
-			known[fn] = true
-		}
-		var others []*ssa.Function
-		for fn := range cg.Nodes {
-			if fn != nil && !known[fn] && len(fn.Blocks) > 0 {
-				others = append(others, fn)
-			}
-		}
-		sort.Slice(others, func(i, j int) bool {
-			if others[i].Pos() != others[j].Pos() {
-				return others[i].Pos() < others[j].Pos()
-			}
-			return others[i].String() < others[j].String()
-		})
-		functions = append(functions, others...)
-	}
-	collector := &templateCollector{
-		prog: prog, root: analysisRoot, facts: facts,
-		index:     newValueFlowIndex(functions, cg),
-		variables: map[string][]graph.SymbolNode{},
-	}
+	collector := &templateCollector{flow: flow, facts: facts, index: flow.index()}
 	collector.types = newTemplateTypes(g, initial)
 	collector.types.fieldTypes = func(field *types.Var) ([]types.Type, bool) {
 		return collector.typesOf(collector.index.fieldSources(field))
 	}
 	collector.types.resultTypes = func(method *types.Func) ([]types.Type, bool) {
-		fn := prog.FuncValue(method)
+		fn := flow.prog.FuncValue(method)
 		if fn == nil || len(fn.Blocks) == 0 {
 			return nil, false
 		}
@@ -157,12 +131,7 @@ func collectTemplateCalls(prog *ssa.Program, cg *callgraph.Graph, initial []*pac
 		}
 		return collector.typesOf(results, true)
 	}
-	for _, symbol := range g.Symbols {
-		if symbol.Kind == graph.KindVar {
-			collector.variables[symbol.File] = append(collector.variables[symbol.File], symbol)
-		}
-	}
-	collector.findOperations(functions)
+	collector.findOperations(flow.functions)
 	for _, parse := range collector.parses {
 		collector.addSite(parse)
 	}
@@ -220,12 +189,10 @@ type templateExecution struct {
 }
 
 type templateCollector struct {
-	prog       *ssa.Program
-	root       string
+	flow       *repositoryFlow
 	facts      *templateFacts
 	index      *valueFlowIndex
 	types      *templateTypes
-	variables  map[string][]graph.SymbolNode
 	parses     []templateParse
 	executions []templateExecution
 	delims     []templateParse // text is the left delimiter
@@ -447,40 +414,7 @@ func (facts *templateFacts) link(site *templateSite, text templateText, methods 
 // holder is the declaration in which flow.user uses the value: the enclosing
 // function, or the package-level variable an initializer belongs to.
 func (collector *templateCollector) holder(flow valueFlow) (id, file string, line int) {
-	fn := flow.user.Parent()
-	position := collector.prog.Fset.Position(flow.user.Pos())
-	if position.Filename == "" {
-		position = collector.prog.Fset.Position(fn.Pos())
-	}
-	for fn.Parent() != nil {
-		fn = fn.Parent()
-	}
-	initializer := fn.Synthetic != "" && fn.Name() == "init"
-	if initializer && position.Filename == "" && flow.global != nil {
-		position = collector.prog.Fset.Position(flow.global.Pos())
-	}
-	rel, err := filepath.Rel(collector.root, position.Filename)
-	if err != nil {
-		return "", "", 0
-	}
-	file, line = filepath.ToSlash(rel), position.Line
-	if !initializer {
-		id = ssaFuncToSymbolID(fn)
-		if before, _, ok := strings.Cut(id, "::init#"); ok {
-			// SSA numbers the init functions of a package.
-			id = before + "::init"
-		}
-		if !collector.types.symbols[id] {
-			id = ""
-		}
-		return id, file, line
-	}
-	for _, variable := range collector.variables[filepath.Clean(rel)] {
-		if variable.Line <= line && line <= max(variable.Line, variable.EndLine) {
-			return variable.ID, file, line
-		}
-	}
-	return "", file, line
+	return collector.flow.holder(flow.user.Parent(), flow.user.Pos(), flow.global)
 }
 
 // finish stores the links in the graph and returns the places whose template

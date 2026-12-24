@@ -954,7 +954,8 @@ most N, `--exact-only` drops paths through dynamic dispatch. `--json` returns
 - `empty`: no Go declaration changed.
 
 `unfollowed_notes` holds the vaguer cases and never changes the status:
-reflection, templates whose text or data is known only at run time, and outside
+reflection, templates whose text or data is known only at run time, callbacks
+kept in a package-level variable that `init` or other code registers, and outside
 code that may reach the change only through one of its callers.
 `unfollowed_places` counts their places. Both lists are always present, empty
 when there is nothing to report; an entry has the symbol, the method called
