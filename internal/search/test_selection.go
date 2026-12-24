@@ -237,7 +237,7 @@ func (snapshot *Snapshot) SelectTestsWithBase(selector string, roots []Selection
 			sort.Strings(ids)
 			count := 0
 			for _, id := range ids {
-				attribution, best := snapshot.reverseTestReach(id)
+				attribution, best := snapshot.reverseSelectionReach(id)
 				for testID, state := range best {
 					test, ok := attribution.tests[testID]
 					if !ok {
@@ -289,7 +289,7 @@ func (snapshot *Snapshot) SelectTestsWithBase(selector string, roots []Selection
 				count++
 			}
 		}
-		attribution, best := snapshot.reverseTestReach(root.StableID)
+		attribution, best := snapshot.reverseSelectionReach(root.StableID)
 		for id, state := range best {
 			test, ok := attribution.tests[id]
 			if !ok {
@@ -512,7 +512,7 @@ func (snapshot *Snapshot) considerFormerTests(base *graph.Graph, root SelectionI
 	if !found {
 		return 0, false
 	}
-	attribution, best := baseSnapshot.reverseTestReach(root.StableID)
+	attribution, best := baseSnapshot.reverseSelectionReach(root.StableID)
 	count := 0
 	for id, state := range best {
 		if _, ok := attribution.tests[id]; !ok {

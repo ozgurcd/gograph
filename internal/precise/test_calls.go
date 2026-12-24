@@ -31,7 +31,7 @@ type testCallSite struct {
 // fallback. Successful packages enrich exact and bounded-possible test call
 // targets; omitted or ill-typed tests leave their parser edges unresolved and
 // produce typed_partial capability metadata.
-func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, config buildctx.Config, flags []string, loaded []*packages.Package) (graph.TestCallResolutionMode, error) {
+func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, config buildctx.Config, flags []string, loaded []*packages.Package, templates *templateFacts) (graph.TestCallResolutionMode, error) {
 	if err := ctx.Err(); err != nil {
 		return graph.TestCallResolutionPartial, err
 	}
@@ -111,6 +111,7 @@ func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, c
 	applyTypedTestTargets(g, resolved)
 	enrichPackageFacts(loaded, g)
 	collectTestFieldUses(loaded, g)
+	templates.addTests(loaded, g, absRoot)
 
 	for testFile := range selectedTests {
 		if _, ok := seenTests[testFile]; !ok {

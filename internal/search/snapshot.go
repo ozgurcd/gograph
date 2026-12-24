@@ -29,6 +29,8 @@ type Snapshot struct {
 	attributionOnce    sync.Once
 	attribution        attributionGraphData
 	reverseAttribution map[string][]attributionLink
+	templateOnce       sync.Once
+	reverseTemplates   map[string][]attributionLink
 	reachabilityOnce   sync.Once
 	reachability       map[string]symbolTestReach
 	downstreamOnce     sync.Once

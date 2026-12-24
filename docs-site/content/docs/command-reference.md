@@ -927,7 +927,11 @@ is reported under `unselected` with a `--precise` hint. When a change reaches
 the `main` function of a package, that package's tests that start a process
 (`exec.Command`/`exec.CommandContext`, directly or through a helper) are
 added as possible: they usually run the built binary. Tests in other packages
-that run a binary are not linked. New functions missing from a stale graph are
+that run a binary are not linked. On precise graphs a method that constant
+`text/template` or `html/template` text names (`{{.UseLine}}`) selects the tests
+reaching that text, as possible and one call deep, when the template can receive
+a value of its type. `impact`, `callers`, `plan`, `review` and `untested` do not
+follow templates. New functions missing from a stale graph are
 reported under `unselected` (status `partial`). When every path to some selected
 tests is possible (interface dispatch, a signature or literal naming a type, or
 a package-level variable such as a registry whose initializer stores the

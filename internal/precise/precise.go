@@ -106,7 +106,8 @@ func enrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config, op
 	if err != nil {
 		return err
 	}
-	if err := enrichProductionWithConfig(options.Context, absRoot, analysisRoot, g, initial, links); err != nil {
+	templates, err := enrichProductionWithConfig(options.Context, absRoot, analysisRoot, g, initial, links)
+	if err != nil {
 		return err
 	}
 	// The production package/type/SSA graph is now out of scope. In low-memory
@@ -120,10 +121,13 @@ func enrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config, op
 	if err := options.Context.Err(); err != nil {
 		return err
 	}
-	testResolution, testResolutionErr := enrichTypedTestCalls(options.Context, analysisRoot, g, config, flags, tests)
+	testResolution, testResolutionErr := enrichTypedTestCalls(options.Context, analysisRoot, g, config, flags, tests, templates)
 	if err := options.Context.Err(); err != nil {
 		return err
 	}
+	// finish also returns the template calls that could not be followed. They
+	// are not stored yet.
+	_ = templates.finish(g)
 	if g.Build != nil {
 		g.Build.TestCallResolution = testResolution
 		if testResolutionErr != nil {
@@ -220,12 +224,12 @@ func releaseDependencySyntax(roots []*packages.Package) {
 	})
 }
 
-func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot string, g *graph.Graph, initial []*packages.Package, links []string) error {
+func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot string, g *graph.Graph, initial []*packages.Package, links []string) (*templateFacts, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := validateLoadedSourcePaths(analysisRoot, initial); err != nil {
-		return err
+		return nil, err
 	}
 	enrichPackageFacts(initial, g)
 
@@ -607,14 +611,15 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 	collectFieldUses(initial, g)
 	verifyRouteReceivers(initial, g)
 	enrichRouteFactories(initial, g)
+	templates := collectTemplateCalls(prog, cg, initial, g, analysisRoot)
 	if err := scanner.ValidateMaskedSourceLinks(absRoot, links); err != nil {
-		return fmt.Errorf("repository source became unsafe during precise analysis: %w", err)
+		return nil, fmt.Errorf("repository source became unsafe during precise analysis: %w", err)
 	}
 	if err := validateLoadedSourcePaths(analysisRoot, initial); err != nil {
-		return fmt.Errorf("repository source became unsafe during precise analysis: %w", err)
+		return nil, fmt.Errorf("repository source became unsafe during precise analysis: %w", err)
 	}
 
-	return nil
+	return templates, nil
 }
 
 // buildRepositorySSA constructs bodies only for the packages selected from the

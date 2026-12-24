@@ -77,6 +77,38 @@ type Graph struct {
 	// Only their declarations are kept: they are found by name, never by
 	// call graph, test selection or impact.
 	InactiveFiles []InactiveFile `json:"inactive_files,omitempty"`
+	// TemplateCalls are methods named by constant text/template or
+	// html/template text. Only precise builds record them, and only test
+	// selection follows them.
+	TemplateCalls []TemplateCall `json:"template_calls,omitempty"`
+}
+
+// TemplateCall links the declaration that holds a constant template text (a
+// function, or a package-level variable) to a repository method the text
+// names on the data the template may be executed with. The template package
+// makes the call through reflection, and only when the branch naming it runs.
+type TemplateCall struct {
+	FromSymbolID string `json:"from"`
+	ToSymbolID   string `json:"to"`
+	File         string `json:"file"`
+	Line         int    `json:"line"`
+}
+
+// UnfollowedCall is a place that may call repository methods in a way static
+// analysis cannot follow, such as a template whose text is read at run time.
+type UnfollowedCall struct {
+	// Kind names the mechanism, for example "template".
+	Kind           string `json:"kind"`
+	CallerSymbolID string `json:"caller"`
+	File           string `json:"file"`
+	Line           int    `json:"line"`
+	Detail         string `json:"detail"`
+	// Targets are the methods the place may call, when they are known.
+	Targets []string `json:"targets,omitempty"`
+	// AnyMethod is set when the place may call a method of any type.
+	AnyMethod bool `json:"any_method,omitempty"`
+	// Method is the name of the called method, when only that is known.
+	Method string `json:"method,omitempty"`
 }
 
 // InactiveFile is one Go file excluded by build constraints, with the

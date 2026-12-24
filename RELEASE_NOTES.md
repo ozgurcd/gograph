@@ -9,6 +9,12 @@
 - A method value of an interface (`r.Use(d.Do)`) is a `possible` use of `Do` on every repository type that implements the interface, and no longer matches a same-named method of another type.
 - The first query after an upgrade rebuilds an index whose analysis is older, and says so on stderr. Before, an unchanged repository kept the old index until the next edit. `--no-refresh` turns this off.
 
+**Methods called by templates**
+
+- On precise graphs, test selection follows `text/template` and `html/template`. When the text is a constant in the Go code, a method it names (`{{.UseLine}}`) selects the tests that reach the text. The text and the data are traced through parameters, results, fields and variables, and a method counts only on the types the template can receive.
+- These tests are `possible`: which names a template evaluates depends on its data. `--exact-only` leaves them out, and a template call counts as one call for `--max-depth`. A method named in a widely used template, such as a command's usage text, can select many tests.
+- Only `tests` selections and `tests --transitive` follow templates. `impact`, `callers`, `plan`, `review` and `untested` do not yet.
+
 ## v1.7.40 — 2026-12-23
 
 **Choose the project, the size limit and see where time goes**

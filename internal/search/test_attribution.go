@@ -424,7 +424,7 @@ func (snapshot *Snapshot) TransitiveTests(query, packageName string, exactOnly b
 	report.Status = "exact"
 	target := report.MatchedSymbols[0]
 
-	attribution, best := snapshot.reverseTestReach(target.StableID)
+	attribution, best := snapshot.reverseSelectionReach(target.StableID)
 
 	for id, state := range best {
 		symbol, ok := attribution.tests[id]
@@ -460,7 +460,12 @@ func (snapshot *Snapshot) TransitiveTests(query, packageName string, exactOnly b
 // that reaches it. Traversal stops at test entry points other than targetID.
 func (snapshot *Snapshot) reverseTestReach(targetID string) (attributionGraphData, map[string]reverseAttributionState) {
 	attribution, reverse := snapshot.attributionIndex()
+	return attribution, reverseReach(targetID, attribution, reverse, nil)
+}
 
+// reverseReach is the walk of reverseTestReach over the links of reverse and,
+// for test selection, those of extra.
+func reverseReach(targetID string, attribution attributionGraphData, reverse, extra map[string][]attributionLink) map[string]reverseAttributionState {
 	best := map[string]reverseAttributionState{
 		targetID: {id: targetID, resolution: "exact"},
 	}
@@ -483,15 +488,17 @@ func (snapshot *Snapshot) reverseTestReach(targetID string) (attributionGraphDat
 		if _, isTest := attribution.tests[state.id]; state.id != targetID && isTest {
 			continue
 		}
-		for _, link := range reverse[state.id] {
-			resolution := state.resolution
-			if link.resolution == "possible" {
-				resolution = "possible"
+		for _, links := range [][]attributionLink{reverse[state.id], extra[state.id]} {
+			for _, link := range links {
+				resolution := state.resolution
+				if link.resolution == "possible" {
+					resolution = "possible"
+				}
+				enqueue(reverseAttributionState{id: link.from, resolution: resolution, depth: state.depth + 1, next: state.id})
 			}
-			enqueue(reverseAttributionState{id: link.from, resolution: resolution, depth: state.depth + 1, next: state.id})
 		}
 	}
-	return attribution, best
+	return best
 }
 
 func betterAttributionPath(resolution string, depth int, previousResolution string, previousDepth int) bool {
