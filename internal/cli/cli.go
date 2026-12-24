@@ -2864,6 +2864,7 @@ func printTestSelection(selection search.TestSelection, format string) int {
 	}
 	fmt.Printf("Tests for %s: %d tests in %d packages (exact %d, possible %d) from %d symbols.\n",
 		selection.Selector, selection.TestCount, len(selection.Packages), selection.ExactCount, selection.PossibleCount, len(selection.Roots))
+	fmt.Printf("Status: %s.\n", selectionStatusText(selection))
 	for _, pkg := range selection.Packages {
 		fmt.Printf("\n%s\n", pkg.ImportPath)
 		if pkg.RunAll {
@@ -2885,7 +2886,13 @@ func printTestSelection(selection search.TestSelection, format string) int {
 	}
 	if len(selection.Unfollowed) > 0 {
 		fmt.Printf("\nNot followed (%d), so tests may be missing:\n", len(selection.Unfollowed))
-		for _, line := range unfollowedLines(selection) {
+		for _, line := range unfollowedLines(selection.Unfollowed) {
+			fmt.Printf("  %s\n", line)
+		}
+	}
+	if len(selection.UnfollowedNotes) > 0 {
+		fmt.Printf("\nCould not be followed (%s), and might reach the change:\n", countedPlaces(selection.UnfollowedPlaces))
+		for _, line := range unfollowedLines(selection.UnfollowedNotes) {
 			fmt.Printf("  %s\n", line)
 		}
 	}
@@ -2928,11 +2935,31 @@ func printTestResolutions(pkg search.TestPackageSelection) {
 // lists all of them.
 const maxUnfollowedLines = 10
 
-func unfollowedLines(selection search.TestSelection) []string {
+// selectionStatusText is the status as text. A selection with places gograph
+// could not follow never reads as simply complete.
+func selectionStatusText(selection search.TestSelection) string {
+	if selection.UnfollowedPlaces == 0 {
+		return selection.Status
+	}
+	status := selection.Status
+	if status == "complete" {
+		status = "complete for the calls gograph can follow"
+	}
+	return status + "; " + countedPlaces(selection.UnfollowedPlaces) + " could not be followed"
+}
+
+func countedPlaces(count int) string {
+	if count == 1 {
+		return "1 place"
+	}
+	return fmt.Sprintf("%d places", count)
+}
+
+func unfollowedLines(paths []search.UnfollowedPath) []string {
 	var lines []string
-	for i, path := range selection.Unfollowed {
+	for i, path := range paths {
 		if i == maxUnfollowedLines {
-			lines = append(lines, fmt.Sprintf("%d more: --json lists them", len(selection.Unfollowed)-i))
+			lines = append(lines, fmt.Sprintf("%d more: --json lists them", len(paths)-i))
 			break
 		}
 		place := fmt.Sprintf("%s:%d", path.File, path.Line)
@@ -2948,8 +2975,11 @@ func unfollowedLines(selection search.TestSelection) []string {
 // printUnfollowedNotes keeps the warnings off stdout, which holds only
 // commands, files or go test output in the formats that call it.
 func printUnfollowedNotes(selection search.TestSelection) {
-	for _, line := range unfollowedLines(selection) {
+	for _, line := range unfollowedLines(selection.Unfollowed) {
 		fmt.Fprintf(os.Stderr, "not followed: %s\n", line)
+	}
+	if len(selection.UnfollowedNotes) > 0 {
+		fmt.Fprintf(os.Stderr, "note: %s; --format run lists them\n", selectionStatusText(selection))
 	}
 }
 

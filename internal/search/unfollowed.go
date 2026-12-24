@@ -167,17 +167,26 @@ func (finder *unfollowedFinder) collect(root graph.SymbolNode, reached map[strin
 	}
 }
 
+// named reports whether match is outside code, known by name, that may call
+// the selected symbol itself. The others are vaguer: reflection, a template
+// or a call that reaches the symbol only through one of its callers.
+func (finder *unfollowedFinder) named(root graph.SymbolNode, match unfollowedMatch) bool {
+	call := finder.index.calls[match.call]
+	return call.Kind == graph.UnfollowedExternal && !call.AnyMethod && match.via == root.ID
+}
+
 // report returns the calls from which a test outside selected may reach a
-// root, one entry per root and kind. selected and deleted hold test keys.
-func (finder *unfollowedFinder) report(selected, deleted map[string]bool) []UnfollowedPath {
+// root, one entry per root and kind: in paths those that are named, in notes
+// the vaguer ones, whose places it adds to notePlaces. selected and deleted
+// hold test keys.
+func (finder *unfollowedFinder) report(selected, deleted, notePlaces map[string]bool) (paths, notes []UnfollowedPath) {
 	matched := false
 	for _, found := range finder.matches {
 		matched = matched || len(found) > 0
 	}
 	if !matched {
-		return nil
+		return nil, nil
 	}
-	var paths []UnfollowedPath
 	attribution, reverse := finder.snapshot.attributionIndex()
 	unselected := map[string]bool{} // attribution nodes of the tests not selected
 	for node, test := range attribution.tests {
@@ -203,23 +212,28 @@ func (finder *unfollowedFinder) report(selected, deleted map[string]bool) []Unfo
 	})
 	counted := map[string]int{} // unselected tests by set of places
 	for _, root := range finder.roots {
-		byKind := map[string][]unfollowedMatch{}
+		type group struct {
+			vague bool
+			kind  string
+		}
+		groups := map[group][]unfollowedMatch{}
 		for _, match := range finder.matches[root.ID] {
 			call := finder.index.calls[match.call]
 			for _, node := range finder.nodes(call) {
 				if visible[node] {
-					byKind[call.Kind] = append(byKind[call.Kind], match)
+					key := group{vague: !finder.named(root, match), kind: call.Kind}
+					groups[key] = append(groups[key], match)
 					break
 				}
 			}
 		}
-		kinds := make([]string, 0, len(byKind))
-		for kind := range byKind {
-			kinds = append(kinds, kind)
+		keys := make([]group, 0, len(groups))
+		for key := range groups {
+			keys = append(keys, key)
 		}
-		sort.Strings(kinds)
-		for _, kind := range kinds {
-			matches := byKind[kind]
+		sort.Slice(keys, func(i, j int) bool { return keys[i].kind < keys[j].kind })
+		for _, key := range keys {
+			matches := groups[key]
 			sort.Slice(matches, func(i, j int) bool {
 				if matches[i].depth != matches[j].depth {
 					return matches[i].depth < matches[j].depth
@@ -229,7 +243,11 @@ func (finder *unfollowedFinder) report(selected, deleted map[string]bool) []Unfo
 			places, nodes := map[string]bool{}, map[string]bool{}
 			for _, match := range matches {
 				call := finder.index.calls[match.call]
-				places[call.CallerSymbolID+"\x00"+call.File] = true
+				place := call.CallerSymbolID + "\x00" + call.File
+				places[place] = true
+				if key.vague {
+					notePlaces[place] = true
+				}
 				for _, node := range finder.nodes(call) {
 					nodes[node] = true
 				}
@@ -255,14 +273,19 @@ func (finder *unfollowedFinder) report(selected, deleted map[string]bool) []Unfo
 				}
 			}
 			call := finder.index.calls[matches[0].call]
-			paths = append(paths, UnfollowedPath{
-				Symbol: root.Name, StableID: root.ID, Via: matches[0].via, Kind: kind,
+			path := UnfollowedPath{
+				Symbol: root.Name, StableID: root.ID, Via: matches[0].via, Kind: key.kind,
 				Reason: unfollowedReason(root, matches[0].via, call), File: call.File, Line: call.Line,
 				Places: len(places), UnselectedTests: counted[set],
-			})
+			}
+			if key.vague {
+				notes = append(notes, path)
+			} else {
+				paths = append(paths, path)
+			}
 		}
 	}
-	return paths
+	return paths, notes
 }
 
 func unfollowedReason(root graph.SymbolNode, via string, call graph.UnfollowedCall) string {

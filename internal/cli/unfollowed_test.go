@@ -7,19 +7,23 @@ import (
 	"testing"
 )
 
+type unfollowedEntry struct {
+	Symbol          string `json:"symbol"`
+	StableID        string `json:"stable_id"`
+	Via             string `json:"via"`
+	Kind            string `json:"kind"`
+	Reason          string `json:"reason"`
+	File            string `json:"file"`
+	Line            int    `json:"line"`
+	UnselectedTests int    `json:"unselected_tests"`
+}
+
 type unfollowedSelection struct {
-	Status     string `json:"status"`
-	TestCount  int    `json:"test_count"`
-	Unfollowed []struct {
-		Symbol          string `json:"symbol"`
-		StableID        string `json:"stable_id"`
-		Via             string `json:"via"`
-		Kind            string `json:"kind"`
-		Reason          string `json:"reason"`
-		File            string `json:"file"`
-		Line            int    `json:"line"`
-		UnselectedTests int    `json:"unselected_tests"`
-	} `json:"unfollowed"`
+	Status     string            `json:"status"`
+	TestCount  int               `json:"test_count"`
+	Unfollowed []unfollowedEntry `json:"unfollowed"`
+	Notes      []unfollowedEntry `json:"unfollowed_notes"`
+	Places     int               `json:"unfollowed_places"`
 }
 
 func unfollowedFixture(t *testing.T) (string, fixtureHandlers) {
@@ -45,8 +49,8 @@ func selectUnfollowed(t *testing.T, root string, args ...string) unfollowedSelec
 }
 
 // TestSelectionReportsCallsItCannotFollow checks that a method another module
-// or reflection may call makes the selection partial and names the symbol,
-// the method called and the place.
+// may call makes the selection partial, that reflection and calls of a caller
+// add a note, and that both name the symbol, the method called and the place.
 func TestSelectionReportsCallsItCannotFollow(t *testing.T) {
 	root, _ := unfollowedFixture(t)
 	for _, test := range []struct{ symbol, via, kind, reason string }{
@@ -60,11 +64,15 @@ func TestSelectionReportsCallsItCannotFollow(t *testing.T) {
 		{"Computed.ByName", "(Computed).ByName", "reflection", "MethodByName"},
 	} {
 		got := selectUnfollowed(t, root, test.symbol)
-		if got.Status != "partial" || len(got.Unfollowed) != 1 {
-			t.Errorf("%s: status %q, unfollowed %+v; want partial with one entry", test.symbol, got.Status, got.Unfollowed)
+		status, entries, others := "partial", got.Unfollowed, got.Notes
+		if test.kind == "reflection" || test.symbol == "inner" {
+			status, entries, others = "complete", got.Notes, got.Unfollowed
+		}
+		if got.Status != status || len(entries) != 1 || len(others) != 0 || got.Places != len(got.Notes) {
+			t.Errorf("%s: %+v; want %s with one entry", test.symbol, got, status)
 			continue
 		}
-		entry := got.Unfollowed[0]
+		entry := entries[0]
 		if !strings.HasSuffix(test.symbol, entry.Symbol) || entry.StableID == "" || !strings.HasSuffix(entry.Via, "::"+test.via) || entry.Kind != test.kind ||
 			!strings.Contains(entry.Reason, test.reason) || entry.File == "" || entry.Line == 0 || entry.UnselectedTests != 1 {
 			t.Errorf("%s: entry %+v, want via %s, kind %s, reason naming %s", test.symbol, entry, test.via, test.kind, test.reason)
@@ -90,7 +98,7 @@ func TestSelectionStaysCompleteWithoutAMissingTest(t *testing.T) {
 		{[]string{"Possible.String", "--max-depth", "1"}, 0},
 	} {
 		got := selectUnfollowed(t, root, test.args...)
-		if got.Status != "complete" || len(got.Unfollowed) != 0 || got.TestCount != test.tests {
+		if got.Status != "complete" || len(got.Unfollowed) != 0 || len(got.Notes) != 0 || got.TestCount != test.tests {
 			t.Errorf("%v: status %q, %d tests, unfollowed %+v; want complete with %d tests", test.args, got.Status, got.TestCount, got.Unfollowed, test.tests)
 		}
 	}
@@ -175,11 +183,11 @@ func TestHidden(t *testing.T) { _ = Page{}.hidden() }
 		t.Fatal(stderr)
 	}
 	got := selectUnfollowed(t, root, "Page.Title")
-	if got.Status != "partial" || len(got.Unfollowed) != 1 || got.Unfollowed[0].Kind != "template" || !strings.Contains(got.Unfollowed[0].Reason, "--precise") {
-		t.Errorf("exported method: %+v, want a template warning advising --precise", got)
+	if got.Status != "complete" || len(got.Notes) != 1 || got.Notes[0].Kind != "template" || !strings.Contains(got.Notes[0].Reason, "--precise") {
+		t.Errorf("exported method: %+v, want a template note advising --precise", got)
 	}
 	for _, symbol := range []string{"Page.hidden", "title"} {
-		if got := selectUnfollowed(t, root, symbol); got.Status != "complete" || len(got.Unfollowed) != 0 {
+		if got := selectUnfollowed(t, root, symbol); got.Status != "complete" || len(got.Unfollowed) != 0 || len(got.Notes) != 0 {
 			t.Errorf("%s: %+v, want complete", symbol, got)
 		}
 	}
@@ -196,7 +204,7 @@ func TestCLIAndMCPUnfollowedParity(t *testing.T) {
 		if err := json.Unmarshal([]byte(text), &got); err != nil {
 			t.Fatalf("%v: %v\n%s", args, err, text)
 		}
-		if want := selectUnfollowed(t, root, "inner"); len(want.Unfollowed) == 0 || !reflect.DeepEqual(got, want) {
+		if want := selectUnfollowed(t, root, "inner"); len(want.Notes) == 0 || !reflect.DeepEqual(got, want) {
 			t.Errorf("%v: MCP %+v, CLI %+v", args, got, want)
 		}
 	}
