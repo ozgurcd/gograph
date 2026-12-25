@@ -36,7 +36,7 @@ var (
 	standardCollection = collection{headroom: 256 << 20, minPercent: 25, maxPercent: 100}
 	// A query allocates far less than a build, so collecting more often costs
 	// it little.
-	queryCollection = collection{headroom: 96 << 20, minPercent: 15, maxPercent: 100}
+	queryCollection = collection{headroom: 72 << 20, minPercent: 15, maxPercent: 100}
 )
 
 const (

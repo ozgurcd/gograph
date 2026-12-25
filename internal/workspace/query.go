@@ -318,7 +318,7 @@ func VirtualEdges(workspace *LoadedWorkspace, scope ScopeOverlay, includePossibl
 					status = ResolutionPossible
 				}
 				if traversable(status, includePossible) {
-					edges = append(edges, VirtualEdge{From: from, To: to, Kind: "calls", File: call.File, Line: call.Line, ResolutionStatus: status, EvidenceOrigin: EvidenceStructural, heuristic: call.Resolution == ""})
+					edges = append(edges, VirtualEdge{From: from, To: to, Kind: "calls", File: call.File, Line: call.Line, ResolutionStatus: status, EvidenceOrigin: EvidenceStructural, heuristic: call.Resolution == 0})
 				}
 			}
 		}

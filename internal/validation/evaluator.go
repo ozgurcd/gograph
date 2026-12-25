@@ -246,7 +246,7 @@ func evaluateCallEdge(binding Binding, snapshot Snapshot) (Evaluation, Evidence)
 		}
 		evidence.MatchedRelations = append(evidence.MatchedRelations, MatchedRelation{
 			Kind: "call_edge_exists", SubjectID: binding.Subject.ID, ObjectID: binding.Object.ID,
-			Classification: string(edge.Resolution), Locations: locations(location(snapshot.Root, edge.File, edge.Line, edge.Column)),
+			Classification: edge.Resolution.String(), Locations: locations(location(snapshot.Root, edge.File, edge.Line, edge.Column)),
 		})
 	}
 	if len(evidence.MatchedRelations) > 0 {

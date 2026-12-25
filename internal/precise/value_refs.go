@@ -295,7 +295,7 @@ func applyValueRefs(g *graph.Graph, verdicts map[valueRef]*valueRefVerdict, impl
 				if call.Precise {
 					continue
 				}
-				call.CalleeSymbolID, call.Resolution = "", ""
+				call.CalleeSymbolID, call.Resolution = "", 0
 			}
 		}
 		if !call.FunctionValue || call.CalleeSymbolID != "" {

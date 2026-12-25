@@ -132,7 +132,7 @@ func TestCollectionPercentShrinksWithTheHeap(t *testing.T) {
 	}{
 		{lowCollection, 0, 25}, {lowCollection, 1 << 30, 9}, {lowCollection, 8 << 30, 6},
 		{standardCollection, 100 << 20, 100}, {standardCollection, 512 << 20, 50}, {standardCollection, 8 << 30, 25},
-		{queryCollection, 320 << 20, 30},
+		{queryCollection, 320 << 20, 22},
 	} {
 		if got := test.limits.percent(test.live); got != test.want {
 			t.Errorf("%d MiB live: %d%%, want %d%%", test.live>>20, got, test.want)

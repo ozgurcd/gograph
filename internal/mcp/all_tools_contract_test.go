@@ -62,7 +62,7 @@ func main() { _ = Work() }
 			{ID: "example.com/audit::Global", Name: "Global", Kind: graph.KindVar, PackageName: "sample", File: "main.go", Line: 2, EndLine: 2},
 			{ID: "example.com/audit::TestFixture", Name: "TestFixture", Kind: graph.KindStruct, PackageName: "sample", File: "main_test.go", Line: 3, EndLine: 3},
 		},
-		Calls:       []graph.CallEdge{{CallerSymbolID: "example.com/audit::main", CallerName: "main", CalleeSymbolID: "example.com/audit::Work", CalleeRaw: "Work", File: "main.go", Line: 5, ReturnUsage: "assigned"}},
+		Calls:       []graph.CallEdge{{CallerSymbolID: "example.com/audit::main", CallerName: "main", CalleeSymbolID: "example.com/audit::Work", CalleeRaw: "Work", File: "main.go", Line: 5, ReturnUsage: graph.ReturnAssigned}},
 		Imports:     []graph.ImportEdge{{FromFile: "main.go", FromPackage: "sample", ImportPath: "fmt"}},
 		Routes:      []graph.HTTPRoute{{Method: "GET", Path: "/work", Handler: "Work", File: "main.go", Line: 5}},
 		SQLs:        []graph.SQLEdge{{Query: "SELECT 1", Function: "Work", File: "main.go", Line: 4}},

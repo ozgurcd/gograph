@@ -2,8 +2,12 @@ package graph
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"os"
 	"reflect"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"unsafe"
@@ -51,17 +55,57 @@ func TestShareStringsKeepsTheGraphAndJoinsItsNames(t *testing.T) {
 	}
 }
 
-func TestDetachedFlowComesBackUnchanged(t *testing.T) {
+func TestFlowRecordsOnDiskAreTheSame(t *testing.T) {
 	g := compactFixture()
 	data := encodedGraph(t, g)
-	var stored bytes.Buffer
-	detached, err := g.FlowFunctions.Detach(&stored)
-	if err != nil {
-		t.Fatal(err)
+	inMemory := g.FlowFunctions
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	for range 2 { // records already on disk stay where they are
+		g.FlowFunctions = g.FlowFunctions.OnDisk()
+		if !bytes.Equal(encodedGraph(t, g), data) {
+			t.Fatal("moving the flow records to a file changed them")
+		}
 	}
-	g.FlowFunctions = detached.Attach(&stored)
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Fatalf("files stay behind: %v, %v", left, err)
+	}
+	if g.FlowFunctions.Len() != inMemory.Len() || g.FlowFunctions.Facts() != inMemory.Facts() {
+		t.Fatal("moving the flow records changed their counts")
+	}
+	if runtime.GOOS != "windows" && g.FlowFunctions[0].data != nil {
+		t.Fatal("the text is still in memory")
+	}
+	t.Setenv("TMPDIR", dir+"/missing")
+	g.FlowFunctions = inMemory.OnDisk()
 	if !bytes.Equal(encodedGraph(t, g), data) {
-		t.Fatal("detaching changed the flow records")
+		t.Fatal("the records are lost without a temporary directory")
+	}
+}
+
+func TestCallWordsKeepTheirSpellingAndOrder(t *testing.T) {
+	for _, words := range [][]string{callResolutions[:], returnUsages[:]} {
+		if !slices.IsSorted(words) {
+			t.Fatalf("%q are not in order", words)
+		}
+	}
+	call := CallEdge{Resolution: CallResolutionFuncValue, ReturnUsage: ReturnPartiallyIgnored}
+	data, err := json.Marshal(call)
+	if err != nil || !strings.Contains(string(data), `"resolution":"func_value","return_usage":"partially_ignored"`) {
+		t.Fatalf("encoded as %s, %v", data, err)
+	}
+	var again CallEdge
+	if err := json.Unmarshal(data, &again); err != nil || again != call {
+		t.Fatalf("decoded as %+v, %v", again, err)
+	}
+	if data, err = json.Marshal(CallEdge{}); err != nil || strings.Contains(string(data), "resolution") || strings.Contains(string(data), "usage") {
+		t.Fatalf("an empty call is encoded as %s, %v", data, err)
+	}
+	if err := json.Unmarshal([]byte(`{"resolution":"guess"}`), &again); err == nil {
+		t.Fatal("an unknown resolution was accepted")
+	}
+	if got := unsafe.Sizeof(call); got > 120 {
+		t.Fatalf("a call takes %d bytes, want at most 120", got)
 	}
 }
 

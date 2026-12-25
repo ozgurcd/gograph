@@ -801,8 +801,8 @@ func (calls *genericCalls) edges(g *graph.Graph, indices []int, site *genericSit
 		if call.CalleeSymbolID != "" {
 			current[call.CalleeSymbolID] = true
 		}
-		unresolved = unresolved || call.CalleeSymbolID == "" && call.Resolution == ""
-		possible = possible && (call.Resolution == "" || call.Resolution == graph.CallResolutionCHA)
+		unresolved = unresolved || call.CalleeSymbolID == "" && call.Resolution == 0
+		possible = possible && (call.Resolution == 0 || call.Resolution == graph.CallResolutionCHA)
 	}
 	edge := func(id string, resolution graph.CallResolution) []graph.CallEdge {
 		prototype.CalleeSymbolID, prototype.Resolution, prototype.Precise = id, resolution, false

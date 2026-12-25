@@ -73,14 +73,14 @@ func buildImpactIndex(g *graph.Graph) impactIndex {
 				for _, id := range binder.candidates(*call) {
 					bound := *call
 					bound.CalleeSymbolID = id
-					bound.Resolution = ""
+					bound.Resolution = 0
 					incoming[id] = append(incoming[id], &bound)
 				}
 				continue
 			}
 			bound := *call
 			bound.CalleeSymbolID = resolved.id
-			bound.Resolution = ""
+			bound.Resolution = 0
 			call = &bound
 		}
 		incoming[call.CalleeSymbolID] = append(incoming[call.CalleeSymbolID], call)
@@ -113,7 +113,7 @@ func (snapshot *Snapshot) Impact(names []string, reason string, options ImpactOp
 		for _, call := range unresolved {
 			if name != "" && strings.Contains(strings.ToLower(call.CalleeRaw), strings.ToLower(name)) {
 				seeded := *call
-				seeded.Resolution = ""
+				seeded.Resolution = 0
 				seedIncoming[key] = append(seedIncoming[key], &seeded)
 				targets[key] = true
 			}

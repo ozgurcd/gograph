@@ -636,7 +636,7 @@ func mergeTypedTestTargets(existing, added []typedTestTarget) []typedTestTarget 
 	byID := make(map[string]graph.CallResolution, len(existing)+len(added))
 	for _, target := range append(append([]typedTestTarget(nil), existing...), added...) {
 		resolution := byID[target.id]
-		if resolution == "" || resolution == graph.CallResolutionCHA && target.resolution == graph.CallResolutionStatic {
+		if resolution == 0 || resolution == graph.CallResolutionCHA && target.resolution == graph.CallResolutionStatic {
 			byID[target.id] = target.resolution
 		}
 	}

@@ -174,7 +174,7 @@ func Path(g *graph.Graph, from, to string, includeTests bool) []Result {
 	}
 
 	edgeKey := func(edge *graph.CallEdge) string {
-		return edge.CallerSymbolID + "\x00" + edge.CallerName + "\x00" + edge.CalleeSymbolID + "\x00" + edge.CalleeRaw + "\x00" + string(edge.Resolution) + fmt.Sprintf("\x00%t\x00%t", edge.Synthetic, edge.Precise) + "\x00" + edge.File + fmt.Sprintf("\x00%09d\x00%09d", edge.Line, edge.Column)
+		return edge.CallerSymbolID + "\x00" + edge.CallerName + "\x00" + edge.CalleeSymbolID + "\x00" + edge.CalleeRaw + "\x00" + edge.Resolution.String() + fmt.Sprintf("\x00%t\x00%t", edge.Synthetic, edge.Precise) + "\x00" + edge.File + fmt.Sprintf("\x00%09d\x00%09d", edge.Line, edge.Column)
 	}
 	outgoing := func(node string) []*graph.CallEdge {
 		candidates := append([]*graph.CallEdge(nil), adj[node]...)
@@ -210,7 +210,7 @@ func Path(g *graph.Graph, from, to string, includeTests bool) []Result {
 		if edge.Resolution == graph.CallResolutionCHA || edge.CalleeSymbolID == "" {
 			certainty = pathrank.Possible
 		}
-		nextRank := rank.Extend(certainty, !edge.Synthetic, isTestFile(edge.File), edge.Resolution == "", false, edgeKey(edge))
+		nextRank := rank.Extend(certainty, !edge.Synthetic, isTestFile(edge.File), edge.Resolution == 0, false, edgeKey(edge))
 		nodes := []string{nextNode, edge.CalleeRaw, edge.CalleeSymbolID}
 		if toFQ && matchesToEdge(*edge) {
 			// Name-keyed nodes conflate same-named functions; an edge into the

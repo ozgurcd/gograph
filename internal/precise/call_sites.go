@@ -65,7 +65,7 @@ func markCallSitesOutsideCHA(prog *ssa.Program, cg *callGraph, g *graph.Graph, a
 				}
 				if !common.IsInvoke() && common.StaticCallee() == nil {
 					for _, index := range indices {
-						if g.Calls[index].CalleeSymbolID == "" && g.Calls[index].Resolution == "" {
+						if g.Calls[index].CalleeSymbolID == "" && g.Calls[index].Resolution == 0 {
 							g.Calls[index].Resolution = graph.CallResolutionFuncValue
 						}
 					}
@@ -90,7 +90,7 @@ func markCallSitesOutsideCHA(prog *ssa.Program, cg *callGraph, g *graph.Graph, a
 				}
 				for _, index := range indices {
 					call := &g.Calls[index]
-					if call.CalleeSymbolID == "" && call.Resolution == "" && cleanName(call.CalleeRaw) == cleanName(callee.Name()) {
+					if call.CalleeSymbolID == "" && call.Resolution == 0 && cleanName(call.CalleeRaw) == cleanName(callee.Name()) {
 						call.CalleeSymbolID = id
 						call.Resolution = graph.CallResolutionStatic
 					}
@@ -112,7 +112,7 @@ func callSitePos(site ssa.CallInstruction) token.Pos {
 // resolveInterfaceCall settles an interface call CHA found no repository
 // target for, and returns the edges of further possible targets.
 func resolveInterfaceCall(prog *ssa.Program, call *graph.CallEdge, common *ssa.CallCommon, symbols map[string]bool, interfaces *interfaceCallTargets) []graph.CallEdge {
-	if call.CalleeSymbolID != "" || call.Resolution != "" || cleanName(call.CalleeRaw) != cleanName(common.Method.Name()) {
+	if call.CalleeSymbolID != "" || call.Resolution != 0 || cleanName(call.CalleeRaw) != cleanName(common.Method.Name()) {
 		return nil
 	}
 	if target, ok := devirtualizedInvokeTarget(prog, common); ok {

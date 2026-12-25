@@ -1890,8 +1890,8 @@ func Tests(g *graph.Graph, term string) []Result {
 			target := te.Target
 			if te.TargetSymbolID != "" {
 				target = te.TargetSymbolID
-				if te.Resolution != "" {
-					target += " [" + string(te.Resolution) + "]"
+				if te.Resolution != 0 {
+					target += " [" + te.Resolution.String() + "]"
 				}
 			}
 			results = append(results, Result{

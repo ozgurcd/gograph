@@ -26,7 +26,7 @@ func uncachedImpactIndex(g *graph.Graph) impactIndex {
 				continue
 			}
 			call.CalleeSymbolID = candidates[0].ID
-			call.Resolution = ""
+			call.Resolution = 0
 		}
 		incoming[call.CalleeSymbolID] = append(incoming[call.CalleeSymbolID], &call)
 	}

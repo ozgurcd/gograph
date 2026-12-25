@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -26,7 +27,22 @@ type flowBlock struct {
 	file  string
 	count int
 	facts int
-	data  []byte // compressed JSON array of FlowFunction
+	data  []byte // compressed JSON array of FlowFunction, or nil if stored
+
+	stored       *os.File
+	offset, size int64
+}
+
+// text returns the compressed functions.
+func (block flowBlock) text() ([]byte, error) {
+	if block.stored == nil {
+		return block.data, nil
+	}
+	data := make([]byte, block.size)
+	if _, err := block.stored.ReadAt(data, block.offset); err != nil {
+		return nil, fmt.Errorf("read flow records from the temporary file: %w", err)
+	}
+	return data, nil
 }
 
 // PackFlow compresses functions.
@@ -126,38 +142,39 @@ func (records FlowRecords) All(keep func(file string) bool) iter.Seq2[FlowFuncti
 	}
 }
 
-// Detach writes the compressed text of all records to w and returns the
-// records without it. Attach restores them; until then only Len and Facts can
-// be used.
-func (records FlowRecords) Detach(w io.Writer) (DetachedFlow, error) {
-	detached := DetachedFlow{records: slices.Clone(records), sizes: make([]int, len(records))}
-	for index := range detached.records {
-		block := &detached.records[index]
-		if _, err := w.Write(block.data); err != nil {
-			return DetachedFlow{}, err
-		}
-		detached.sizes[index], block.data = len(block.data), nil
+// OnDisk returns the same records with their text in a temporary file, which
+// is read when they are decoded. The file has no name and is gone with the
+// last record that uses it. Where that is not possible, or without space, the
+// records are returned as they are.
+func (records FlowRecords) OnDisk() FlowRecords {
+	file, err := os.CreateTemp("", "gograph-flow-*")
+	if err != nil {
+		return records
 	}
-	return detached, nil
-}
-
-// DetachedFlow is what FlowRecords.Detach leaves in memory.
-type DetachedFlow struct {
-	records FlowRecords
-	sizes   []int
-}
-
-// Attach returns the complete records, with their text read from r. Records
-// whose text cannot be read fail when they are decoded.
-func (detached DetachedFlow) Attach(r io.Reader) FlowRecords {
-	for index := range detached.records {
-		data := make([]byte, detached.sizes[index])
-		if _, err := io.ReadFull(r, data); err != nil {
-			break
-		}
-		detached.records[index].data = data
+	if err := os.Remove(file.Name()); err != nil {
+		_ = file.Close()
+		_ = os.Remove(file.Name()) // an open file cannot be removed here
+		return records
 	}
-	return detached.records
+	moved := slices.Clone(records)
+	offset := int64(0)
+	for index := range moved {
+		block := &moved[index]
+		if block.stored != nil {
+			continue
+		}
+		if _, err := file.Write(block.data); err != nil {
+			_ = file.Close()
+			return records
+		}
+		block.stored, block.offset, block.size = file, offset, int64(len(block.data))
+		offset += block.size
+		block.data = nil
+	}
+	if offset == 0 {
+		_ = file.Close()
+	}
+	return moved
 }
 
 // packages groups the blocks so that the IDs of one group all come before
@@ -188,7 +205,11 @@ func unpack(blocks FlowRecords, keep func(file string) bool) ([]rawFlow, error) 
 		if keep != nil && !keep(block.file) {
 			continue
 		}
-		data, err := io.ReadAll(flate.NewReader(bytes.NewReader(block.data)))
+		text, err := block.text()
+		if err != nil {
+			return nil, err
+		}
+		data, err := io.ReadAll(flate.NewReader(bytes.NewReader(text)))
 		if err != nil {
 			return nil, fmt.Errorf("decompress flow records: %w", err)
 		}

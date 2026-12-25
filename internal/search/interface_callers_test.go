@@ -230,8 +230,8 @@ func TestCalleesDepth_DeduplicatesDisplayWithoutDroppingParallelTargets(t *testi
 
 func TestReturnUsages_DeduplicatesParallelInterfaceTargets(t *testing.T) {
 	g := interfaceDeleteGraph()
-	g.Calls[0].ReturnUsage = "returned"
-	g.Calls[1].ReturnUsage = "returned"
+	g.Calls[0].ReturnUsage = graph.ReturnReturned
+	g.Calls[1].ReturnUsage = graph.ReturnReturned
 	results := search.ReturnUsages(g, "Delete")
 	if len(results) != 1 || results[0].Name != "Run" || results[0].File != "pkg/api/run.go" || results[0].Line != 20 {
 		t.Fatalf("expected one user-visible return-usage row, got %#v", results)

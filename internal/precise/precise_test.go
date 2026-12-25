@@ -296,7 +296,7 @@ func TestEnrich_PopulatesCalls(t *testing.T) {
 		t.Log("warning: no Call edges produced by Enrich; fixture may be trivial")
 	}
 	for _, edge := range g.Calls {
-		if edge.CalleeSymbolID != "" && !edge.Synthetic && edge.Resolution == "" {
+		if edge.CalleeSymbolID != "" && !edge.Synthetic && edge.Resolution == 0 {
 			t.Errorf("resolved call lacks resolution provenance: %+v", edge)
 		}
 	}
@@ -498,7 +498,7 @@ func Purge(store Store) error {
 				File:           "store.go",
 				Line:           callLine,
 				Column:         callColumn,
-				ReturnUsage:    "returned",
+				ReturnUsage:    graph.ReturnReturned,
 			}},
 		}
 	}
@@ -522,7 +522,7 @@ func Purge(store Store) error {
 			if edge.CalleeSymbolID != wantIDs[i] {
 				t.Errorf("target %d ID = %q, want %q", i, edge.CalleeSymbolID, wantIDs[i])
 			}
-			if edge.CallerSymbolID != "example.com/invoke::Purge" || edge.CallerName != "Purge" || edge.ReturnUsage != "returned" {
+			if edge.CallerSymbolID != "example.com/invoke::Purge" || edge.CallerName != "Purge" || edge.ReturnUsage != graph.ReturnReturned {
 				t.Errorf("target %d did not preserve AST metadata: %+v", i, edge)
 			}
 			if edge.Resolution != graph.CallResolutionCHA {
@@ -582,7 +582,7 @@ func Mixed(useSQL bool) error {
 	openLine, openColumn := sourceCallLocation(t, source, "store.Delete", 1)
 	mixedLine, mixedColumn := sourceCallLocation(t, source, "store.Delete", 2)
 	newCall := func(caller string, line, column int) graph.CallEdge {
-		return graph.CallEdge{CallerSymbolID: "example.com/invokeexact::" + caller, CallerName: caller, CalleeRaw: "store.Delete", File: "store.go", Line: line, Column: column, ReturnUsage: "returned"}
+		return graph.CallEdge{CallerSymbolID: "example.com/invokeexact::" + caller, CallerName: caller, CalleeRaw: "store.Delete", File: "store.go", Line: line, Column: column, ReturnUsage: graph.ReturnReturned}
 	}
 	g := &graph.Graph{Version: graph.Version, Calls: []graph.CallEdge{
 		newCall("Concrete", concreteLine, concreteColumn),
@@ -647,7 +647,7 @@ func Run(store Store) func() error {
 			File:           "closure.go",
 			Line:           line,
 			Column:         column,
-			ReturnUsage:    "returned",
+			ReturnUsage:    graph.ReturnReturned,
 		}},
 	}
 
@@ -666,7 +666,7 @@ func Run(store Store) func() error {
 		t.Fatalf("closure invoke produced %d edges, want %d: %+v", len(got), len(wantIDs), got)
 	}
 	for i, edge := range got {
-		if edge.CalleeSymbolID != wantIDs[i] || edge.CallerSymbolID != "example.com/closure::Run" || edge.CallerName != "Run" || edge.ReturnUsage != "returned" {
+		if edge.CalleeSymbolID != wantIDs[i] || edge.CallerSymbolID != "example.com/closure::Run" || edge.CallerName != "Run" || edge.ReturnUsage != graph.ReturnReturned {
 			t.Errorf("closure edge %d lost parser provenance: %+v", i, edge)
 		}
 	}
@@ -710,7 +710,7 @@ func Purge(left Left, right Right) { _ = left.Delete("left"); _ = right.Delete("
 				File:           "same.go",
 				Line:           line,
 				Column:         leftColumn,
-				ReturnUsage:    "assigned",
+				ReturnUsage:    graph.ReturnAssigned,
 			},
 			{
 				CallerSymbolID: "example.com/sameline::Purge",
@@ -719,7 +719,7 @@ func Purge(left Left, right Right) { _ = left.Delete("left"); _ = right.Delete("
 				File:           "same.go",
 				Line:           line,
 				Column:         rightColumn,
-				ReturnUsage:    "partially_ignored",
+				ReturnUsage:    graph.ReturnPartiallyIgnored,
 			},
 		},
 	}
@@ -729,12 +729,12 @@ func Purge(left Left, right Right) { _ = left.Delete("left"); _ = right.Delete("
 		leftColumn: {
 			CalleeRaw:      "left.Delete",
 			CalleeSymbolID: "example.com/sameline::(*LeftStore).Delete",
-			ReturnUsage:    "assigned",
+			ReturnUsage:    graph.ReturnAssigned,
 		},
 		rightColumn: {
 			CalleeRaw:      "right.Delete",
 			CalleeSymbolID: "example.com/sameline::(*RightStore).Delete",
-			ReturnUsage:    "partially_ignored",
+			ReturnUsage:    graph.ReturnPartiallyIgnored,
 		},
 	}
 	got := make(map[int]graph.CallEdge)
@@ -883,7 +883,7 @@ func Purge(value store.Store) error {
 			File:           "api/api.go",
 			Line:           line,
 			Column:         column,
-			ReturnUsage:    "returned",
+			ReturnUsage:    graph.ReturnReturned,
 		}},
 	}
 
@@ -987,7 +987,7 @@ func Persist(value Store, data []byte) error {
 			File:           "store.go",
 			Line:           line,
 			Column:         column,
-			ReturnUsage:    "assigned",
+			ReturnUsage:    graph.ReturnAssigned,
 		}},
 	}
 

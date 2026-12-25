@@ -75,12 +75,8 @@ func EnrichWithOptions(absRoot string, g *graph.Graph, config buildctx.Config, o
 	defer options.original.close()
 	if options.LowMemory {
 		// The analysis does not read the flow records.
-		stored := newScratch(true)
-		defer stored.close()
-		if detached, err := g.FlowFunctions.Detach(stored); err == nil && stored.file != nil {
-			g.FlowFunctions, enriched.FlowFunctions = nil, nil
-			defer func() { g.FlowFunctions = detached.Attach(stored.reader()) }()
-		}
+		g.FlowFunctions = g.FlowFunctions.OnDisk()
+		enriched.FlowFunctions = g.FlowFunctions
 	}
 	err := enrichWithConfig(absRoot, &enriched, config, options)
 	if err == nil {
@@ -535,7 +531,7 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 							invokeGroups[invoked] = group
 						}
 						currentResolution := group.targets[targetID]
-						if currentResolution == "" || currentResolution == graph.CallResolutionCHA && resolution == graph.CallResolutionStatic {
+						if currentResolution == 0 || currentResolution == graph.CallResolutionCHA && resolution == graph.CallResolutionStatic {
 							group.targets[targetID] = resolution
 						}
 						continue

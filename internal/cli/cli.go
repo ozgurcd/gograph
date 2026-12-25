@@ -1676,7 +1676,7 @@ func reuseFileAnalysis(previous *graph.Graph, reused map[string]bool) *parser.Fi
 		if reused[filepath.Clean(edge.File)] && !edge.Precise {
 			edge.CalleeSymbolID = ""
 			edge.Synthetic = false
-			edge.Resolution = ""
+			edge.Resolution = 0
 			result.Calls = append(result.Calls, edge)
 		}
 	}
@@ -1724,7 +1724,7 @@ func reuseFileAnalysis(previous *graph.Graph, reused map[string]bool) *parser.Fi
 	for _, edge := range previous.TestEdges {
 		if reused[filepath.Clean(edge.File)] && !edge.Precise {
 			edge.TargetSymbolID = ""
-			edge.Resolution = ""
+			edge.Resolution = 0
 			key := parserTestEdgeKey{edge.TestFunc, edge.Target, filepath.Clean(edge.File), edge.Line, edge.Column}
 			if _, duplicate := seenParserTestEdges[key]; duplicate {
 				// Legacy precise graphs did not record typed-only test edge
@@ -3358,7 +3358,7 @@ func graphRefresherWithServingStateContext(
 				// transient read or decode failure remains retryable on the next call.
 				artifactInfo = currentArtifactInfo
 				if shouldAdoptPersistedGraph(latest, persisted) {
-					persisted.ShareStrings()
+					compactForServing(persisted)
 					latest = persisted
 					latestSource = graphstate.SourcePersisted
 					pendingPublication = false
@@ -3408,7 +3408,7 @@ func graphRefresherWithServingStateContext(
 				return nil, ctx.Err()
 			}
 			if refreshed != nil {
-				refreshed.ShareStrings()
+				compactForServing(refreshed)
 				latest = refreshed
 				latestSource = graphstate.SourceInMemory
 			}
@@ -3754,12 +3754,18 @@ func runMCP(args []string) int {
 
 // newMCPScopeHandlers loads or builds the graph for options.Root and returns a
 // complete single-graph tool set bound to that checkout.
+// compactForServing prepares a graph that a server keeps between calls.
+func compactForServing(g *graph.Graph) {
+	g.ShareStrings()
+	g.FlowFunctions = g.FlowFunctions.OnDisk() // only flow reads them
+}
+
 func newMCPScopeHandlers(options mcpOptions, controller *memorylimit.Controller) (mcp.ScopeHandlers, error) {
 	g, absRoot, initialState, err := prepareMCPGraphWithState(&options)
 	if err != nil {
 		return nil, fmt.Errorf("preparing MCP graph: %w", err)
 	}
-	g.ShareStrings()
+	compactForServing(g)
 	debug.FreeOSMemory() // the server keeps what is left for hours
 	buildConfig, configErr := resolveBuildConfigWithTags(absRoot, options.Tags, options.ExcludeDirs)
 	if configErr != nil {
@@ -4298,10 +4304,11 @@ func sortGraph(g *graph.Graph) {
 
 func dedupeCalls(calls []graph.CallEdge) []graph.CallEdge {
 	type key struct {
-		callerID, callerName, calleeRaw, calleeID, file, usage string
-		line, column                                           int
-		synthetic, precise                                     bool
-		resolution                                             graph.CallResolution
+		callerID, callerName, calleeRaw, calleeID, file string
+		line, column                                    int
+		synthetic, precise                              bool
+		resolution                                      graph.CallResolution
+		usage                                           graph.ReturnUsage
 	}
 	seen := make(map[key]bool, len(calls))
 	deduped := calls[:0]
