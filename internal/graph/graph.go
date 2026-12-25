@@ -82,8 +82,9 @@ type Graph struct {
 	// selection follows them.
 	TemplateCalls []TemplateCall `json:"template_calls,omitempty"`
 	// UnfollowedCalls are places where code outside the call graph may call
-	// repository methods. Test selection warns about them; no other query
-	// treats them as calls. Only precise graphs record them.
+	// repository methods. Test selection follows the callback kind and warns
+	// about the others; no other query treats them as calls. Only precise
+	// graphs record them.
 	UnfollowedCalls []UnfollowedCall `json:"unfollowed_calls,omitempty"`
 }
 

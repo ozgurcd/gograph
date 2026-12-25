@@ -200,8 +200,8 @@ func (finder *unfollowedFinder) report(selected, deleted, notePlaces map[string]
 	for _, link := range attribution.links {
 		forward[link.from] = append(forward[link.from], link.to)
 	}
-	templates := finder.snapshot.templateIndex()
-	for _, links := range templates {
+	indirect := finder.snapshot.indirectIndex()
+	for _, links := range indirect {
 		for _, link := range links {
 			forward[link.from] = append(forward[link.from], link.to)
 		}
@@ -264,7 +264,7 @@ func (finder *unfollowedFinder) report(selected, deleted, notePlaces map[string]
 					for _, link := range reverse[node] {
 						visit(link.from)
 					}
-					for _, link := range templates[node] {
+					for _, link := range indirect[node] {
 						visit(link.from)
 					}
 				}) {

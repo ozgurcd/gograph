@@ -175,8 +175,7 @@ declaration is in `unselected`, or when `unfollowed` names, at a place unselecte
 tests reach, outside code that may call a changed method itself, or a call
 through a type parameter whose type arguments are not all known because a
 package or test does not type-check (`kind` is `generic`).
-`unfollowed_notes` lists vaguer places (reflection, callbacks
-registered in a package-level variable, templates known only at run
+`unfollowed_notes` lists vaguer places (reflection, templates known only at run
 time, outside calls that reach a caller of the change) and leaves the status as
 it is; `unfollowed_places` counts them. Both lists are always present. A machine
 gate that must not miss a test should require `complete` and

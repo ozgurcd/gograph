@@ -930,8 +930,10 @@ added as possible: they usually run the built binary. Tests in other packages
 that run a binary are not linked. On precise graphs a method that constant
 `text/template` or `html/template` text names (`{{.UseLine}}`) selects the tests
 reaching that text, as possible and one call deep, when the template can receive
-a value of its type. `impact`, `callers`, `plan`, `review` and `untested` do not
-follow templates. New functions missing from a stale graph are
+a value of its type. A function that `init` or other code puts in a
+package-level variable is selected, as possible, by the tests reaching the call
+of what the variable holds. `impact`, `callers`, `plan`, `review` and `untested`
+follow neither. New functions missing from a stale graph are
 reported under `unselected` (status `partial`). When every path to some selected
 tests is possible (interface dispatch, a signature or literal naming a type, or
 a package-level variable such as a registry whose initializer stores the
@@ -956,8 +958,7 @@ most N, `--exact-only` drops paths through dynamic dispatch. `--json` returns
 - `empty`: no Go declaration changed.
 
 `unfollowed_notes` holds the vaguer cases and never changes the status:
-reflection, templates whose text or data is known only at run time, callbacks
-kept in a package-level variable that `init` or other code registers, and outside
+reflection, templates whose text or data is known only at run time, and outside
 code that may reach the change only through one of its callers.
 `unfollowed_places` counts their places. Both lists are always present, empty
 when there is nothing to report; an entry has the symbol, the method called

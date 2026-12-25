@@ -167,12 +167,11 @@ func TestSelectionNeverHidesABlindSpot(t *testing.T) {
 		{symbol: "T.Reflected", noted: "reflection", reason: "MethodByName", via: "(T).Reflected"},
 		{symbol: "inner", noted: "external", reason: "its caller (H).ServeHTTP", via: "(H).ServeHTTP"},
 		{symbol: "Plain", selected: "TestPlain"},
-		// Only an init function registers these callbacks. A list written in
-		// the variable itself is followed.
-		{symbol: "registered", noted: "callback", reason: "kept in blind.callbacks", via: "init"},
-		// The init functions of a package share one stable ID, so the place
-		// calling the other callback counts as well.
-		{symbol: "mapped", noted: "callback", reason: "kept in blind.byName", via: "mapped", tests: 2, places: 2, more: " and 1 more)"},
+		// Only an init function registers these callbacks.
+		{symbol: "registered", selected: "TestCallbacks"},
+		// The init functions of a package share one stable ID, so the test
+		// running the other callback counts as well.
+		{symbol: "mapped", selected: "TestCallbacks|TestMapped"},
 		{symbol: "inList", selected: "TestListed"},
 	} {
 		got := selectUnfollowed(t, root, test.symbol)
