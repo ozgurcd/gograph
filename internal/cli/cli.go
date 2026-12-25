@@ -2208,7 +2208,7 @@ func runFocus(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("focus", "usage: gograph focus <package>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("focus", err.Error())
 	}
@@ -2364,7 +2364,7 @@ func runImplementersCommand(command string, args []string) int {
 	if !hasSingleTarget(termParts) {
 		return failCommand(command, "Usage: gograph implementers <interface> [--test-only]")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf(command, "failed to load graph: %v", err)
 	}
@@ -2381,7 +2381,7 @@ func runEnvs(args []string) int {
 	if !hasOptionalTarget(args) {
 		return failCommand("envs", "usage: gograph envs [term]")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("envs", "failed to load graph: %v", err)
 	}
@@ -2397,7 +2397,7 @@ func runInterfaces(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("interfaces", "Usage: gograph interfaces <struct>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("interfaces", "failed to load graph: %v", err)
 	}
@@ -2419,7 +2419,7 @@ func runConcurrency(args []string) int {
 		if len(rest) > 0 || strings.TrimSpace(function) == "" {
 			return failCommand("concurrency", usage)
 		}
-		g, err := loadGraph(".")
+		g, err := loadQueryGraph()
 		if err != nil {
 			return failCommandf("concurrency", "failed to load graph: %v", err)
 		}
@@ -2448,7 +2448,7 @@ func runConcurrency(args []string) int {
 	if !hasOptionalTarget(targets) {
 		return failCommand("concurrency", usage)
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("concurrency", "failed to load graph: %v", err)
 	}
@@ -2561,7 +2561,7 @@ func runTests(args []string) int {
 		if changeMode || transitive || format != "" || len(targets) > 0 || packageName != "" || memory.skipPassed || memory.run {
 			return failCommand("tests", "--record takes only --go-flags, --input and --trust-env: gograph tests --record <go-test-json-file|->")
 		}
-		g, err := loadGraph(".")
+		g, err := loadQueryGraph()
 		if err != nil {
 			return failCommandf("tests", "failed to load graph: %v", err)
 		}
@@ -3108,7 +3108,7 @@ func runCoverage(args []string) int {
 	if !hasSingleTarget(targets) {
 		return failCommand("coverage", "usage: gograph coverage <test-function-or-stable-id> [--package name] [--exact-only]")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("coverage", "failed to load graph: %v", err)
 	}
@@ -3162,7 +3162,7 @@ func runIdentity(args []string) int {
 	if !hasSingleTarget(targets) {
 		return failCommand("identity", "usage: gograph identity <symbol-or-stable-id> [--package name]")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("identity", "failed to load graph: %v", err)
 	}
@@ -5269,7 +5269,7 @@ func runPath(args []string) int {
 	if len(args) != 2 || args[0] == "" || args[1] == "" || strings.HasPrefix(args[0], "-") || strings.HasPrefix(args[1], "-") {
 		return failCommand("path", "usage: gograph path <from-symbol> <to-symbol>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("path", err.Error())
 	}
@@ -5325,7 +5325,7 @@ func runStale(rawArgs []string) int {
 	}
 	g := loadGraphFiles(".")
 	if g == nil {
-		if g, err = loadGraph("."); err != nil {
+		if g, err = loadQueryGraph(); err != nil {
 			return failCommand("stale", err.Error())
 		}
 	}
@@ -5382,7 +5382,7 @@ func staleJSONExitCode(printCode int, isStale bool) int {
 }
 
 func runStats() int {
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("stats", err.Error())
 	}
@@ -5422,7 +5422,7 @@ func runStats() int {
 
 // runOrphans uses reachability analysis to find truly unreachable symbols.
 func runOrphans() int {
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("orphans", err.Error())
 	}
@@ -5462,7 +5462,7 @@ func runGodObj(args []string) int {
 		}
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("godobj", err.Error())
 	}
@@ -5499,7 +5499,7 @@ func runArity(args []string) int {
 		minArgs = value
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("arity", err.Error())
 	}
@@ -5555,7 +5555,7 @@ func runComplexity(args []string) int {
 	if len(targets) > 0 {
 		term = targets[0]
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("complexity", err.Error())
 	}
@@ -5603,7 +5603,7 @@ func runCoupling(args []string) int {
 			term = a
 		}
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("coupling", err.Error())
 	}
@@ -5661,7 +5661,7 @@ func runDiagram(args []string) int {
 			maxDepth, _ = strconv.Atoi(strings.TrimPrefix(a, "--max-depth="))
 		}
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -5851,7 +5851,7 @@ func runHotspot(args []string) int {
 			return failCommandf("hotspot", "unknown argument: %s", args[i])
 		}
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("hotspot", err.Error())
 	}
@@ -5897,7 +5897,7 @@ func runDeps(args []string) int {
 			return failCommandf("deps", "unknown argument: %s", a)
 		}
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("deps", err.Error())
 	}
@@ -5935,7 +5935,7 @@ func runDependents(args []string) int {
 		return failCommand("dependents", "usage: gograph dependents <package>")
 	}
 	pkg := args[0]
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("dependents", err.Error())
 	}
@@ -5966,7 +5966,7 @@ func runChanges(args []string) int {
 			return failCommandf("changes", "unknown argument: %s", args[i])
 		}
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("changes", err.Error())
 	}
@@ -6075,7 +6075,7 @@ func runSource(args []string) int {
 	}
 	partial := g != nil
 	if !partial {
-		if g, err = loadGraph("."); err != nil {
+		if g, err = loadQueryGraph(); err != nil {
 			return failCommand("source", err.Error())
 		}
 	}
@@ -6133,7 +6133,7 @@ func runSource(args []string) int {
 			if err == nil || !partial {
 				return src, err
 			}
-			full, loadErr := loadGraph(".")
+			full, loadErr := loadQueryGraph()
 			if loadErr != nil {
 				return "", loadErr
 			}
@@ -6303,7 +6303,7 @@ func runPublic(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("public", "usage: gograph public <package>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("public", err.Error())
 	}
@@ -6316,7 +6316,7 @@ func runFields(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("fields", "usage: gograph fields <struct>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("fields", err.Error())
 	}
@@ -6329,7 +6329,7 @@ func runEmbeds(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("embeds", "usage: gograph embeds <struct>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("embeds", err.Error())
 	}
@@ -6342,7 +6342,7 @@ func runImports(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("imports", "usage: gograph imports <pkg>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("imports", err.Error())
 	}
@@ -6512,7 +6512,7 @@ func runRoutes(args []string) int {
 		query.Term = positionals[0]
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("routes", err.Error())
 	}
@@ -6625,7 +6625,7 @@ func runSQL(args []string) int {
 	if len(positionals) == 1 {
 		query.Term = positionals[0]
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("sql", err.Error())
 	}
@@ -6703,7 +6703,7 @@ func runErrors(args []string) int {
 	if len(filtered) > 0 {
 		term = filtered[0]
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("errors", err.Error())
 	}
@@ -6720,7 +6720,7 @@ func runHTTPCalls(args []string) int {
 	if len(args) > 0 {
 		term = args[0]
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("httpcalls", err.Error())
 	}
@@ -6748,7 +6748,7 @@ func runSkeleton(args []string) int {
 		files = append(files, arg)
 	}
 	args = files
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("skeleton", err.Error())
 	}
@@ -6808,7 +6808,7 @@ func runMutate(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("mutate", "usage: gograph mutate <Field>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("mutate", err.Error())
 	}
@@ -6839,7 +6839,7 @@ func runErrorFlowCommand(command string, args []string) int {
 		return failCommand(command, "Usage: gograph errorflow <error-string|ErrSymbol> [--no-tests]")
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand(command, err.Error())
 	}
@@ -6860,7 +6860,7 @@ func runConstructors(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("constructors", "Usage: gograph constructors <struct>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("constructors", "Error loading graph: %v", err)
 	}
@@ -7082,7 +7082,7 @@ func runReturnUsage(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("returnusage", "usage: gograph returnusage <function>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("returnusage", err.Error())
 	}
@@ -7110,7 +7110,7 @@ func runLiterals(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("literals", "usage: gograph literals <struct> [--no-tests]")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("literals", err.Error())
 	}
@@ -7128,7 +7128,7 @@ func runSchema(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("schema", "Usage: gograph schema <table>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("schema", "Error loading graph: %v", err)
 	}
@@ -7143,7 +7143,7 @@ func runGlobals(args []string) int {
 	} else {
 		return failCommand("globals", "Usage: gograph globals <package|dir>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("globals", "Error loading graph: %v", err)
 	}
@@ -7159,7 +7159,7 @@ func runFixtures(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("fixtures", "Usage: gograph fixtures <package>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("fixtures", "Error loading graph: %v", err)
 	}
@@ -7184,7 +7184,7 @@ func runBoundaries(args []string) int {
 			return failCommandf("boundaries", "unknown argument: %s", args[i])
 		}
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("boundaries", "Error loading graph: %v", err)
 	}
@@ -7261,7 +7261,7 @@ Flags:
 		depth = 20
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("endpoint", "failed to load graph: %v", err)
 	}
@@ -7531,7 +7531,7 @@ func runRisk(args []string) int {
 		return failCommand("risk", "usage: gograph risk <symbol> OR gograph risk --uncommitted")
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("risk", err.Error())
 	}
@@ -7574,7 +7574,7 @@ func runExplain(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("explain", "usage: gograph explain <symbol>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("explain", err.Error())
 	}
@@ -7619,7 +7619,7 @@ func runWiki(args []string) int {
 		}
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -7648,7 +7648,7 @@ func runWiki(args []string) int {
 // highest-complexity function, orphan count, and god-object count.
 // Replaces: hotspot + coupling + orphans + complexity + godobj (5 tool calls → 1).
 func runSummary() int {
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("summary", err.Error())
 	}
@@ -7771,7 +7771,7 @@ func runUntested(args []string) int {
 		}
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("untested", err.Error())
 	}
@@ -8005,7 +8005,7 @@ func runUncovered(args []string) int {
 	if uncommitted == (sinceRef != "") || coverProfile == "" {
 		return failCommand("uncovered", usage)
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("uncovered", err.Error())
 	}

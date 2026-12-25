@@ -20,6 +20,10 @@ type Section struct {
 	Count int `json:"count,omitempty"`
 }
 
+// FlowFunctionCount is the number of functions with flow records, whether or
+// not DecodeSections has read them.
+func (g *Graph) FlowFunctionCount() int { return max(g.FlowFunctions.Len(), g.omittedFlow) }
+
 // ScanSections records where the value of each top-level member of a graph
 // file lies, so DecodeSections can read only the members a query needs.
 func ScanSections(r io.Reader) (map[string]Section, error) {
@@ -73,7 +77,13 @@ func DecodeSections(r io.ReaderAt, sections map[string]Section, want func(name s
 	for i := range value.NumField() {
 		name, _, _ := strings.Cut(value.Type().Field(i).Tag.Get("json"), ",")
 		section, ok := sections[name]
-		if !ok || !want(name) {
+		if !ok {
+			continue
+		}
+		if !want(name) {
+			if name == "flow_functions" {
+				g.omittedFlow = section.Count
+			}
 			continue
 		}
 		if section.Offset < 0 || section.Length <= 0 {

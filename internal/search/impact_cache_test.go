@@ -16,19 +16,19 @@ func uncachedImpactIndex(g *graph.Graph) impactIndex {
 	for _, symbol := range g.Symbols {
 		symbols[symbol.ID] = symbol
 	}
-	incoming := make(map[string][]graph.CallEdge)
-	var unresolved []graph.CallEdge
+	incoming := make(map[string][]*graph.CallEdge)
+	var unresolved []*graph.CallEdge
 	for _, call := range g.Calls {
 		if call.CalleeSymbolID == "" {
 			candidates := FindSymbols(g, call.CalleeRaw)
 			if len(candidates) != 1 {
-				unresolved = append(unresolved, call)
+				unresolved = append(unresolved, &call)
 				continue
 			}
 			call.CalleeSymbolID = candidates[0].ID
 			call.Resolution = ""
 		}
-		incoming[call.CalleeSymbolID] = append(incoming[call.CalleeSymbolID], call)
+		incoming[call.CalleeSymbolID] = append(incoming[call.CalleeSymbolID], &call)
 	}
 	return impactIndex{symbols: symbols, incoming: incoming, unresolved: unresolved}
 }

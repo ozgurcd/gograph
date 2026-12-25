@@ -548,7 +548,7 @@ type flowAnalyzer struct {
 	indexByKey    map[string]int
 	keysByID      map[string][]int
 	importsByFile map[string]map[string]string
-	callsBySite   map[string][]graph.CallEdge
+	callsBySite   map[string][]*graph.CallEdge
 
 	sources     []flowSource
 	sourceIndex map[string]int
@@ -607,7 +607,7 @@ func newFlowAnalyzer(g *graph.Graph, options FlowOptions, config FlowConfig) (*f
 		indexByKey:    make(map[string]int),
 		keysByID:      make(map[string][]int),
 		importsByFile: make(map[string]map[string]string),
-		callsBySite:   make(map[string][]graph.CallEdge),
+		callsBySite:   make(map[string][]*graph.CallEdge),
 		sourceIndex:   make(map[string]int),
 		sanitized:     []map[string]bool{{}},
 		sanIndex:      map[string]int{"": 0},
@@ -653,7 +653,8 @@ func newFlowAnalyzer(g *graph.Graph, options FlowOptions, config FlowConfig) (*f
 	for index := range analyzer.states {
 		analyzer.states[index] = newFlowState()
 	}
-	for _, call := range g.Calls {
+	for i := range g.Calls {
+		call := &g.Calls[i]
 		if call.Potential || (!options.IncludeTests && isTestFile(call.File)) {
 			continue
 		}

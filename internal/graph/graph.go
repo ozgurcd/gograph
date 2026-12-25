@@ -86,6 +86,9 @@ type Graph struct {
 	// about the others; no other query treats them as calls. Only precise
 	// graphs record them.
 	UnfollowedCalls []UnfollowedCall `json:"unfollowed_calls,omitempty"`
+
+	// omittedFlow counts the flow functions that DecodeSections left out.
+	omittedFlow int
 }
 
 // TemplateCall links the declaration that holds a constant template text (a

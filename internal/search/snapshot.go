@@ -1,6 +1,7 @@
 package search
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -15,7 +16,7 @@ import (
 type Snapshot struct {
 	callsOnce          sync.Once
 	callSymbols        map[string]graph.SymbolNode
-	callOutgoing       map[string][]graph.CallEdge
+	callOutgoing       map[string][]*graph.CallEdge
 	g                  *graph.Graph
 	fingerprintOnce    sync.Once
 	fingerprint        string
@@ -92,18 +93,10 @@ func (s *Snapshot) sqlRows() []SQLResult {
 func (s *Snapshot) attributionIndex() (attributionGraphData, map[string][]attributionLink) {
 	s.attributionOnce.Do(func() {
 		s.attribution = buildAttributionGraph(s.g)
-		s.reverseAttribution = make(map[string][]attributionLink)
-		for _, link := range s.attribution.links {
-			s.reverseAttribution[link.to] = append(s.reverseAttribution[link.to], link)
-		}
-		for _, links := range s.reverseAttribution {
-			sort.Slice(links, func(i, j int) bool {
-				if links[i].from != links[j].from {
-					return links[i].from < links[j].from
-				}
-				return links[i].resolution < links[j].resolution
-			})
-		}
+		// Links are in the order of from and resolution already.
+		reverse := slices.Clone(s.attribution.links)
+		slices.SortStableFunc(reverse, func(a, b attributionLink) int { return strings.Compare(a.to, b.to) })
+		s.reverseAttribution = groupLinks(reverse, func(link attributionLink) string { return link.to })
 	})
 	return s.attribution, s.reverseAttribution
 }
@@ -118,14 +111,15 @@ func (s *Snapshot) testReachability() map[string]symbolTestReach {
 	return s.reachability
 }
 
-func (s *Snapshot) callIndex() (map[string]graph.SymbolNode, map[string][]graph.CallEdge) {
+func (s *Snapshot) callIndex() (map[string]graph.SymbolNode, map[string][]*graph.CallEdge) {
 	s.callsOnce.Do(func() {
 		s.callSymbols = make(map[string]graph.SymbolNode, len(s.g.Symbols))
 		for _, symbol := range s.g.Symbols {
 			s.callSymbols[symbol.ID] = symbol
 		}
-		s.callOutgoing = make(map[string][]graph.CallEdge)
-		for _, call := range s.g.Calls {
+		s.callOutgoing = make(map[string][]*graph.CallEdge)
+		for i := range s.g.Calls {
+			call := &s.g.Calls[i]
 			s.callOutgoing[call.CallerSymbolID] = append(s.callOutgoing[call.CallerSymbolID], call)
 		}
 	})

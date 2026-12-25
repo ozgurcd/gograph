@@ -577,7 +577,23 @@ func buildAttributionGraph(g *graph.Graph) attributionGraphData {
 		sort.Strings(testsBySite[key])
 	}
 
-	seen := make(map[string]struct{})
+	// Links name their nodes by number until all are known: millions of
+	// concatenated symbol names would outweigh the graph.
+	type linkKey struct {
+		from, to   int32
+		resolution string
+	}
+	seen := make(map[linkKey]struct{})
+	numbers := make(map[string]int32)
+	var names []string
+	number := func(name string) int32 {
+		n, ok := numbers[name]
+		if !ok {
+			n = int32(len(names))
+			numbers[name], names = n, append(names, name)
+		}
+		return n
+	}
 	targetIndex := newUnresolvedTargetIndex(g)
 	resolvedTargets := make(map[string][]string)
 	resolveTargets := func(raw, callerPackage, qualifierType, file string) []string {
@@ -592,17 +608,11 @@ func buildAttributionGraph(g *graph.Graph) attributionGraphData {
 		resolvedTargets[key] = ids
 		return ids
 	}
-	links := make([]attributionLink, 0, len(g.Calls)+len(g.TestEdges))
 	add := func(from, to, resolution string) {
 		if from == "" || to == "" || from == to {
 			return
 		}
-		key := from + "\x00" + to + "\x00" + resolution
-		if _, ok := seen[key]; ok {
-			return
-		}
-		seen[key] = struct{}{}
-		links = append(links, attributionLink{from: from, to: to, resolution: resolution})
+		seen[linkKey{from: number(from), to: number(to), resolution: resolution}] = struct{}{}
 	}
 	addPackageVariableLinks(g, symbols, testsBySite, add)
 
@@ -651,6 +661,10 @@ func buildAttributionGraph(g *graph.Graph) attributionGraphData {
 			}
 		}
 	}
+	links := make([]attributionLink, 0, len(seen))
+	for key := range seen {
+		links = append(links, attributionLink{from: names[key.from], to: names[key.to], resolution: key.resolution})
+	}
 	sort.Slice(links, func(i, j int) bool {
 		if links[i].from != links[j].from {
 			return links[i].from < links[j].from
@@ -663,16 +677,28 @@ func buildAttributionGraph(g *graph.Graph) attributionGraphData {
 	return attributionGraphData{links: links, tests: tests}
 }
 
+// groupLinks maps each node to its links, which must be adjacent. The groups
+// share the storage of links.
+func groupLinks(links []attributionLink, node func(attributionLink) string) map[string][]attributionLink {
+	groups := make(map[string][]attributionLink)
+	for start := 0; start < len(links); {
+		end := start + 1
+		for end < len(links) && node(links[end]) == node(links[start]) {
+			end++
+		}
+		groups[node(links[start])] = links[start:end:end]
+		start = end
+	}
+	return groups
+}
+
 func (snapshot *Snapshot) computeTestReachability() map[string]symbolTestReach {
 	g := snapshot.g
 	if g == nil {
 		return map[string]symbolTestReach{}
 	}
 	attribution, _ := snapshot.attributionIndex()
-	adjacency := make(map[string][]attributionLink)
-	for _, link := range attribution.links {
-		adjacency[link.from] = append(adjacency[link.from], link)
-	}
+	adjacency := groupLinks(attribution.links, func(link attributionLink) string { return link.from })
 	symbols := make(map[string]graph.SymbolNode, len(g.Symbols))
 	for _, symbol := range g.Symbols {
 		symbols[symbol.ID] = symbol

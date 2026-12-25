@@ -2278,7 +2278,7 @@ func (snapshot *Snapshot) UntestedWith(options UntestedOptions) ([]UntestedResul
 
 	// Count distinct production source-target pairs. Synthetic promoted-method
 	// wrappers forward the real source call to the declared method body.
-	callerCountByID, callerCountByRaw := sourceTargetCallCounts(g.Calls, func(call graph.CallEdge) bool {
+	callerCountByID, callerCountByRaw := sourceTargetCallCounts(g.Calls, nil, func(call *graph.CallEdge) bool {
 		return !isTestFile(call.File)
 	})
 

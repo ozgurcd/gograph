@@ -21,8 +21,8 @@ func ImpactWithOptions(g *graph.Graph, names []string, reason string, options Im
 
 type impactIndex struct {
 	symbols    map[string]graph.SymbolNode
-	incoming   map[string][]graph.CallEdge
-	unresolved []graph.CallEdge
+	incoming   map[string][]*graph.CallEdge
+	unresolved []*graph.CallEdge
 }
 
 func buildImpactIndex(g *graph.Graph) impactIndex {
@@ -30,8 +30,8 @@ func buildImpactIndex(g *graph.Graph) impactIndex {
 	for _, symbol := range g.Symbols {
 		symbols[symbol.ID] = symbol
 	}
-	incoming := make(map[string][]graph.CallEdge)
-	var unresolved []graph.CallEdge
+	incoming := make(map[string][]*graph.CallEdge)
+	var unresolved []*graph.CallEdge
 	// A raw spelling has the same candidates throughout this immutable graph.
 	// Cache misses and ambiguities too, without retaining whole candidate lists.
 	// Keep uniqueness separate from ID: legacy graphs may have an empty ID.
@@ -43,7 +43,8 @@ func buildImpactIndex(g *graph.Graph) impactIndex {
 	var resolver *symbolResolver
 	var binder *impactBinder
 	bindByScope := g.Build == nil || g.Build.EffectivePrecision() != graph.PrecisionPrecise
-	for _, call := range g.Calls {
+	for i := range g.Calls {
+		call := &g.Calls[i]
 		if call.CalleeSymbolID == "" {
 			// Unique raw-spelling fallback is possible evidence only. An edge
 			// already resolved elsewhere can never enter this fallback.
@@ -69,16 +70,18 @@ func buildImpactIndex(g *graph.Graph) impactIndex {
 				if bindByScope && binder == nil {
 					binder = newImpactBinder(g)
 				}
-				for _, id := range binder.candidates(call) {
-					bound := call
+				for _, id := range binder.candidates(*call) {
+					bound := *call
 					bound.CalleeSymbolID = id
 					bound.Resolution = ""
-					incoming[id] = append(incoming[id], bound)
+					incoming[id] = append(incoming[id], &bound)
 				}
 				continue
 			}
-			call.CalleeSymbolID = resolved.id
-			call.Resolution = ""
+			bound := *call
+			bound.CalleeSymbolID = resolved.id
+			bound.Resolution = ""
+			call = &bound
 		}
 		incoming[call.CalleeSymbolID] = append(incoming[call.CalleeSymbolID], call)
 	}
@@ -95,7 +98,7 @@ func (snapshot *Snapshot) Impact(names []string, reason string, options ImpactOp
 	// Only unresolved-query seeds are request-local; cached adjacency is never
 	// extended or filtered in place.
 	incoming := snapshot.impact.incoming
-	seedIncoming := make(map[string][]graph.CallEdge)
+	seedIncoming := make(map[string][]*graph.CallEdge)
 	unresolved := snapshot.impact.unresolved
 	targets := make(map[string]bool)
 	for _, name := range names {
@@ -109,8 +112,9 @@ func (snapshot *Snapshot) Impact(names []string, reason string, options ImpactOp
 		key := "unresolved-query:" + name
 		for _, call := range unresolved {
 			if name != "" && strings.Contains(strings.ToLower(call.CalleeRaw), strings.ToLower(name)) {
-				call.Resolution = ""
-				seedIncoming[key] = append(seedIncoming[key], call)
+				seeded := *call
+				seeded.Resolution = ""
+				seedIncoming[key] = append(seedIncoming[key], &seeded)
 				targets[key] = true
 			}
 		}

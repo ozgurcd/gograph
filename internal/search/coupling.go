@@ -200,12 +200,16 @@ func Coupling(g *graph.Graph, term string, opts CouplingOptions) []PackageCoupli
 		})
 	}
 
-	// Sort by instability descending; break ties by fan-out descending.
+	// Sort by instability descending; break ties by fan-out descending, then
+	// by name so that every run lists them in the same order.
 	sort.Slice(results, func(i, j int) bool {
 		if results[i].Instability != results[j].Instability {
 			return results[i].Instability > results[j].Instability
 		}
-		return results[i].FanOut > results[j].FanOut
+		if results[i].FanOut != results[j].FanOut {
+			return results[i].FanOut > results[j].FanOut
+		}
+		return results[i].Package < results[j].Package
 	})
 
 	return results

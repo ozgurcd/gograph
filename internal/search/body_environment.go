@@ -17,14 +17,11 @@ func bodyEnvironment(g *graph.Graph, names []string) []string {
 			result = append(result, key)
 		}
 	}
-	var sites []graph.CallEdge
 	for _, name := range names {
 		for _, sym := range FindSymbols(g, name) {
-			if sites == nil {
-				sites = sourceCallSites(g.Calls)
-			}
-			for _, call := range sites {
-				if call.File != sym.File || call.Line < sym.Line || call.Line > sym.EndLine {
+			for i := range g.Calls {
+				call := &g.Calls[i]
+				if call.Synthetic || call.File != sym.File || call.Line < sym.Line || call.Line > sym.EndLine {
 					continue
 				}
 				accessor := ""

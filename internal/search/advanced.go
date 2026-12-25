@@ -105,10 +105,11 @@ func Path(g *graph.Graph, from, to string, includeTests bool) []Result {
 	// Build adjacency keyed by caller NAME (legacy) and by CallerSymbolID
 	// (precise). The BFS below walks both maps so an edge is reachable
 	// whether the node was added by name or by ID.
-	adj := make(map[string][]graph.CallEdge)
-	adjLower := make(map[string][]graph.CallEdge)
-	adjByID := make(map[string][]graph.CallEdge)
-	for _, c := range g.Calls {
+	adj := make(map[string][]*graph.CallEdge)
+	adjLower := make(map[string][]*graph.CallEdge)
+	adjByID := make(map[string][]*graph.CallEdge)
+	for i := range g.Calls {
+		c := &g.Calls[i]
 		if !includeTests && isTestFile(c.File) {
 			continue
 		}
@@ -130,7 +131,7 @@ func Path(g *graph.Graph, from, to string, includeTests bool) []Result {
 	// advantage, so each node retains one best path per categorical class.
 	type state struct {
 		node string
-		path []graph.CallEdge
+		path []*graph.CallEdge
 	}
 	var queue pathrank.Queue[state]
 	best := make(map[string]pathrank.Rank)
@@ -172,14 +173,14 @@ func Path(g *graph.Graph, from, to string, includeTests bool) []Result {
 		}
 	}
 
-	edgeKey := func(edge graph.CallEdge) string {
+	edgeKey := func(edge *graph.CallEdge) string {
 		return edge.CallerSymbolID + "\x00" + edge.CallerName + "\x00" + edge.CalleeSymbolID + "\x00" + edge.CalleeRaw + "\x00" + string(edge.Resolution) + fmt.Sprintf("\x00%t\x00%t", edge.Synthetic, edge.Precise) + "\x00" + edge.File + fmt.Sprintf("\x00%09d\x00%09d", edge.Line, edge.Column)
 	}
-	outgoing := func(node string) []graph.CallEdge {
-		candidates := append([]graph.CallEdge(nil), adj[node]...)
+	outgoing := func(node string) []*graph.CallEdge {
+		candidates := append([]*graph.CallEdge(nil), adj[node]...)
 		candidates = append(candidates, adjByID[node]...)
 		candidates = append(candidates, adjLower[strings.ToLower(node)]...)
-		byKey := make(map[string]graph.CallEdge, len(candidates))
+		byKey := make(map[string]*graph.CallEdge, len(candidates))
 		for _, edge := range candidates {
 			byKey[edgeKey(edge)] = edge
 		}
@@ -188,21 +189,21 @@ func Path(g *graph.Graph, from, to string, includeTests bool) []Result {
 			keys = append(keys, key)
 		}
 		sort.Strings(keys)
-		result := make([]graph.CallEdge, 0, len(keys))
+		result := make([]*graph.CallEdge, 0, len(keys))
 		for _, key := range keys {
 			result = append(result, byKey[key])
 		}
 		return result
 	}
 
-	enqueueEdge := func(cur state, rank pathrank.Rank, edge graph.CallEdge) {
+	enqueueEdge := func(cur state, rank pathrank.Rank, edge *graph.CallEdge) {
 		nextNode := edge.CalleeRaw
 		if strings.Contains(nextNode, ".") {
 			normalized := normalizeSymbolName(nextNode)
 			parts := strings.Split(normalized, ".")
 			nextNode = parts[len(parts)-1]
 		}
-		newPath := make([]graph.CallEdge, len(cur.path)+1)
+		newPath := make([]*graph.CallEdge, len(cur.path)+1)
 		copy(newPath, cur.path)
 		newPath[len(cur.path)] = edge
 		certainty := pathrank.Exact
@@ -211,7 +212,7 @@ func Path(g *graph.Graph, from, to string, includeTests bool) []Result {
 		}
 		nextRank := rank.Extend(certainty, !edge.Synthetic, isTestFile(edge.File), edge.Resolution == "", false, edgeKey(edge))
 		nodes := []string{nextNode, edge.CalleeRaw, edge.CalleeSymbolID}
-		if toFQ && matchesToEdge(edge) {
+		if toFQ && matchesToEdge(*edge) {
 			// Name-keyed nodes conflate same-named functions; an edge into the
 			// selected destination is also queued under its ID so a longer
 			// path to it is not discarded behind a shorter one to a namesake.
@@ -243,7 +244,7 @@ func Path(g *graph.Graph, from, to string, includeTests bool) []Result {
 		matched := matchesToName(cur.node)
 		if !matched && len(cur.path) > 0 {
 			last := cur.path[len(cur.path)-1]
-			if matchesToEdge(last) {
+			if matchesToEdge(*last) {
 				matched = true
 			}
 		}

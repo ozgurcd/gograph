@@ -36,6 +36,12 @@ func loadGraphWithout(root string, omit ...string) (*graph.Graph, error) {
 	return loadGraph(root)
 }
 
+// loadQueryGraph loads the graph of the working directory for a query. Only the
+// flow command reads the flow records, a fifth of a large index.
+func loadQueryGraph() (*graph.Graph, error) {
+	return loadGraphWithout(".", sectionFlowFunctions)
+}
+
 // loadGraphSections returns a graph holding only the members want selects, or
 // nil when the full load has to decide: the sidecar is missing, has no
 // sections or describes another graph.json, --rev selects another tree, or the

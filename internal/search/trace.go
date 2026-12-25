@@ -46,8 +46,9 @@ func Trace(g *graph.Graph, errStr string, includeTests bool) []TraceResult {
 	}
 
 	// Precompute reverse adjacency list to find callers quickly
-	revAdj := make(map[string][]graph.CallEdge)
-	for _, c := range g.Calls {
+	revAdj := make(map[string][]*graph.CallEdge)
+	for i := range g.Calls {
+		c := &g.Calls[i]
 		if c.Synthetic {
 			continue
 		}
@@ -72,7 +73,7 @@ func Trace(g *graph.Graph, errStr string, includeTests bool) []TraceResult {
 
 		type state struct {
 			node string
-			path []graph.CallEdge
+			path []*graph.CallEdge
 		}
 
 		queue := []state{{node: targetFunc}}
@@ -118,7 +119,7 @@ func Trace(g *graph.Graph, errStr string, includeTests bool) []TraceResult {
 				caller := edge.CallerName
 				if !visited[caller] {
 					visited[caller] = true
-					newPath := make([]graph.CallEdge, len(cur.path)+1)
+					newPath := make([]*graph.CallEdge, len(cur.path)+1)
 					copy(newPath, cur.path)
 					newPath[len(cur.path)] = edge
 					queue = append(queue, state{node: caller, path: newPath})
@@ -129,8 +130,12 @@ func Trace(g *graph.Graph, errStr string, includeTests bool) []TraceResult {
 		if !found {
 			// Fallback: Just return immediate callers using reverse adjacency
 			if callers, ok := revAdj[targetFunc]; ok && len(callers) > 0 {
+				edges := make([]graph.CallEdge, len(callers))
+				for i, c := range callers {
+					edges[i] = *c
+				}
 				var impacts []Result
-				for i, c := range sourceCallSites(callers) {
+				for i, c := range sourceCallSites(edges) {
 					if i >= 5 {
 						break // limit fallback
 					}

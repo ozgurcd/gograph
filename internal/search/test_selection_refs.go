@@ -206,8 +206,9 @@ func (snapshot *Snapshot) processTests() map[string][]graph.SymbolNode {
 			byName[pkg+"\x00"+symbol.Name] = symbol.ID
 		}
 	}
-	calls := map[string][]graph.CallEdge{}
-	for _, call := range g.Calls {
+	calls := map[string][]*graph.CallEdge{}
+	for i := range g.Calls {
+		call := &g.Calls[i]
 		calls[call.CallerSymbolID] = append(calls[call.CallerSymbolID], call)
 	}
 	startsProcess := map[string]bool{}

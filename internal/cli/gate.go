@@ -89,7 +89,7 @@ func runGate(args []string) int {
 		return 1
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error loading graph (run gograph build . first): %v\n", err)
 		return 1
