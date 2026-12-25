@@ -63,6 +63,14 @@ guidance; it does not install the binary or register an MCP server. Register
 other tool, to keep tool schemas small.
 Packaged and generated registrations keep refresh persistence off by default.
 
+**Memory or time is short?** Every command takes
+`--optimize speed|balanced|memory`; `GOGRAPH_OPTIMIZE` sets it for all calls and
+servers. The answers are the same in every mode. Use
+`gograph build . --precise --optimize=memory` instead of dropping `--precise`
+when the machine is short of memory or several agents work at once. A build that
+prints that it waits for another large analysis is not stuck: do not kill or
+repeat it. See `gograph help memory`.
+
 ## Mandatory workflow (enforced)
 
 1. **At the start of any Go coding session**, run CLI `gograph doctor --json`

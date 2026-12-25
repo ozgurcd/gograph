@@ -4402,8 +4402,7 @@ INDEXING
                              replacing GOFLAGS -tags; omission preserves GOFLAGS
                              and notes tags the replaced graph had.
                              --memory-mode=low is --optimize=memory; --max-memory=<size>
-                             (e.g. 1GiB) sets a soft Go runtime memory target in it, not
-                             an RSS cap: subprocesses can exceed it.
+                             adds a soft Go runtime memory target, not an RSS cap.
                              Artifacts over {{artifact-limit}} are rejected before allocation.
                              Inactive build-constrained files, cmd/go wildcard-excluded
                              directories, nested modules (even go.work members), generated

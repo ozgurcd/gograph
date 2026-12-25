@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+**NEW OPTION, FOR EVERY COMMAND: `--optimize speed|balanced|memory`**
+
+Coding agents: use this instead of running gograph less, or giving up `--precise`, when memory or time is short.
+
+- `gograph build . --precise --optimize=memory`: the machine is short of memory, a build was killed, or several agents work at once. Least memory, two to three times the processor time.
+- `gograph build . --precise --optimize=speed`: memory is plentiful. Fastest, up to twice the memory of the default.
+- `--optimize=balanced` is the default and needs no flag. It already uses about 80% less memory than v1.7.41 for a precise build.
+- `export GOGRAPH_OPTIMIZE=memory` sets it once for every command, automatic rebuild and `gograph mcp` server.
+
+The graph and every answer are the same in all three modes. `--memory-mode` takes the same names; `standard`, `low` and `--max-memory` still work. More: `gograph help memory`.
+
+**A build may now wait for another**
+
+- At most two type-checked analyses of large projects (300 Go files or more) run at a time on one machine. Another one prints that it waits: it is not stuck, do not kill or repeat it. `GOGRAPH_MAX_BUILDS` changes the number; 0 removes the limit.
+
 **Less memory**
 
 - Precise builds hold one package at a time instead of the whole program. Peak memory of a full precise build, against v1.7.41, on macOS with 18 processors:
@@ -14,8 +29,6 @@
 
   The default is also faster: the largest project takes 17 s instead of 24 s. The largest package decides the peak, because Go checks a package as a whole. The test functions of a package with more than 4 MB of tests are checked some files at a time.
 - Queries read less of the index and copy less of it. On the index of the largest project (760 MB) `callers`, `plan`, `review`, `tests` and the others need 0.1 to 0.5 GB instead of 1.7 GB, `gograph mcp` 0.5 GB instead of 2.7 GB, and `flow`, the largest, 3.1 GB instead of 10 GB.
-- `--optimize speed|balanced|memory`, or `GOGRAPH_OPTIMIZE`, chooses for every command, including automatic rebuilds, `--rev`, workspace builds and `gograph mcp`. The graph and the answers are the same in every mode. `--memory-mode` takes the same names; `standard` and `low` still work, and so does `--max-memory`. See `gograph help memory`.
-- At most two type-checked analyses of large projects run at a time on one machine. Another one says that it waits. `GOGRAPH_MAX_BUILDS` changes the number; 0 removes the limit.
 - The functions of dependencies are no longer type-checked, only their declarations. An error inside a function of a dependency therefore no longer turns a precise build into a fallback. Errors anywhere in the repository still do.
 
 **Repeatable answers**
