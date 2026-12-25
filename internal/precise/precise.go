@@ -71,7 +71,17 @@ func EnrichWithOptions(absRoot string, g *graph.Graph, config buildctx.Config, o
 		return fmt.Errorf("cannot enrich a nil graph")
 	}
 	enriched := cloneForPreciseEnrichment(g)
-	options.original = setCallsAside(g)
+	options.original = setCallsAside(g, options.LowMemory)
+	defer options.original.close()
+	if options.LowMemory {
+		// The analysis does not read the flow records.
+		stored := newScratch(true)
+		defer stored.close()
+		if detached, err := g.FlowFunctions.Detach(stored); err == nil && stored.file != nil {
+			g.FlowFunctions, enriched.FlowFunctions = nil, nil
+			defer func() { g.FlowFunctions = detached.Attach(stored.reader()) }()
+		}
+	}
 	err := enrichWithConfig(absRoot, &enriched, config, options)
 	if err == nil {
 		err = options.Context.Err()
@@ -125,6 +135,10 @@ func enrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config, op
 		return err
 	}
 	collector.releaseProduction(g)
+	if options.LowMemory {
+		collector.fields.setAside()
+		defer collector.fields.close()
+	}
 	// The production package/type/SSA graph is now out of scope. In low-memory
 	// mode, reclaim it before the separate test-package type load so their peak
 	// heaps do not overlap unnecessarily.
@@ -140,7 +154,9 @@ func enrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config, op
 	if errors.Is(testResolutionErr, errRecordsLost) {
 		return testResolutionErr
 	}
-	collector.fields.apply(g)
+	if err := collector.fields.apply(g); err != nil {
+		return err
+	}
 	if err := options.Context.Err(); err != nil {
 		return err
 	}

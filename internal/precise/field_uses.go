@@ -17,7 +17,8 @@ import (
 type fieldUses struct {
 	files *sourceFiles
 	uses  []graph.FieldUse
-	done  map[string]bool // files; a test variant holds those of its package again
+	aside *setAside[graph.FieldUse] // further ones, or nil
+	done  map[string]bool           // files; a test variant holds those of its package again
 }
 
 func (fields *fieldUses) add(pkg *packages.Package) {
@@ -53,8 +54,28 @@ func (fields *fieldUses) add(pkg *packages.Package) {
 	}
 }
 
-func (fields *fieldUses) apply(g *graph.Graph) {
+// setAside moves the uses found so far to a temporary file.
+func (fields *fieldUses) setAside() {
+	fields.aside = setAsideRecords(fields.uses, true)
+	fields.uses = nil
+}
+
+func (fields *fieldUses) close() {
+	fields.aside.close()
+}
+
+func (fields *fieldUses) apply(g *graph.Graph) error {
 	uses := fields.uses
+	if fields.aside != nil {
+		uses = slices.Grow(uses, fields.aside.count)
+		var err error
+		for use := range fields.aside.each(&err) {
+			uses = append(uses, use)
+		}
+		if err != nil {
+			return err
+		}
+	}
 	sort.Slice(uses, func(i, j int) bool {
 		left, right := uses[i], uses[j]
 		if left.File != right.File {
@@ -69,6 +90,7 @@ func (fields *fieldUses) apply(g *graph.Graph) {
 		return left.Access < right.Access
 	})
 	g.FieldUses = slices.Clip(uses)
+	return nil
 }
 
 func collectDeclarationFieldUses(pkg *packages.Package, declaration ast.Decl, file, function string, add func(graph.FieldUse)) {

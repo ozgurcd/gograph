@@ -66,7 +66,8 @@ func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, c
 	var production *setAside[graph.CallEdge]
 	if options.LowMemory {
 		// Nothing needs the calls before all packages are collected.
-		production = setAsideRecords(g.Calls)
+		production = setAsideRecords(g.Calls, true)
+		defer production.close()
 		g.Calls = nil
 	}
 	load.loader.stream(importsFirst(collector.uncollected(loaded)), options.window(), func(pkg *packages.Package) {

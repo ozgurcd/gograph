@@ -1,7 +1,7 @@
 package precise
 
 import (
-	"bytes"
+	"bufio"
 	"compress/flate"
 	"encoding/json"
 	"encoding/json/jsontext"
@@ -19,23 +19,38 @@ import (
 type setAside[T any] struct {
 	ready chan struct{}
 	count int
-	data  bytes.Buffer
+	data  *scratch
 	err   error
 }
 
 // setAsideRecords starts copying records, which must not change until wait
-// returns.
-func setAsideRecords[T any](records []T) *setAside[T] {
+// returns. The copy goes to a temporary file if disk is set and it fits.
+func setAsideRecords[T any](records []T, disk bool) *setAside[T] {
 	copied := &setAside[T]{ready: make(chan struct{}), count: len(records)}
 	go func() {
 		defer close(copied.ready)
-		compressor, err := flate.NewWriter(&copied.data, flate.BestSpeed)
-		if err == nil {
-			err = errors.Join(jsonv2.MarshalWrite(compressor, records, json.DefaultOptionsV1()), compressor.Close())
+		if copied.err = copied.write(records, disk); copied.err != nil && disk {
+			copied.data.close()
+			copied.err = copied.write(records, false)
 		}
-		copied.err = err
 	}()
 	return copied
+}
+
+func (copied *setAside[T]) write(records []T, disk bool) error {
+	copied.data = newScratch(disk)
+	buffered := bufio.NewWriterSize(copied.data, 1<<16)
+	compressor, err := flate.NewWriter(buffered, flate.BestSpeed)
+	if err != nil {
+		return err
+	}
+	return errors.Join(jsonv2.MarshalWrite(compressor, records, json.DefaultOptionsV1()), compressor.Close(), buffered.Flush())
+}
+
+// close gives the copy up.
+func (copied *setAside[T]) close() {
+	<-copied.ready
+	copied.data.close()
 }
 
 func (copied *setAside[T]) wait() error {
@@ -53,7 +68,7 @@ func (copied *setAside[T]) each(failed *error) iter.Seq[T] {
 		if *failed = copied.wait(); *failed != nil || copied.count == 0 {
 			return
 		}
-		decoder := jsontext.NewDecoder(flate.NewReader(bytes.NewReader(copied.data.Bytes())), json.DefaultOptionsV1())
+		decoder := jsontext.NewDecoder(flate.NewReader(copied.data.reader()), json.DefaultOptionsV1())
 		if _, *failed = decoder.ReadToken(); *failed != nil {
 			return
 		}
@@ -91,8 +106,8 @@ type calledRecords struct {
 
 // setCallsAside moves the calls and test edges out of g. Other graphs that
 // share them must not change them until wait returns.
-func setCallsAside(g *graph.Graph) *calledRecords {
-	records := &calledRecords{calls: setAsideRecords(g.Calls), testEdges: setAsideRecords(g.TestEdges)}
+func setCallsAside(g *graph.Graph, disk bool) *calledRecords {
+	records := &calledRecords{calls: setAsideRecords(g.Calls, disk), testEdges: setAsideRecords(g.TestEdges, disk)}
 	for index := range g.Calls {
 		if inTestFile(&g.Calls[index]) {
 			records.testCalls++
@@ -104,6 +119,11 @@ func setCallsAside(g *graph.Graph) *calledRecords {
 
 func (records *calledRecords) wait() error {
 	return errors.Join(records.calls.wait(), records.testEdges.wait())
+}
+
+func (records *calledRecords) close() {
+	records.calls.close()
+	records.testEdges.close()
 }
 
 func (records *calledRecords) restore(g *graph.Graph) error {

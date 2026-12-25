@@ -26,8 +26,13 @@ const (
 const (
 	lowMemoryHeadroom     = 100 << 20
 	lowMemoryGCPercent    = 25
-	lowMemoryMinGCPercent = 8
+	lowMemoryMinGCPercent = 6
+	// lowMemorySlack is the freed memory a build may keep.
+	lowMemorySlack = 40 << 20
 )
+
+// lowMemoryFloor keeps small builds from collecting garbage all the time.
+const lowMemoryFloor = 128 << 20
 
 // Policy is an operational resource policy. MaxBytes is a soft Go-runtime
 // memory target, not an RSS limit or a hard allocation cap.
@@ -168,12 +173,25 @@ func (c *Controller) adjustAfterCollection() {
 	if c.restored {
 		return
 	}
-	live := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
-	metrics.Read(live)
-	if live[0].Value.Kind() != metrics.KindUint64 {
-		return // the fixed percentage stays
+	usage := []metrics.Sample{
+		{Name: "/gc/heap/live:bytes"}, {Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"},
+		{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/memory/classes/heap/free:bytes"},
 	}
-	debug.SetGCPercent(gcPercent(live[0].Value.Uint64()))
+	metrics.Read(usage)
+	for _, sample := range usage {
+		if sample.Value.Kind() != metrics.KindUint64 {
+			return // the fixed percentage stays
+		}
+	}
+	live := usage[0].Value.Uint64()
+	percent := gcPercent(live)
+	debug.SetGCPercent(percent)
+	// Close to its limit the runtime returns freed memory at once instead of
+	// a while later. The limit covers what the heap may grow to and everything
+	// that is not free memory: with less, collections would never stop.
+	other := usage[1].Value.Uint64() - usage[2].Value.Uint64() - usage[3].Value.Uint64() - usage[4].Value.Uint64()
+	target := int64(live + live*uint64(percent)/100 + other + lowMemorySlack)
+	debug.SetMemoryLimit(min(c.effectiveLimit, max(target, lowMemoryFloor)))
 	marker := new([16]byte)
 	runtime.AddCleanup(marker, (*Controller).adjustAfterCollection, c)
 }

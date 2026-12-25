@@ -116,6 +116,40 @@ func (records FlowRecords) All(keep func(file string) bool) iter.Seq2[FlowFuncti
 	}
 }
 
+// Detach writes the compressed text of all records to w and returns the
+// records without it. Attach restores them; until then only Len and Facts can
+// be used.
+func (records FlowRecords) Detach(w io.Writer) (DetachedFlow, error) {
+	detached := DetachedFlow{records: slices.Clone(records), sizes: make([]int, len(records))}
+	for index := range detached.records {
+		block := &detached.records[index]
+		if _, err := w.Write(block.data); err != nil {
+			return DetachedFlow{}, err
+		}
+		detached.sizes[index], block.data = len(block.data), nil
+	}
+	return detached, nil
+}
+
+// DetachedFlow is what FlowRecords.Detach leaves in memory.
+type DetachedFlow struct {
+	records FlowRecords
+	sizes   []int
+}
+
+// Attach returns the complete records, with their text read from r. Records
+// whose text cannot be read fail when they are decoded.
+func (detached DetachedFlow) Attach(r io.Reader) FlowRecords {
+	for index := range detached.records {
+		data := make([]byte, detached.sizes[index])
+		if _, err := io.ReadFull(r, data); err != nil {
+			break
+		}
+		detached.records[index].data = data
+	}
+	return detached.records
+}
+
 // packages groups the blocks so that the IDs of one group all come before
 // those of the next.
 func (records FlowRecords) packages() []FlowRecords {
