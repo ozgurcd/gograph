@@ -5,6 +5,7 @@ package cli
 var helpTopics = map[string]string{
 	"test-memory": testMemoryHelp,
 	"caches":      cachesHelp,
+	"memory":      memoryHelp,
 }
 
 // cachesHelp is printed by `gograph help caches`: how gograph avoids repeated
@@ -41,9 +42,8 @@ UNCHANGED CHECKOUT (gograph build)
 PARTIAL READS (common queries)
   graph.meta.json, beside graph.json, records file digests and where each part
   of graph.json lies, and is used only for the graph.json it was written with.
-  source, query, strings, node, callers, callees, impact, usages, plan, context,
-  explore, tests and review read only the parts they need; stale and file line
-  ranges read none. Otherwise, and with --rev, graph.json is decoded whole.
+  Queries read only the parts they need; stale and file line ranges read none.
+  flow, builds, MCP servers and --rev read all of graph.json.
   An unchanged build adds the positions to an index of an older version.
 
 ONE BUILD PER CHECKOUT

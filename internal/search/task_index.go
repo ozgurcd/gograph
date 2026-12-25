@@ -47,6 +47,6 @@ func TaskIndexText() string {
 	}
 	sb.WriteString("Full reference below; `gograph <command> --help` shows one command.\n")
 	sb.WriteString("Skip tests that already passed: gograph tests --uncommitted --skip-passed --run\n")
-	sb.WriteString("Topics: gograph help test-memory (skipping passed tests), gograph help caches (shared graphs).\n\n")
+	sb.WriteString("Topics: gograph help test-memory (skipping passed tests), gograph help caches (shared graphs), gograph help memory (--optimize speed|balanced|memory).\n\n")
 	return sb.String()
 }

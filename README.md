@@ -61,7 +61,7 @@ To upgrade with Homebrew, run `brew update` and `brew upgrade --cask ozgurcd/tap
 Common build flags:
 - `--tags=integration` — include build-tagged files and tests in the fingerprinted graph context.
 - `--exclude-dirs=legacy,examples/broken` — omit unrelated non-compiling subtrees ([details](docs/build-selection.md)).
-- `--memory-mode=low --max-memory=1GiB` — reduce Go heap pressure on constrained CI hosts without reducing precision.
+- `--optimize=memory` — use less memory and more processor time, or `speed` for the opposite; the graph is the same. `GOGRAPH_OPTIMIZE` sets it for every command. See [Memory](https://gograph.identuum.ai/docs/command-reference/#memory).
 - `--force` — rebuild and rewrite even when the graph is current; without it, a build of an unchanged checkout writes nothing (decided from the small `.gograph/graph.meta.json` sidecar, so it takes a fraction of a second).
 - `--rev origin/main` (global query flag) — query another commit, branch, or tag without a checkout (cached under `<user cache>/gograph/revs/`, shared by worktrees; precise when the working graph is precise).
 

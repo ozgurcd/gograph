@@ -1,5 +1,27 @@
 # Release Notes
 
+## Unreleased
+
+**Less memory**
+
+- Precise builds hold one package at a time instead of the whole program. Peak memory of a full precise build, against v1.7.41, on macOS with 18 processors:
+
+  | Project | v1.7.41 | `speed` | `balanced` (default) | `memory` |
+  | --- | --- | --- | --- | --- |
+  | cobra | 0.6 GB | 0.15 GB | 0.13 GB | 0.09 GB |
+  | Hugo | 5.5 GB | 1.1 GB | 0.7 GB | 0.5 GB |
+  | 3,700 Go files, one package with 27 MB of source | 7.5 to 8.9 GB | 2.7 to 3.6 GB | 1.6 GB | 1.1 GB |
+
+  The default is also faster: the largest project takes 17 s instead of 24 s. The largest package with its tests decides the peak, because Go checks a package as a whole.
+- Queries read less of the index and copy less of it. On the index of the largest project (760 MB) `callers`, `plan`, `review`, `tests` and the others need 0.1 to 0.55 GB instead of 1.7 GB, `gograph mcp` about 0.6 GB instead of 2.7 GB, and `flow`, the largest, 3.5 GB instead of 10 GB.
+- `--optimize speed|balanced|memory`, or `GOGRAPH_OPTIMIZE`, chooses for every command, including automatic rebuilds, `--rev`, workspace builds and `gograph mcp`. The graph and the answers are the same in every mode. `--memory-mode` takes the same names; `standard` and `low` still work, and so does `--max-memory`. See `gograph help memory`.
+- At most two type-checked analyses of large projects run at a time on one machine. Another one says that it waits. `GOGRAPH_MAX_BUILDS` changes the number; 0 removes the limit.
+
+**Repeatable answers**
+
+- Precise builds of a repository that uses cgo could differ from run to run in a few test calls. They no longer do.
+- `coupling` and `flow` list equal results in the same order every time.
+
 ## v1.7.41 — 2026-12-25
 
 **Methods passed as values**

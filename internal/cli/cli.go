@@ -880,8 +880,8 @@ build . [--precise] [--strict] [--tags=integration] [--memory-mode=low] [--max-m
                        overrides any GOFLAGS -tags value. Without it, GOFLAGS applies.
                        --strict requires --precise and makes enrichment fallback
                        non-zero after the diagnostic artifact is published/retained.
-                       Low mode preserves precision while using aggressive GC/phase
-                       reclamation; it may use more CPU. max-memory is a soft Go runtime memory target, not RSS.
+                       Low mode (--optimize=memory for any command, or GOGRAPH_OPTIMIZE) preserves
+                       precision and may use more CPU. max-memory is a soft Go runtime memory target, not RSS.
 workspace <command>  : federated cross-repository overlay. Commands: build, status,
                        query, path, impact, mcp. Member refresh is opt-in through
                        'workspace build --refresh-members'. CLI and MCP status,
@@ -1264,7 +1264,6 @@ func runBuildWithPrevious(args []string, snapshot graphSnapshot) int {
 	parsed := startPhase("source parse", "")
 	g, err := buildGraphWithConfig(absRoot, buildConfig, configErr, previous)
 	parsed()
-	previous = nil
 	snapshot = snapshot.summary()
 	resetOutputGraph() // an automatic refresh has remembered the graph it replaces
 	if err != nil {
@@ -4362,6 +4361,8 @@ OUTPUT FLAGS
                              Request only one of --json, --files-only, or --mermaid.
   --root <dir>               Use exactly this project (holds go.mod or .git; no parent search).
                              Other relative paths resolve from it.
+  --optimize <mode>          speed, balanced (default) or memory; same answers;
+                             GOGRAPH_OPTIMIZE. See gograph help memory
   --max-artifact-size <size> graph.json limit, 1MiB to 8GiB; also GOGRAPH_MAX_ARTIFACT_BYTES
   --timings                  Report each phase on stderr.
   -i, --intention <msg>      Explain the technical rationale for executing the command.
@@ -4393,10 +4394,9 @@ INDEXING
                              --tags selects a comma-separated tagged build context,
                              replacing GOFLAGS -tags; omission preserves GOFLAGS
                              and notes tags the replaced graph had.
-                             --memory-mode=low lowers heap use (aggressive GC, phase-boundary
-                             reclamation) without changing precision. --max-memory=<size>
-                             (e.g. 1GiB) sets a soft Go runtime memory target in low mode, not
-                             an RSS cap: mapped files and toolchain subprocesses can exceed it.
+                             --memory-mode=low is --optimize=memory; --max-memory=<size>
+                             (e.g. 1GiB) sets a soft Go runtime memory target in it, not
+                             an RSS cap: subprocesses can exceed it.
                              Artifacts over {{artifact-limit}} are rejected before allocation.
                              Inactive build-constrained files, cmd/go wildcard-excluded
                              directories, nested modules (even go.work members), generated
