@@ -160,9 +160,12 @@ func (loader *packageLoader) checkPackage(pkg *packages.Package) {
 		}
 	}
 	ignored := false
+	// An error anywhere in the repository fails the build, also in a package
+	// left out of the graph. The load of the tests finds it checked already.
+	unselectedOwn := !selected && loader.settled == nil && pkg.Module != nil && pkg.Module.Main
 	config := &types.Config{
 		Importer:         packageImporter(pkg.Imports),
-		IgnoreFuncBodies: !selected,
+		IgnoreFuncBodies: !selected && !unselectedOwn,
 		Error: func(err error) {
 			if causedBySkipping(err, skipped) {
 				ignored = true

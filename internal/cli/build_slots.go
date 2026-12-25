@@ -20,6 +20,10 @@ const (
 	// Each uses every processor and up to a few gigabytes, so more at a time
 	// finish no sooner and can exhaust the memory.
 	defaultMaxBuilds = 2
+	// slotMinFiles is the number of source files from which an analysis takes
+	// a slot. Smaller ones need a second and little memory, and should not
+	// wait for a large one.
+	slotMinFiles = 300
 	// maxBuildsLimit bounds what maxBuildsEnv may ask for.
 	maxBuildsLimit = 64
 )
@@ -74,7 +78,7 @@ func acquireBuildSlot(ctx context.Context) (release func(), err error) {
 	if locked || !usable || wait == 0 {
 		return free, ctx.Err()
 	}
-	message := fmt.Sprintf("gograph build: waiting up to %s because %d type-checked analyses already run on this machine (%s changes how many may)", wait, limit, maxBuildsEnv)
+	message := fmt.Sprintf("gograph build: waiting up to %s for another large analysis on this machine to finish: at most %d run at a time (%s changes that)", wait, limit, maxBuildsEnv)
 	locked, _ = waitForLock(wait, message, func(waiting context.Context, poll time.Duration) (bool, error) {
 		ticker := time.NewTicker(poll)
 		defer ticker.Stop()
