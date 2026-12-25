@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ozgurcd/gograph/internal/graph"
+	"github.com/ozgurcd/gograph/internal/memorylimit"
 	"github.com/ozgurcd/gograph/internal/rootfind"
 )
 
@@ -17,6 +18,7 @@ import (
 type processOptions struct {
 	root            string
 	maxArtifactSize string
+	optimize        string
 	timings         bool
 }
 
@@ -38,6 +40,8 @@ func parseProcessOptions(args []string) (processOptions, []string, error) {
 			target = &options.root
 		case name == "--max-artifact-size":
 			target = &options.maxArtifactSize
+		case name == "--optimize":
+			target = &options.optimize
 		default:
 			rest = append(rest, args[i])
 			continue
@@ -59,6 +63,22 @@ func parseProcessOptions(args []string) (processOptions, []string, error) {
 func (o processOptions) apply() (restore func(), err error) {
 	limit := graph.MaxArtifactBytes
 	restore = func() { graph.MaxArtifactBytes = limit }
+	mode, err := optimizeMode(o.optimize)
+	if err != nil {
+		return restore, err
+	}
+	previousMode := processMode
+	processMode = mode
+	controller, err := memorylimit.Apply(defaultMemoryPolicy())
+	if err != nil {
+		return restore, err
+	}
+	restore = func() {
+		graph.MaxArtifactBytes = limit
+		processMode = previousMode
+		controller.Restore()
+	}
+	restoreProcess := restore
 	if o.maxArtifactSize != "" {
 		requested, err := graph.ParseArtifactByteLimit(o.maxArtifactSize)
 		if err != nil {
@@ -93,7 +113,7 @@ func (o processOptions) apply() (restore func(), err error) {
 	pwd, hadPWD := os.LookupEnv("PWD")
 	_ = os.Setenv("PWD", root)
 	return func() {
-		graph.MaxArtifactBytes = limit
+		restoreProcess()
 		_ = os.Chdir(previous)
 		if hadPWD {
 			_ = os.Setenv("PWD", pwd)

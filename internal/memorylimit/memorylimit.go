@@ -4,6 +4,7 @@ package memorylimit
 import (
 	"fmt"
 	"math"
+	"os"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
@@ -12,21 +13,31 @@ import (
 	"sync"
 )
 
-// Mode selects the runtime memory/GC policy used while building a graph.
+// Mode selects what a run spends least of: time or memory. It never changes
+// an answer.
 type Mode string
 
 const (
-	ModeStandard Mode = "standard"
-	ModeLow      Mode = "low"
+	ModeSpeed    Mode = "speed"
+	ModeStandard Mode = "standard" // "balanced" to users
+	ModeLow      Mode = "low"      // "memory" to users
 )
 
-// In low mode the garbage collector may let the heap grow by lowMemoryHeadroom
-// before it runs again, within these percentages. A fixed percentage would
-// waste the most memory where a build already needs the most.
+// collection says how far the heap may grow before the garbage collector runs
+// again: by headroom, within these percentages. A fixed percentage would waste
+// the most memory where a run already needs the most.
+type collection struct {
+	headroom               uint64
+	minPercent, maxPercent uint64
+}
+
+var (
+	lowCollection      = collection{headroom: 100 << 20, minPercent: 6, maxPercent: 25}
+	standardCollection = collection{headroom: 256 << 20, minPercent: 25, maxPercent: 100}
+)
+
 const (
-	lowMemoryHeadroom     = 100 << 20
-	lowMemoryGCPercent    = 25
-	lowMemoryMinGCPercent = 6
+	speedGCPercent = 200
 	// lowMemorySlack is the freed memory a build may keep.
 	lowMemorySlack = 24 << 20
 )
@@ -49,30 +60,36 @@ func Standard() Policy {
 // Validate checks the relationship between the selected mode and limit.
 func (p Policy) Validate() error {
 	switch p.Mode {
-	case ModeStandard, ModeLow:
+	case ModeSpeed, ModeStandard, ModeLow:
 	default:
-		return fmt.Errorf("memory mode must be standard or low, got %q", p.Mode)
+		return modeError(string(p.Mode))
 	}
 	if p.MaxBytes < 0 {
 		return fmt.Errorf("maximum memory must be positive")
 	}
 	if p.MaxBytes > 0 && p.Mode != ModeLow {
-		return fmt.Errorf("--max-memory requires --memory-mode=low")
+		return fmt.Errorf("--max-memory requires --optimize=memory (or --memory-mode=low)")
 	}
 	return nil
 }
 
-// ParseMode accepts the documented modes plus "normal" as a compatibility
-// spelling for the default standard mode.
+// ParseMode accepts speed, balanced and memory, and the older names of the
+// last two: standard or normal, and low.
 func ParseMode(value string) (Mode, error) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "standard", "normal":
+	case "speed":
+		return ModeSpeed, nil
+	case "balanced", "standard", "normal":
 		return ModeStandard, nil
-	case "low":
+	case "memory", "low":
 		return ModeLow, nil
 	default:
-		return "", fmt.Errorf("memory mode must be standard or low, got %q", value)
+		return "", modeError(value)
 	}
+}
+
+func modeError(value string) error {
+	return fmt.Errorf("want speed, balanced or memory (or the older names standard and low), got %q", value)
 }
 
 // ParseSize parses an integer byte count with decimal (KB/MB/GB/TB) or binary
@@ -128,50 +145,77 @@ func FormatSize(bytes int64) string {
 type Controller struct {
 	policy         Policy
 	effectiveLimit int64
-	previousLimit  int64
-	previousGC     int
-	restoreOnce    sync.Once
-	active         bool
-	mu             sync.Mutex
-	restored       bool
+	userLimit      int64       // the limit the process started with
+	userGC         int         // the percentage the process started with
+	outer          *Controller // in effect again after Restore
+	adjusting      bool        // a cleanup will call adjustAfterCollection
 }
 
-// Apply activates a validated policy. An existing stricter GOMEMLIMIT is
-// preserved rather than silently relaxed.
+// The runtime settings belong to the process, so one controller has them at a
+// time.
+var (
+	inEffectMu sync.Mutex
+	inEffect   *Controller
+)
+
+// Apply activates a validated policy in place of the one in effect. An
+// existing stricter GOMEMLIMIT is preserved rather than silently relaxed, and
+// so is a GOGC the user has set.
 func Apply(policy Policy) (*Controller, error) {
 	if err := policy.Validate(); err != nil {
 		return nil, err
 	}
-	controller := &Controller{policy: policy, effectiveLimit: math.MaxInt64}
-	if policy.Mode != ModeLow {
-		return controller, nil
-	}
-
-	controller.active = true
-	controller.previousLimit = debug.SetMemoryLimit(math.MaxInt64)
-	controller.effectiveLimit = controller.previousLimit
-	if policy.MaxBytes > 0 && policy.MaxBytes < controller.effectiveLimit {
-		controller.effectiveLimit = policy.MaxBytes
-	}
-	debug.SetMemoryLimit(controller.effectiveLimit)
-
-	controller.previousGC = debug.SetGCPercent(lowMemoryGCPercent)
-	if controller.previousGC >= 0 && controller.previousGC < lowMemoryGCPercent {
-		debug.SetGCPercent(controller.previousGC)
+	inEffectMu.Lock()
+	defer inEffectMu.Unlock()
+	c := &Controller{policy: policy, outer: inEffect}
+	if c.outer != nil {
+		c.userLimit, c.userGC = c.outer.userLimit, c.outer.userGC
 	} else {
-		controller.adjustAfterCollection()
+		c.userLimit = debug.SetMemoryLimit(-1)
+		c.userGC = debug.SetGCPercent(100)
 	}
-	return controller, nil
+	c.effectiveLimit = c.userLimit
+	if policy.MaxBytes > 0 && policy.MaxBytes < c.effectiveLimit {
+		c.effectiveLimit = policy.MaxBytes
+	}
+	inEffect = c
+	c.enforce()
+	return c, nil
+}
+
+// enforce sets the runtime for c. The caller holds inEffectMu.
+func (c *Controller) enforce() {
+	debug.SetMemoryLimit(c.effectiveLimit)
+	keepsUserGC := os.Getenv("GOGC") != ""
+	if c.policy.Mode == ModeLow {
+		keepsUserGC = c.userGC >= 0 && c.userGC < int(lowCollection.maxPercent)
+	}
+	switch {
+	case keepsUserGC:
+		debug.SetGCPercent(c.userGC)
+	case c.policy.Mode == ModeSpeed:
+		debug.SetGCPercent(speedGCPercent)
+	default:
+		c.adjust()
+	}
 }
 
 // adjustAfterCollection sets the percentage that fits the live heap after
-// every garbage collection, until the policy is restored. The cleanup of an
+// every garbage collection, while the policy is in effect. The cleanup of an
 // unreachable object tells when a collection has run.
 func (c *Controller) adjustAfterCollection() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.restored {
-		return
+	inEffectMu.Lock()
+	defer inEffectMu.Unlock()
+	c.adjusting = false
+	if inEffect == c {
+		c.adjust()
+	}
+}
+
+func (c *Controller) adjust() {
+	limits := standardCollection
+	if c.policy.Mode == ModeLow {
+		limits = lowCollection
 	}
 	usage := []metrics.Sample{
 		{Name: "/gc/heap/live:bytes"}, {Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"},
@@ -180,24 +224,31 @@ func (c *Controller) adjustAfterCollection() {
 	metrics.Read(usage)
 	for _, sample := range usage {
 		if sample.Value.Kind() != metrics.KindUint64 {
-			return // the fixed percentage stays
+			debug.SetGCPercent(int(limits.maxPercent))
+			return
 		}
 	}
 	live := usage[0].Value.Uint64()
-	percent := gcPercent(live)
+	percent := limits.percent(live)
 	debug.SetGCPercent(percent)
+	if !c.adjusting {
+		c.adjusting = true
+		marker := new([16]byte)
+		runtime.AddCleanup(marker, (*Controller).adjustAfterCollection, c)
+	}
+	if c.policy.Mode != ModeLow {
+		return
+	}
 	// Close to its limit the runtime returns freed memory at once instead of
 	// a while later. The limit covers what the heap may grow to and everything
 	// that is not free memory: with less, collections would never stop.
 	other := usage[1].Value.Uint64() - usage[2].Value.Uint64() - usage[3].Value.Uint64() - usage[4].Value.Uint64()
 	target := int64(live + live*uint64(percent)/100 + other + lowMemorySlack)
 	debug.SetMemoryLimit(min(c.effectiveLimit, max(target, lowMemoryFloor)))
-	marker := new([16]byte)
-	runtime.AddCleanup(marker, (*Controller).adjustAfterCollection, c)
 }
 
-func gcPercent(live uint64) int {
-	return int(min(lowMemoryGCPercent, max(lowMemoryMinGCPercent, 100*lowMemoryHeadroom/max(live, 1))))
+func (l collection) percent(live uint64) int {
+	return int(min(l.maxPercent, max(l.minPercent, 100*l.headroom/max(live, 1))))
 }
 
 // Policy returns the requested policy.
@@ -230,21 +281,27 @@ func (c *Controller) BoundedEffectiveLimit() int64 {
 // mode. It is intended for phase boundaries where large analysis structures
 // are no longer reachable.
 func (c *Controller) Reclaim() {
-	if c != nil && c.active {
+	if c != nil && c.policy.Mode == ModeLow {
 		debug.FreeOSMemory()
 	}
 }
 
-// Restore returns the process runtime settings to their prior values.
+// Restore puts the policy that Apply replaced back into effect, or the
+// settings the process started with. A second call does nothing.
 func (c *Controller) Restore() {
-	if c == nil || !c.active {
+	if c == nil {
 		return
 	}
-	c.restoreOnce.Do(func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		c.restored = true
-		debug.SetGCPercent(c.previousGC)
-		debug.SetMemoryLimit(c.previousLimit)
-	})
+	inEffectMu.Lock()
+	defer inEffectMu.Unlock()
+	if inEffect != c {
+		return
+	}
+	inEffect = c.outer
+	if inEffect != nil {
+		inEffect.enforce()
+		return
+	}
+	debug.SetGCPercent(c.userGC)
+	debug.SetMemoryLimit(c.userLimit)
 }

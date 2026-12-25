@@ -1113,7 +1113,7 @@ func parseBuildTagsOption(args []string, index int, tags *[]string) (bool, int, 
 }
 
 func parseBuildArgs(args []string) (buildOptions, error) {
-	options := buildOptions{Root: ".", Memory: memorylimit.Standard()}
+	options := buildOptions{Root: ".", Memory: defaultMemoryPolicy()}
 	rootSet := false
 	positionalOnly := false
 	for index := 0; index < len(args); index++ {
@@ -1224,7 +1224,7 @@ func runBuildWithPrevious(args []string, snapshot graphSnapshot) int {
 	if len(options.Tags) > 0 {
 		fmt.Printf("  build tags: %s\n", strings.Join(options.Tags, ","))
 	}
-	if options.Memory.Mode == memorylimit.ModeLow {
+	if options.Memory.Mode != memorylimit.ModeStandard {
 		fmt.Printf("  memory mode: %s\n", memoryPolicySummary(options.Memory))
 	}
 
@@ -1790,7 +1790,7 @@ func cloneStringMap(source map[string]string) map[string]string {
 // fallback state makes that downgrade visible and preserves the request to
 // retry precise analysis after a future source edit.
 func enrichGraphPreciselyWithConfig(absRoot string, g *graph.Graph, buildConfig buildctx.Config, configErr error) error {
-	return enrichGraphPreciselyWithMemory(absRoot, g, buildConfig, configErr, memorylimit.Standard())
+	return enrichGraphPreciselyWithMemory(absRoot, g, buildConfig, configErr, defaultMemoryPolicy())
 }
 
 func enrichGraphPreciselyWithMemory(absRoot string, g *graph.Graph, buildConfig buildctx.Config, configErr error, policy memorylimit.Policy) error {
@@ -1827,7 +1827,7 @@ func enrichGraphPreciselyWithMemoryContext(ctx context.Context, absRoot string, 
 // fallback graph for diagnostics but returns an error so MCP analysis cannot
 // silently serve AST-only results.
 func buildPreciseGraph(absRoot string) (*graph.Graph, error) {
-	return buildPreciseGraphWithMemory(absRoot, memorylimit.Standard())
+	return buildPreciseGraphWithMemory(absRoot, defaultMemoryPolicy())
 }
 
 func buildPreciseGraphWithMemory(absRoot string, policy memorylimit.Policy) (*graph.Graph, error) {
@@ -3537,7 +3537,7 @@ func parseMCPScopeOption(args []string, index int, options *mcpOptions) (bool, i
 }
 
 func parseMCPArgs(args []string) (mcpOptions, error) {
-	options := mcpOptions{Root: ".", Memory: memorylimit.Standard()}
+	options := mcpOptions{Root: ".", Memory: defaultMemoryPolicy()}
 	rootSet := false
 	positionalOnly := false
 	for index := 0; index < len(args); index++ {
