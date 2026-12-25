@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	pathpkg "path"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -3351,6 +3352,7 @@ func graphRefresherWithServingStateContext(
 				// transient read or decode failure remains retryable on the next call.
 				artifactInfo = currentArtifactInfo
 				if shouldAdoptPersistedGraph(latest, persisted) {
+					persisted.ShareStrings()
 					latest = persisted
 					latestSource = graphstate.SourcePersisted
 					pendingPublication = false
@@ -3400,6 +3402,7 @@ func graphRefresherWithServingStateContext(
 				return nil, ctx.Err()
 			}
 			if refreshed != nil {
+				refreshed.ShareStrings()
 				latest = refreshed
 				latestSource = graphstate.SourceInMemory
 			}
@@ -3690,7 +3693,9 @@ func runMCP(args []string) int {
 	}
 	mcpServing.Store(true)
 	defer mcpServing.Store(false)
-	controller, err := memorylimit.Apply(options.Memory)
+	serving := options.Memory
+	serving.Query = true
+	controller, err := memorylimit.Apply(serving)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "invalid MCP memory policy: %v\n", err)
 		return 1
@@ -3748,6 +3753,8 @@ func newMCPScopeHandlers(options mcpOptions, controller *memorylimit.Controller)
 	if err != nil {
 		return nil, fmt.Errorf("preparing MCP graph: %w", err)
 	}
+	g.ShareStrings()
+	debug.FreeOSMemory() // the server keeps what is left for hours
 	buildConfig, configErr := resolveBuildConfigWithTags(absRoot, options.Tags, options.ExcludeDirs)
 	if configErr != nil {
 		fmt.Fprintf(os.Stderr, "warning: MCP build context resolution failed: %v\n", configErr)
@@ -3771,9 +3778,13 @@ func newMCPScopeHandlers(options mcpOptions, controller *memorylimit.Controller)
 	}
 	preciseBuilder := func(ctx context.Context, root string) (*graph.Graph, error) {
 		controller.Reclaim()
-		built, buildErr := buildPreciseGraphWithMemoryAndTagsContext(ctx, root, options.Memory, options.Tags, options.ExcludeDirs)
-		controller.Reclaim()
-		return built, buildErr
+		building, err := memorylimit.Apply(options.Memory)
+		if err != nil {
+			return nil, err
+		}
+		defer controller.Reclaim()
+		defer building.Restore()
+		return buildPreciseGraphWithMemoryAndTagsContext(ctx, root, options.Memory, options.Tags, options.ExcludeDirs)
 	}
 	refreshContext, graphState := graphRefresherWithServingStateContext(g, initialState, absRoot, buildASTContext, preciseBuilder, freshness, true, publishers...)
 	buildBaseline := func(ctx context.Context, ref string) (*graph.Graph, error) {
@@ -3836,6 +3847,13 @@ func loadGraphIgnoringRev(root string) (*graph.Graph, error) {
 	}
 	defer func() { _ = reader.Close() }()
 	defer startPhase("index load", indexDetail(absRoot))()
+	// Knowing how many records each member holds saves the memory of growing it.
+	if _, recorded := loadGraphMetaSections(absRoot); recorded != nil && len(recorded.Sections) > 0 {
+		if g := decodeRecordedSections(absRoot, recorded, func(string) bool { return true }); g != nil {
+			rememberOutputGraph(g)
+			return g, nil
+		}
+	}
 	var g graph.Graph
 	var parseErr error
 	decode := func(input io.Reader) error {
