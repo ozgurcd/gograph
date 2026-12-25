@@ -182,10 +182,12 @@ func repositoryFunctions(prog *ssa.Program, root string) []*ssa.Function {
 		}
 	}
 	for _, pkg := range prog.AllPackages() {
+		// Files generated for cgo lie outside root, so one member there says
+		// nothing about the package.
 		inRoot := false
 		for _, member := range pkg.Members {
-			if position := prog.Fset.Position(member.Pos()); position.Filename != "" {
-				inRoot = pathWithinRoot(position.Filename, root)
+			if pathWithinRoot(prog.Fset.Position(member.Pos()).Filename, root) {
+				inRoot = true
 				break
 			}
 		}
