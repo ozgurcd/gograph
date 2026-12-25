@@ -691,29 +691,33 @@ func (calls *genericCalls) apply(g *graph.Graph, sites map[testCallSite]*generic
 			at[key] = append(at[key], index)
 		}
 	}
-	replaced := map[int][]graph.CallEdge{} // by the first edge of a site
+	var further []graph.CallEdge
 	dropped := map[int]bool{}
 	for key, indices := range at {
 		edges, changed := calls.edges(g, indices, sites[key])
 		if !changed {
 			continue
 		}
-		replaced[indices[0]] = edges
-		for _, index := range indices {
-			dropped[index] = true
+		for position, index := range indices {
+			if position < len(edges) {
+				g.Calls[index] = edges[position]
+			} else {
+				dropped[index] = true
+			}
 		}
+		further = append(further, edges[min(len(edges), len(indices)):]...)
 	}
-	if len(replaced) == 0 {
-		return
-	}
-	kept := make([]graph.CallEdge, 0, len(g.Calls))
-	for index, call := range g.Calls {
-		kept = append(kept, replaced[index]...)
-		if !dropped[index] {
-			kept = append(kept, call)
+	if len(dropped) > 0 {
+		kept := g.Calls[:0]
+		for index, call := range g.Calls {
+			if !dropped[index] {
+				kept = append(kept, call)
+			}
 		}
+		clear(g.Calls[len(kept):])
+		g.Calls = kept
 	}
-	g.Calls = kept
+	g.Calls = append(g.Calls, further...)
 }
 
 func (calls *genericCalls) edges(g *graph.Graph, indices []int, site *genericSite) ([]graph.CallEdge, bool) {

@@ -4,59 +4,104 @@ import (
 	"bytes"
 	"compress/flate"
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"iter"
 
 	"github.com/ozgurcd/gograph/internal/graph"
 )
 
-// parserRecords are the largest records of a graph that the analysis changes.
-type parserRecords struct {
-	Calls     []graph.CallEdge `json:"calls"`
-	TestEdges []graph.TestEdge `json:"test_edges"`
-}
-
-// setAside is a compressed copy of the records a failed analysis restores.
-// It takes a fraction of the memory of a second copy of them.
-type setAside struct {
+// setAside is a compressed copy of records that are not needed for a while.
+// It takes a small fraction of their memory.
+type setAside[T any] struct {
 	ready chan struct{}
+	count int
 	data  bytes.Buffer
 	err   error
 }
 
-// setAsideRecords starts copying the records of g, which must not change
-// until wait returns.
-func setAsideRecords(g *graph.Graph) *setAside {
-	records := parserRecords{g.Calls, g.TestEdges}
-	copied := &setAside{ready: make(chan struct{})}
+// setAsideRecords starts copying records, which must not change until wait
+// returns.
+func setAsideRecords[T any](records []T) *setAside[T] {
+	copied := &setAside[T]{ready: make(chan struct{}), count: len(records)}
 	go func() {
 		defer close(copied.ready)
 		compressor, err := flate.NewWriter(&copied.data, flate.BestSpeed)
 		if err == nil {
-			err = errors.Join(jsonv2.MarshalWrite(compressor, &records, json.DefaultOptionsV1()), compressor.Close())
+			err = errors.Join(jsonv2.MarshalWrite(compressor, records, json.DefaultOptionsV1()), compressor.Close())
 		}
 		copied.err = err
 	}()
 	return copied
 }
 
-func (copied *setAside) wait() error {
+func (copied *setAside[T]) wait() error {
 	<-copied.ready
 	if copied.err != nil {
-		return fmt.Errorf("set the parser's records aside: %w", copied.err)
+		return fmt.Errorf("set records aside: %w", copied.err)
 	}
 	return nil
 }
 
-func (copied *setAside) restore(g *graph.Graph) error {
-	if err := copied.wait(); err != nil {
-		return err
+// each decodes the records one by one. It stops at an error, which failed
+// then holds.
+func (copied *setAside[T]) each(failed *error) iter.Seq[T] {
+	return func(yield func(T) bool) {
+		if *failed = copied.wait(); *failed != nil || copied.count == 0 {
+			return
+		}
+		decoder := jsontext.NewDecoder(flate.NewReader(bytes.NewReader(copied.data.Bytes())), json.DefaultOptionsV1())
+		if _, *failed = decoder.ReadToken(); *failed != nil {
+			return
+		}
+		for range copied.count {
+			var record T
+			if *failed = jsonv2.UnmarshalDecode(decoder, &record); *failed != nil {
+				*failed = fmt.Errorf("restore records: %w", *failed)
+				return
+			}
+			if !yield(record) {
+				return
+			}
+		}
 	}
-	var records parserRecords
-	if err := jsonv2.UnmarshalRead(flate.NewReader(&copied.data), &records, json.DefaultOptionsV1()); err != nil {
-		return fmt.Errorf("restore the parser's records: %w", err)
+}
+
+func (copied *setAside[T]) all() ([]T, error) {
+	if copied.count == 0 {
+		return nil, copied.wait()
 	}
-	g.Calls, g.TestEdges = records.Calls, records.TestEdges
-	return nil
+	records := make([]T, 0, copied.count)
+	var err error
+	for record := range copied.each(&err) {
+		records = append(records, record)
+	}
+	return records, err
+}
+
+// calledRecords are the largest records of a graph that the analysis changes.
+type calledRecords struct {
+	calls     *setAside[graph.CallEdge]
+	testEdges *setAside[graph.TestEdge]
+}
+
+// setCallsAside moves the calls and test edges out of g. Other graphs that
+// share them must not change them until wait returns.
+func setCallsAside(g *graph.Graph) calledRecords {
+	records := calledRecords{setAsideRecords(g.Calls), setAsideRecords(g.TestEdges)}
+	g.Calls, g.TestEdges = nil, nil
+	return records
+}
+
+func (records calledRecords) wait() error {
+	return errors.Join(records.calls.wait(), records.testEdges.wait())
+}
+
+func (records calledRecords) restore(g *graph.Graph) error {
+	calls, callsErr := records.calls.all()
+	testEdges, testsErr := records.testEdges.all()
+	g.Calls, g.TestEdges = calls, testEdges
+	return errors.Join(callsErr, testsErr)
 }

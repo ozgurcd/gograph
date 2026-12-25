@@ -2,10 +2,12 @@ package precise
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
+	"iter"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -32,7 +34,7 @@ type testCallSite struct {
 // fallback. Successful packages enrich exact and bounded-possible test call
 // targets; omitted or ill-typed tests leave their parser edges unresolved and
 // produce typed_partial capability metadata.
-func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, config buildctx.Config, flags []string, load *preciseLoad, collector *packageCollector, templates *templateFacts, window int) (graph.TestCallResolutionMode, error) {
+func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, config buildctx.Config, flags []string, load *preciseLoad, collector *packageCollector, templates *templateFacts, options Options) (graph.TestCallResolutionMode, error) {
 	if err := ctx.Err(); err != nil {
 		return graph.TestCallResolutionPartial, err
 	}
@@ -59,7 +61,13 @@ func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, c
 	var problems []string
 	problemSeen := make(map[string]struct{})
 	wellTyped := true
-	load.loader.stream(collector.uncollected(loaded), window, func(pkg *packages.Package) {
+	var aside *calledRecords
+	if options.LowMemory {
+		// Nothing needs these records before all packages are collected.
+		records := setCallsAside(g)
+		aside = &records
+	}
+	load.loader.stream(importsFirst(collector.uncollected(loaded)), options.window(), func(pkg *packages.Package) {
 		for _, pkgErr := range pkg.Errors {
 			message := strings.Join(strings.Fields(pkgErr.Msg), " ")
 			if message == "" {
@@ -95,7 +103,10 @@ func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, c
 	}
 	seenTests := calls.seen
 	collector.generics.instantiateAll(wellTyped)
-	calls.apply(g, collector.generics)
+	if err := calls.apply(g, aside, collector.generics); err != nil {
+		return graph.TestCallResolutionPartial, fmt.Errorf("%w: %w", errRecordsLost, err)
+	}
+	calls.resolved, calls.pending = nil, nil
 	collector.facts.apply(g, &interfaceImplementers{loaded: loaded, symbols: collector.symbols, generics: collector.generics})
 	collector.generics.settle(g)
 	pending.read()
@@ -194,7 +205,12 @@ func (calls *testCalls) resolve(site testCallSite, targets []typedTestTarget) {
 	calls.resolved[site] = resolved
 }
 
-func (calls *testCalls) apply(g *graph.Graph, generics *genericCalls) {
+// errRecordsLost means that the graph is incomplete.
+var errRecordsLost = errors.New("the calls of the graph cannot be restored")
+
+// apply stores the targets in g, whose calls and test edges are aside if that
+// is set.
+func (calls *testCalls) apply(g *graph.Graph, aside *calledRecords, generics *genericCalls) error {
 	for _, call := range calls.pending {
 		targets := call.targets
 		if len(targets) == 0 && call.iface != nil {
@@ -202,7 +218,22 @@ func (calls *testCalls) apply(g *graph.Graph, generics *genericCalls) {
 		}
 		calls.resolve(call.site, generics.testTargets(call.receiver, call.method, targets))
 	}
-	applyTypedTestTargets(g, calls.resolved)
+	further := 0
+	for _, targets := range calls.resolved {
+		further += len(targets) - 1
+	}
+	testEdges, recorded := g.TestEdges, g.Calls
+	if aside == nil {
+		g.TestEdges = make([]graph.TestEdge, 0, len(testEdges)+further)
+		g.Calls = make([]graph.CallEdge, 0, len(recorded)+further)
+		applyTypedTestTargets(g, slices.Values(testEdges), slices.Values(recorded), calls.resolved)
+		return nil
+	}
+	g.TestEdges = make([]graph.TestEdge, 0, aside.testEdges.count+further)
+	g.Calls = make([]graph.CallEdge, 0, aside.calls.count+further)
+	var testsErr, callsErr error
+	applyTypedTestTargets(g, aside.testEdges.each(&testsErr), aside.calls.each(&callsErr), calls.resolved)
+	return errors.Join(testsErr, callsErr)
 }
 
 func repositoryTestPath(root, path string) (string, bool) {
@@ -612,12 +643,13 @@ func mergeTypedTestTargets(existing, added []typedTestTarget) []typedTestTarget 
 	return result
 }
 
-func applyTypedTestTargets(g *graph.Graph, resolved map[testCallSite][]typedTestTarget) {
-	var testEdges []graph.TestEdge
-	for _, edge := range g.TestEdges {
+// applyTypedTestTargets stores the given test edges and calls in g, with one
+// record for every target found.
+func applyTypedTestTargets(g *graph.Graph, testEdges iter.Seq[graph.TestEdge], calls iter.Seq[graph.CallEdge], resolved map[testCallSite][]typedTestTarget) {
+	for edge := range testEdges {
 		targets := sortedTestSiteTargets(resolved[testCallSite{file: filepath.Clean(edge.File), line: edge.Line, column: edge.Column}])
 		if len(targets) == 0 {
-			testEdges = append(testEdges, edge)
+			g.TestEdges = append(g.TestEdges, edge)
 			continue
 		}
 		for index, target := range targets {
@@ -625,22 +657,18 @@ func applyTypedTestTargets(g *graph.Graph, resolved map[testCallSite][]typedTest
 			resolvedEdge.TargetSymbolID = target.id
 			resolvedEdge.Resolution = target.resolution
 			resolvedEdge.Precise = edge.Precise || index > 0
-			testEdges = append(testEdges, resolvedEdge)
+			g.TestEdges = append(g.TestEdges, resolvedEdge)
 		}
 	}
-	g.TestEdges = testEdges
-
-	var calls []graph.CallEdge
-	for _, call := range g.Calls {
+	for call := range calls {
+		var targets []typedTestTarget
 		// A function value passed to a call shares the call's position, but
 		// the call's target is not the value's: applyValueRefs resolves it.
-		if call.Synthetic || call.FunctionValue || !strings.HasSuffix(filepath.ToSlash(call.File), "_test.go") {
-			calls = append(calls, call)
-			continue
+		if !call.Synthetic && !call.FunctionValue && strings.HasSuffix(filepath.ToSlash(call.File), "_test.go") {
+			targets = sortedTestSiteTargets(resolved[testCallSite{file: filepath.Clean(call.File), line: call.Line, column: call.Column}])
 		}
-		targets := sortedTestSiteTargets(resolved[testCallSite{file: filepath.Clean(call.File), line: call.Line, column: call.Column}])
 		if len(targets) == 0 {
-			calls = append(calls, call)
+			g.Calls = append(g.Calls, call)
 			continue
 		}
 		for index, target := range targets {
@@ -648,10 +676,9 @@ func applyTypedTestTargets(g *graph.Graph, resolved map[testCallSite][]typedTest
 			resolvedCall.CalleeSymbolID = target.id
 			resolvedCall.Resolution = target.resolution
 			resolvedCall.Precise = call.Precise || index > 0
-			calls = append(calls, resolvedCall)
+			g.Calls = append(g.Calls, resolvedCall)
 		}
 	}
-	g.Calls = calls
 }
 
 func sortedTestSiteTargets(targets []typedTestTarget) []typedTestTarget {

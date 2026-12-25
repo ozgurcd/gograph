@@ -69,12 +69,18 @@ func (loader *packageLoader) check(pkgs []*packages.Package) {
 }
 
 // stream checks the packages and passes them to visit one by one, in the given
-// order. It starts at most window packages ahead of visit, so that visit can
-// release each package before many others need memory.
-func (loader *packageLoader) stream(pkgs []*packages.Package, window int, visit func(*packages.Package)) {
+// order. It starts only as many packages ahead of visit as ahead allows, so
+// that visit can release each package before many others need memory.
+func (loader *packageLoader) stream(pkgs []*packages.Package, ahead window, visit func(*packages.Package)) {
 	started := 0
+	held := int64(0) // source bytes of the packages started and not yet visited
 	for index, pkg := range pkgs {
-		for ; started < min(len(pkgs), index+window); started++ {
+		for ; started < min(len(pkgs), index+ahead.packages); started++ {
+			size := ahead.size(pkgs[started])
+			if started > index && size > 0 && held+size > ahead.bytes {
+				break
+			}
+			held += size
 			loader.start(pkgs[started])
 		}
 		<-loader.start(pkg)
@@ -83,7 +89,27 @@ func (loader *packageLoader) stream(pkgs []*packages.Package, window int, visit 
 			return
 		}
 		visit(pkg)
+		held -= ahead.size(pkg)
 	}
+}
+
+// window limits the packages that hold their syntax and type information at
+// the same time.
+type window struct {
+	packages int
+	bytes    int64 // of source, or 0 for any; one package may be larger
+}
+
+func (ahead window) size(pkg *packages.Package) int64 {
+	size := int64(0)
+	if ahead.bytes > 0 {
+		for _, name := range pkg.CompiledGoFiles {
+			if info, err := os.Stat(name); err == nil {
+				size += info.Size()
+			}
+		}
+	}
+	return size
 }
 
 func (loader *packageLoader) start(pkg *packages.Package) <-chan struct{} {

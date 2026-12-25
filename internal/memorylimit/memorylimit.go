@@ -4,7 +4,9 @@ package memorylimit
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"runtime/debug"
+	"runtime/metrics"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,7 +20,14 @@ const (
 	ModeLow      Mode = "low"
 )
 
-const lowMemoryGCPercent = 25
+// In low mode the garbage collector may let the heap grow by lowMemoryHeadroom
+// before it runs again, within these percentages. A fixed percentage would
+// waste the most memory where a build already needs the most.
+const (
+	lowMemoryHeadroom     = 100 << 20
+	lowMemoryGCPercent    = 25
+	lowMemoryMinGCPercent = 8
+)
 
 // Policy is an operational resource policy. MaxBytes is a soft Go-runtime
 // memory target, not an RSS limit or a hard allocation cap.
@@ -118,6 +127,8 @@ type Controller struct {
 	previousGC     int
 	restoreOnce    sync.Once
 	active         bool
+	mu             sync.Mutex
+	restored       bool
 }
 
 // Apply activates a validated policy. An existing stricter GOMEMLIMIT is
@@ -142,8 +153,33 @@ func Apply(policy Policy) (*Controller, error) {
 	controller.previousGC = debug.SetGCPercent(lowMemoryGCPercent)
 	if controller.previousGC >= 0 && controller.previousGC < lowMemoryGCPercent {
 		debug.SetGCPercent(controller.previousGC)
+	} else {
+		controller.adjustAfterCollection()
 	}
 	return controller, nil
+}
+
+// adjustAfterCollection sets the percentage that fits the live heap after
+// every garbage collection, until the policy is restored. The cleanup of an
+// unreachable object tells when a collection has run.
+func (c *Controller) adjustAfterCollection() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.restored {
+		return
+	}
+	live := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+	metrics.Read(live)
+	if live[0].Value.Kind() != metrics.KindUint64 {
+		return // the fixed percentage stays
+	}
+	debug.SetGCPercent(gcPercent(live[0].Value.Uint64()))
+	marker := new([16]byte)
+	runtime.AddCleanup(marker, (*Controller).adjustAfterCollection, c)
+}
+
+func gcPercent(live uint64) int {
+	return int(min(lowMemoryGCPercent, max(lowMemoryMinGCPercent, 100*lowMemoryHeadroom/max(live, 1))))
 }
 
 // Policy returns the requested policy.
@@ -187,6 +223,9 @@ func (c *Controller) Restore() {
 		return
 	}
 	c.restoreOnce.Do(func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.restored = true
 		debug.SetGCPercent(c.previousGC)
 		debug.SetMemoryLimit(c.previousLimit)
 	})

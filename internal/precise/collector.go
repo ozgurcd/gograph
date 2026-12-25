@@ -52,7 +52,7 @@ func newPackageCollector(g *graph.Graph, fields *fieldUses) *packageCollector {
 // collectProduction checks and collects the production packages, each after
 // the packages it imports. Errors stay with the packages: the caller reports
 // them, and nothing collected is used then.
-func (collector *packageCollector) collectProduction(load *preciseLoad, g *graph.Graph, window int) {
+func (collector *packageCollector) collectProduction(load *preciseLoad, g *graph.Graph, ahead window) {
 	repository := map[string]bool{}
 	for id := range collector.symbols {
 		if path, _, ok := strings.Cut(id, "::"); ok {
@@ -66,7 +66,7 @@ func (collector *packageCollector) collectProduction(load *preciseLoad, g *graph
 	collector.factories = newRouteFactories(g)
 
 	failed := false
-	load.loader.stream(importsFirst(load.production), window, func(pkg *packages.Package) {
+	load.loader.stream(importsFirst(load.production), ahead, func(pkg *packages.Package) {
 		collector.collected[pkg] = true
 		if failed = failed || pkg.IllTyped; !failed {
 			built := collector.ssa.create(pkg)

@@ -47,13 +47,11 @@ type Options struct {
 	Context   context.Context
 }
 
-// window is how many packages may hold their syntax and type information at
-// the same time.
-func (options Options) window() int {
+func (options Options) window() window {
 	if options.LowMemory {
-		return min(4, runtime.GOMAXPROCS(0))
+		return window{packages: runtime.GOMAXPROCS(0), bytes: 1 << 20}
 	}
-	return runtime.GOMAXPROCS(0)
+	return window{packages: runtime.GOMAXPROCS(0)}
 }
 
 // EnrichWithOptions applies precise enrichment transactionally. The selective
@@ -70,8 +68,7 @@ func EnrichWithOptions(absRoot string, g *graph.Graph, config buildctx.Config, o
 		return fmt.Errorf("cannot enrich a nil graph")
 	}
 	enriched := cloneForPreciseEnrichment(g)
-	original := setAsideRecords(g)
-	g.Calls, g.TestEdges = nil, nil
+	original := setCallsAside(g)
 	err := enrichWithConfig(absRoot, &enriched, config, options, original.wait)
 	if err == nil {
 		err = options.Context.Err()
@@ -83,8 +80,8 @@ func EnrichWithOptions(absRoot string, g *graph.Graph, config buildctx.Config, o
 	return nil
 }
 
-// cloneForPreciseEnrichment shares the calls and test edges, which
-// setAsideRecords protects.
+// cloneForPreciseEnrichment shares the calls and test edges, of which
+// setCallsAside keeps a copy.
 func cloneForPreciseEnrichment(g *graph.Graph) graph.Graph {
 	enriched := *g
 	enriched.Symbols = append([]graph.SymbolNode(nil), g.Symbols...)
@@ -140,7 +137,10 @@ func enrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config, op
 	if err := options.Context.Err(); err != nil {
 		return err
 	}
-	testResolution, testResolutionErr := enrichTypedTestCalls(options.Context, analysisRoot, g, config, flags, load, collector, templates, options.window())
+	testResolution, testResolutionErr := enrichTypedTestCalls(options.Context, analysisRoot, g, config, flags, load, collector, templates, options)
+	if errors.Is(testResolutionErr, errRecordsLost) {
+		return testResolutionErr
+	}
 	collector.fields.apply(g)
 	if err := options.Context.Err(); err != nil {
 		return err

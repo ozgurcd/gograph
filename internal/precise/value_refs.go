@@ -276,7 +276,8 @@ func applyValueRefs(g *graph.Graph, verdicts map[valueRef]*valueRefVerdict, impl
 	if len(verdicts) == 0 {
 		return
 	}
-	kept := make([]graph.CallEdge, 0, len(g.Calls))
+	kept := g.Calls[:0]
+	var further []graph.CallEdge
 	open := map[valueRef]bool{}
 	defer func() {
 		maps.DeleteFunc(verdicts, func(key valueRef, _ *valueRefVerdict) bool { return !open[key] })
@@ -329,7 +330,7 @@ func applyValueRefs(g *graph.Graph, verdicts map[valueRef]*valueRefVerdict, impl
 				extra := call
 				extra.CalleeSymbolID = id
 				extra.Precise = true
-				kept = append(kept, extra)
+				further = append(further, extra)
 			}
 			call.CalleeSymbolID = ids[0]
 		case len(verdict.targets) == 1 && !verdict.other:
@@ -340,5 +341,6 @@ func applyValueRefs(g *graph.Graph, verdicts map[valueRef]*valueRefVerdict, impl
 		}
 		kept = append(kept, call)
 	}
-	g.Calls = kept
+	clear(g.Calls[len(kept):])
+	g.Calls = append(kept, further...)
 }
