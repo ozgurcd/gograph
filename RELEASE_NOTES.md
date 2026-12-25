@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v1.7.42 — 2026-12-25
 
 **NEW OPTION, FOR EVERY COMMAND: `--optimize speed|balanced|memory`**
 
