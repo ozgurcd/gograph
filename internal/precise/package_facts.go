@@ -21,11 +21,17 @@ type packageFacts struct {
 	uses       map[graph.VariableUse]bool
 	envs       map[graph.EnvRead]bool
 	namedReads map[string]bool
+	wanted     map[valueRef]bool // the function values among the graph's calls
 	valueRefs  map[valueRef]*valueRefVerdict
 }
 
 func newPackageFacts(g *graph.Graph, files *sourceFiles, symbols map[string]bool) *packageFacts {
-	facts := &packageFacts{files: files, symbols: symbols, valueRefs: map[valueRef]*valueRefVerdict{}}
+	facts := &packageFacts{files: files, symbols: symbols, wanted: map[valueRef]bool{}, valueRefs: map[valueRef]*valueRefVerdict{}}
+	for _, call := range g.Calls {
+		if call.FunctionValue {
+			facts.wanted[valueRef{call.File, call.Line, call.Column, call.CalleeRaw}] = true
+		}
+	}
 	facts.restart(g)
 	return facts
 }
@@ -52,7 +58,7 @@ func (facts *packageFacts) add(pkg *packages.Package) {
 	info := pkg.TypesInfo
 	for _, file := range pkg.Syntax {
 		if rel, selected := files.graphPath(pkg, file); selected {
-			collectValueRefs(pkg.Fset, info, file, rel, symbols, facts.valueRefs)
+			collectValueRefs(pkg.Fset, info, file, rel, symbols, facts.wanted, facts.valueRefs)
 		}
 	}
 	// A summary maps a helper's key parameter to an invocation of a

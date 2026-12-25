@@ -44,11 +44,14 @@ type interfaceValue struct {
 
 // collectValueRefs records, for every function-value candidate the parser
 // extracts from the call arguments and assignment right-hand sides of file,
-// what the expression denotes. The walk mirrors the parser's extraction so
+// what the expression denotes, if it is one of wanted. The walk mirrors the parser's extraction so
 // the keys meet.
-func collectValueRefs(fset *token.FileSet, info *types.Info, file *ast.File, rel string, symbols map[string]bool, verdicts map[valueRef]*valueRefVerdict) {
+func collectValueRefs(fset *token.FileSet, info *types.Info, file *ast.File, rel string, symbols map[string]bool, wanted map[valueRef]bool, verdicts map[valueRef]*valueRefVerdict) {
 	record := func(pos token.Position, expression ast.Expr, name string) {
 		key := valueRef{rel, pos.Line, pos.Column, name}
+		if !wanted[key] {
+			return
+		}
 		verdict := verdicts[key]
 		if verdict == nil {
 			verdict = &valueRefVerdict{}

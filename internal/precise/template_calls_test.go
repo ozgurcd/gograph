@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/tools/go/callgraph/cha"
-
 	"github.com/ozgurcd/gograph/internal/buildctx"
 	"github.com/ozgurcd/gograph/internal/graph"
 )
@@ -39,7 +37,7 @@ func templateCallsOf(t *testing.T, library, tests string, symbols ...graph.Symbo
 		t.Fatal("test packages were not loaded")
 	}
 	prog := collector.ssa.prog
-	facts := collectTemplateCalls(newRepositoryFlow(prog, cha.CallGraph(prog), g, root), load.production, g)
+	facts := collectTemplateCalls(newRepositoryFlow(prog, newCallGraph(prog), g, root), load.production, g)
 	load.loader.check(load.all)
 	reader := facts.testReader(load.all, g, root)
 	for _, pkg := range load.all {

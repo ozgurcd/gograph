@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strings"
 
-	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ozgurcd/gograph/internal/graph"
@@ -17,7 +16,7 @@ import (
 // passed between them, and the declarations holding them.
 type repositoryFlow struct {
 	prog      *ssa.Program
-	cg        *callgraph.Graph
+	cg        *callGraph
 	root      string
 	functions []*ssa.Function
 	symbols   map[string]bool               // graph symbol IDs
@@ -25,7 +24,7 @@ type repositoryFlow struct {
 	values    *valueFlowIndex
 }
 
-func newRepositoryFlow(prog *ssa.Program, cg *callgraph.Graph, g *graph.Graph, root string) *repositoryFlow {
+func newRepositoryFlow(prog *ssa.Program, cg *callGraph, g *graph.Graph, root string) *repositoryFlow {
 	flow := &repositoryFlow{
 		prog: prog, cg: cg, root: root, functions: repositoryFunctions(prog, root),
 		symbols: make(map[string]bool, len(g.Symbols)), variables: map[string][]graph.SymbolNode{},
@@ -36,16 +35,13 @@ func newRepositoryFlow(prog *ssa.Program, cg *callgraph.Graph, g *graph.Graph, r
 			flow.variables[symbol.File] = append(flow.variables[symbol.File], symbol)
 		}
 	}
-	if cg == nil {
-		return flow
-	}
 	known := make(map[*ssa.Function]bool, len(flow.functions))
 	for _, fn := range flow.functions {
 		known[fn] = true
 	}
 	var others []*ssa.Function
-	for fn := range cg.Nodes {
-		if fn != nil && !known[fn] && len(fn.Blocks) > 0 {
+	for fn := range cg.functions {
+		if !known[fn] && len(fn.Blocks) > 0 {
 			others = append(others, fn)
 		}
 	}

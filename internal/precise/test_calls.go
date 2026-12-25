@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"go/types"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -129,7 +130,8 @@ type testCalls struct {
 	interfaces *interfaceCallTargets
 	methods    *interfaceMethods
 	seen       map[string]bool // test files
-	resolved   map[testCallSite]map[string]graph.CallResolution
+	ids        map[string]string
+	resolved   map[testCallSite][]typedTestTarget
 	pending    []pendingTestCall
 }
 
@@ -146,7 +148,7 @@ type pendingTestCall struct {
 func newTestCalls(g *graph.Graph, collector *packageCollector, root string, loaded []*packages.Package) *testCalls {
 	calls := &testCalls{
 		root: root, symbols: collector.symbols, names: map[string]bool{}, interfaces: newInterfaceCallTargets(loaded, g),
-		methods: newInterfaceMethods(g), seen: map[string]bool{}, resolved: map[testCallSite]map[string]graph.CallResolution{},
+		methods: newInterfaceMethods(g), seen: map[string]bool{}, ids: map[string]string{}, resolved: map[testCallSite][]typedTestTarget{},
 	}
 	for _, symbol := range g.Symbols {
 		if symbol.Kind == graph.KindFunction || symbol.Kind == graph.KindMethod {
@@ -169,15 +171,27 @@ func (calls *testCalls) add(pkg *packages.Package) {
 }
 
 func (calls *testCalls) resolve(site testCallSite, targets []typedTestTarget) {
-	if len(targets) > 0 && calls.resolved[site] == nil {
-		calls.resolved[site] = make(map[string]graph.CallResolution)
+	if len(targets) == 0 {
+		return
+	}
+	resolved := calls.resolved[site]
+	if resolved == nil {
+		resolved = make([]typedTestTarget, 0, len(targets))
 	}
 	for _, target := range targets {
-		current := calls.resolved[site][target.id]
-		if current == "" || current == graph.CallResolutionCHA && target.resolution == graph.CallResolutionStatic {
-			calls.resolved[site][target.id] = target.resolution
+		known := slices.IndexFunc(resolved, func(other typedTestTarget) bool { return other.id == target.id })
+		if known < 0 {
+			if id, ok := calls.ids[target.id]; ok {
+				target.id = id // one copy of the text for all calls
+			} else {
+				calls.ids[target.id] = target.id
+			}
+			resolved = append(resolved, target)
+		} else if target.resolution == graph.CallResolutionStatic {
+			resolved[known].resolution = target.resolution
 		}
 	}
+	calls.resolved[site] = resolved
 }
 
 func (calls *testCalls) apply(g *graph.Graph, generics *genericCalls) {
@@ -598,7 +612,7 @@ func mergeTypedTestTargets(existing, added []typedTestTarget) []typedTestTarget 
 	return result
 }
 
-func applyTypedTestTargets(g *graph.Graph, resolved map[testCallSite]map[string]graph.CallResolution) {
+func applyTypedTestTargets(g *graph.Graph, resolved map[testCallSite][]typedTestTarget) {
 	var testEdges []graph.TestEdge
 	for _, edge := range g.TestEdges {
 		targets := sortedTestSiteTargets(resolved[testCallSite{file: filepath.Clean(edge.File), line: edge.Line, column: edge.Column}])
@@ -640,11 +654,8 @@ func applyTypedTestTargets(g *graph.Graph, resolved map[testCallSite]map[string]
 	g.Calls = calls
 }
 
-func sortedTestSiteTargets(targets map[string]graph.CallResolution) []typedTestTarget {
-	result := make([]typedTestTarget, 0, len(targets))
-	for id, resolution := range targets {
-		result = append(result, typedTestTarget{id: id, resolution: resolution})
-	}
+func sortedTestSiteTargets(targets []typedTestTarget) []typedTestTarget {
+	result := slices.Clone(targets)
 	sort.Slice(result, func(i, j int) bool { return result[i].id < result[j].id })
 	return result
 }

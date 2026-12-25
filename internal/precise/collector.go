@@ -119,9 +119,11 @@ func importsFirst(pkgs []*packages.Package) []*packages.Package {
 	return ordered
 }
 
-// releasePackage keeps the types of pkg, its errors and its file names.
+// releasePackage keeps the declared types of pkg, its errors and its file
+// names.
 func releasePackage(pkg *packages.Package) {
 	pkg.Syntax, pkg.TypesInfo = nil, nil
+	releaseLocalScopes(pkg.Types)
 }
 
 // together runs independent steps concurrently and waits for all of them.
@@ -202,21 +204,51 @@ func (builder *ssaBuilder) stub(pkg *packages.Package) {
 }
 
 // release frees the type information and the function bodies that the SSA
-// functions of a built package still refer to. Generic functions need both:
-// they are built again for every new set of type arguments.
+// functions of a built package still refer to. A generic function needs both:
+// it is built again for every new set of type arguments.
 func (builder *ssaBuilder) release(pkg *packages.Package, keepBodies bool) {
-	if declaresGenerics(pkg.Types) {
-		return
+	info := pkg.TypesInfo
+	needed := types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{},
+		Implicits: map[ast.Node]types.Object{}, Instances: map[*ast.Ident]types.Instance{},
+		Selections: map[*ast.SelectorExpr]*types.Selection{}, FileVersions: info.FileVersions,
 	}
-	*pkg.TypesInfo = types.Info{}
-	if keepBodies {
-		return
+	keep := func(node ast.Node) bool {
+		if object := info.Implicits[node]; object != nil {
+			needed.Implicits[node] = object
+		}
+		if expression, ok := node.(ast.Expr); ok {
+			if value, ok := info.Types[expression]; ok {
+				needed.Types[expression] = value
+			}
+		}
+		switch node := node.(type) {
+		case *ast.Ident:
+			if object, ok := info.Defs[node]; ok {
+				needed.Defs[node] = object
+			}
+			if object, ok := info.Uses[node]; ok {
+				needed.Uses[node] = object
+			}
+			if instance, ok := info.Instances[node]; ok {
+				needed.Instances[node] = instance
+			}
+		case *ast.SelectorExpr:
+			if selection, ok := info.Selections[node]; ok {
+				needed.Selections[node] = selection
+			}
+		}
+		return true
 	}
 	var bodies []**ast.BlockStmt
 	for _, file := range pkg.Syntax {
 		ast.Inspect(file, func(node ast.Node) bool {
 			switch function := node.(type) {
 			case *ast.FuncDecl:
+				if isGeneric(info.Defs[function.Name]) {
+					ast.Inspect(function, keep)
+					return false
+				}
 				bodies = append(bodies, &function.Body)
 			case *ast.FuncLit:
 				bodies = append(bodies, &function.Body)
@@ -224,24 +256,21 @@ func (builder *ssaBuilder) release(pkg *packages.Package, keepBodies bool) {
 			return true
 		})
 	}
+	*info = needed
+	if keepBodies {
+		return
+	}
 	for _, body := range bodies {
 		*body = nil
 	}
 }
 
-func declaresGenerics(pkg *types.Package) bool {
-	scope := pkg.Scope()
-	for _, name := range scope.Names() {
-		switch object := scope.Lookup(name).(type) {
-		case *types.Func:
-			if object.Type().(*types.Signature).TypeParams().Len() > 0 {
-				return true
-			}
-		case *types.TypeName:
-			if named, ok := object.Type().(*types.Named); ok && named.TypeParams().Len() > 0 {
-				return true
-			}
-		}
+// isGeneric reports whether function has type parameters, of its own or of
+// its receiver.
+func isGeneric(function types.Object) bool {
+	if function == nil {
+		return false
 	}
-	return false
+	signature, ok := function.Type().(*types.Signature)
+	return ok && signature.TypeParams().Len()+signature.RecvTypeParams().Len() > 0
 }
