@@ -45,6 +45,9 @@ func EnrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config) er
 type Options struct {
 	LowMemory bool
 	Context   context.Context
+
+	// original holds the calls and test edges as the parser recorded them.
+	original *calledRecords
 }
 
 func (options Options) window() window {
@@ -68,13 +71,13 @@ func EnrichWithOptions(absRoot string, g *graph.Graph, config buildctx.Config, o
 		return fmt.Errorf("cannot enrich a nil graph")
 	}
 	enriched := cloneForPreciseEnrichment(g)
-	original := setCallsAside(g)
-	err := enrichWithConfig(absRoot, &enriched, config, options, original.wait)
+	options.original = setCallsAside(g)
+	err := enrichWithConfig(absRoot, &enriched, config, options)
 	if err == nil {
 		err = options.Context.Err()
 	}
 	if err != nil {
-		return errors.Join(err, original.restore(g))
+		return errors.Join(err, options.original.restore(g))
 	}
 	*g = enriched
 	return nil
@@ -99,8 +102,7 @@ func cloneForPreciseEnrichment(g *graph.Graph) graph.Graph {
 	return enriched
 }
 
-// enrichWithConfig changes the records of g only after ready returns.
-func enrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config, options Options, ready func() error) error {
+func enrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config, options Options) error {
 	analysisRoot := preciseAnalysisRoot(absRoot, config)
 	links, err := scanner.ExcludedDirectoryLinks(absRoot, config.ExcludeDirs())
 	if err != nil {
@@ -116,9 +118,6 @@ func enrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config, op
 	}
 	load, collector, err := loadPrecisePackages(options, analysisRoot, g, config, flags)
 	if err != nil {
-		return err
-	}
-	if err := ready(); err != nil {
 		return err
 	}
 	templates, err := enrichProductionWithConfig(options.Context, absRoot, analysisRoot, g, load.production, collector, links)
@@ -207,12 +206,22 @@ func listPrecisePackages(ctx context.Context, analysisRoot string, g *graph.Grap
 // share their imports and types; the caller has them checked once it no longer
 // needs the production analysis.
 func loadPrecisePackages(options Options, analysisRoot string, g *graph.Graph, config buildctx.Config, flags []string) (*preciseLoad, *packageCollector, error) {
+	values := functionValues(g)
 	attempt := func(tests bool) (*preciseLoad, *packageCollector, error) {
 		load, err := listPrecisePackages(options.Context, analysisRoot, g, config, flags, tests)
 		if err != nil {
 			return nil, nil, fmt.Errorf("packages.Load failed: %w", err)
 		}
-		collector := newPackageCollector(g, &fieldUses{})
+		// Nothing may change g.Calls before they are copied.
+		if options.original != nil {
+			if err := options.original.wait(); err != nil {
+				return nil, nil, err
+			}
+			if options.LowMemory {
+				dropTestCalls(g)
+			}
+		}
+		collector := newPackageCollector(g, &fieldUses{}, values)
 		collector.collectProduction(load, g, options.window())
 		if err := options.Context.Err(); err != nil {
 			return nil, nil, err

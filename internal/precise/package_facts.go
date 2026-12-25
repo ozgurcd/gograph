@@ -25,13 +25,19 @@ type packageFacts struct {
 	valueRefs  map[valueRef]*valueRefVerdict
 }
 
-func newPackageFacts(g *graph.Graph, files *sourceFiles, symbols map[string]bool) *packageFacts {
-	facts := &packageFacts{files: files, symbols: symbols, wanted: map[valueRef]bool{}, valueRefs: map[valueRef]*valueRefVerdict{}}
+// functionValues lists the function values among the calls of g.
+func functionValues(g *graph.Graph) map[valueRef]bool {
+	values := map[valueRef]bool{}
 	for _, call := range g.Calls {
 		if call.FunctionValue {
-			facts.wanted[valueRef{call.File, call.Line, call.Column, call.CalleeRaw}] = true
+			values[valueRef{call.File, call.Line, call.Column, call.CalleeRaw}] = true
 		}
 	}
+	return values
+}
+
+func newPackageFacts(g *graph.Graph, files *sourceFiles, symbols map[string]bool, values map[valueRef]bool) *packageFacts {
+	facts := &packageFacts{files: files, symbols: symbols, wanted: values, valueRefs: map[valueRef]*valueRefVerdict{}}
 	facts.restart(g)
 	return facts
 }

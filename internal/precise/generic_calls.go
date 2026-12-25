@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/types"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
@@ -42,7 +43,8 @@ type genericCalls struct {
 	// may be missing.
 	complete bool
 
-	sites    map[testCallSite]*genericSite // in production code
+	sites    map[testCallSite]*genericSite                   // in production code
+	declared map[string]map[declaredInterface][]*genericSite // sites by the import path that declares the interface
 	reports  []genericReport
 	external []genericReport
 }
@@ -125,6 +127,7 @@ func newGenericCalls(g *graph.Graph, files *sourceFiles, symbols map[string]bool
 		genericMethods: map[string]bool{}, parameters: map[*types.TypeParam]typeParameter{}, arguments: map[string]*argumentLists{},
 		open: map[string][]instantiation{}, receivers: map[string][]types.Type{}, received: &argumentLists{},
 		resolved: map[types.Type]map[string]callTargets{}, held: map[types.Type][]types.Type{}, sites: map[testCallSite]*genericSite{},
+		declared: map[string]map[declaredInterface][]*genericSite{},
 	}
 	for _, symbol := range g.Symbols {
 		if symbol.Kind == graph.KindMethod {
@@ -142,6 +145,9 @@ func (calls *genericCalls) add(pkg *packages.Package) {
 	}
 	calls.declarations(pkg)
 	calls.instantiations(pkg)
+	if pkg.PkgPath == pkg.ForTest {
+		calls.variant(pkg.Types)
+	}
 	for _, file := range pkg.Syntax {
 		if rel, selected := calls.files.graphPath(pkg, file); selected {
 			for _, declaration := range file.Decls {
@@ -610,13 +616,67 @@ func (calls *genericCalls) declaration(pkg *packages.Package, declaration ast.De
 		}
 		site := sites[key]
 		if site == nil {
-			sites[key] = &found
-			return true
+			site = &found
+			sites[key] = site
+		} else {
+			// The package and its test variant hold the same file.
+			for _, call := range found.calls {
+				if !slices.Contains(site.calls, call) {
+					site.calls = append(site.calls, call)
+				}
+			}
 		}
-		// The package and its test variant hold the same file.
-		site.calls = append(site.calls, found.calls...)
+		if pkg.ForTest == "" && found.dynamic {
+			if name := declaredHere(found.calls[0].receiver, pkg.Types); name != "" {
+				declared := calls.declared[pkg.PkgPath]
+				if declared == nil {
+					declared = map[declaredInterface][]*genericSite{}
+					calls.declared[pkg.PkgPath] = declared
+				}
+				at := declaredInterface{name, found.calls[0].method}
+				declared[at] = append(declared[at], site)
+			}
+		}
 		return true
 	})
+}
+
+// declaredInterface is a method called on an interface type that a package
+// declares under name.
+type declaredInterface struct {
+	name   string
+	method *types.Func
+}
+
+// declaredHere is the name of a type without type arguments that pkg
+// declares, or "".
+func declaredHere(value types.Type, pkg *types.Package) string {
+	named, ok := value.(*types.Named)
+	if !ok || named.TypeArgs().Len() > 0 || named.TypeParams().Len() > 0 || named.Obj().Parent() != pkg.Scope() {
+		return ""
+	}
+	return named.Obj().Name()
+}
+
+// variant adds to the interface calls of a package the same calls on the
+// types of its test variant pkg, which tests may implement.
+func (calls *genericCalls) variant(pkg *types.Package) {
+	for declared, sites := range calls.declared[pkg.Path()] {
+		object, ok := pkg.Scope().Lookup(declared.name).(*types.TypeName)
+		if !ok {
+			continue
+		}
+		selected, _, _ := types.LookupFieldOrMethod(object.Type(), false, pkg, declared.method.Name())
+		method, ok := selected.(*types.Func)
+		if !ok {
+			continue
+		}
+		for _, site := range sites {
+			if call := (methodCall{object.Type(), method}); !slices.Contains(site.calls, call) {
+				site.calls = append(site.calls, call)
+			}
+		}
+	}
 }
 
 // fitting lists the repository methods that may be the unknown target of a

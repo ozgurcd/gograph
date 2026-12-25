@@ -15,9 +15,10 @@ import (
 // types of its own. Type-checking all their functions again takes about as
 // long as checking the tests, and only these need it:
 //
-//   - A call of a repository method through an interface that uses types of the
-//     package: a test may declare a type that implements the variant's
-//     interface. Other interfaces are the same for the package and its variant.
+//   - A call of a repository method through an unnamed or generic interface
+//     that uses types of the package: a test may declare a type that
+//     implements the variant's interface. genericCalls.variant finds that of a
+//     declared interface by name, and those of other packages are the same.
 //   - Generic code, and instantiations that use types of the package.
 //   - A function value among the graph's calls, for the same reasons.
 //   - A function that reads the environment for its callers, which the calls
@@ -94,11 +95,11 @@ func (settled *settledBodies) settles(pkg *packages.Package, function *ast.FuncD
 			if used, ok := info.Uses[node].(*types.Func); ok && used.Pkg() != nil && used.Pkg().Path() == "os" && used.Name() == "Getenv" {
 				result = false
 			}
-		case *ast.SelectorExpr:
-			if receiver, method := dynamicReceiver(info, node); receiver != nil && own(receiver) && settled.generics.mayReach(receiver, method) {
+		case *ast.CallExpr:
+			receiver, method := dynamicReceiver(info, node.Fun)
+			if receiver != nil && own(receiver) && declaredHere(receiver, pkg.Types) == "" && settled.generics.mayReach(receiver, method) {
 				result = false
 			}
-		case *ast.CallExpr:
 			required, _ := settled.generics.outsideGeneric(info, node)
 			for _, call := range required {
 				result = result && !own(call.receiver)

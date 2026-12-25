@@ -3,7 +3,6 @@ package precise
 import (
 	"go/types"
 	"path/filepath"
-	"strings"
 
 	"golang.org/x/tools/go/ssa"
 	"golang.org/x/tools/go/ssa/ssautil"
@@ -111,7 +110,7 @@ func (sites *callSites) add(calls []graph.CallEdge, index int) {
 	for len(sites.previous) <= index {
 		sites.previous = append(sites.previous, -1)
 	}
-	if call.FunctionValue || call.File == "" || strings.HasSuffix(call.File, "_test.go") {
+	if call.FunctionValue || call.File == "" || inTestFile(call) {
 		return
 	}
 	site := callSite{filepath.ToSlash(call.File), call.Line, call.Column}

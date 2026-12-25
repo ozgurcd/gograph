@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"strings"
 
 	"github.com/ozgurcd/gograph/internal/graph"
 )
@@ -85,23 +86,50 @@ func (copied *setAside[T]) all() ([]T, error) {
 type calledRecords struct {
 	calls     *setAside[graph.CallEdge]
 	testEdges *setAside[graph.TestEdge]
+	testCalls int // number of the calls in test files
 }
 
 // setCallsAside moves the calls and test edges out of g. Other graphs that
 // share them must not change them until wait returns.
-func setCallsAside(g *graph.Graph) calledRecords {
-	records := calledRecords{setAsideRecords(g.Calls), setAsideRecords(g.TestEdges)}
+func setCallsAside(g *graph.Graph) *calledRecords {
+	records := &calledRecords{calls: setAsideRecords(g.Calls), testEdges: setAsideRecords(g.TestEdges)}
+	for index := range g.Calls {
+		if inTestFile(&g.Calls[index]) {
+			records.testCalls++
+		}
+	}
 	g.Calls, g.TestEdges = nil, nil
 	return records
 }
 
-func (records calledRecords) wait() error {
+func (records *calledRecords) wait() error {
 	return errors.Join(records.calls.wait(), records.testEdges.wait())
 }
 
-func (records calledRecords) restore(g *graph.Graph) error {
+func (records *calledRecords) restore(g *graph.Graph) error {
 	calls, callsErr := records.calls.all()
 	testEdges, testsErr := records.testEdges.all()
 	g.Calls, g.TestEdges = calls, testEdges
 	return errors.Join(callsErr, testsErr)
+}
+
+func inTestFile(call *graph.CallEdge) bool {
+	return strings.HasSuffix(call.File, "_test.go")
+}
+
+// dropTestCalls leaves only the calls in production files in g.
+func dropTestCalls(g *graph.Graph) {
+	count := 0
+	for index := range g.Calls {
+		if !inTestFile(&g.Calls[index]) {
+			count++
+		}
+	}
+	calls := make([]graph.CallEdge, 0, count)
+	for index := range g.Calls {
+		if !inTestFile(&g.Calls[index]) {
+			calls = append(calls, g.Calls[index])
+		}
+	}
+	g.Calls, g.TestEdges = calls, nil
 }

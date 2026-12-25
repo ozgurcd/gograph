@@ -51,7 +51,7 @@ func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, c
 			return graph.TestCallResolutionPartial, fmt.Errorf("load test packages: %w", err)
 		}
 		// These packages have types of their own.
-		collector = newPackageCollector(g, collector.fields)
+		collector = newPackageCollector(g, collector.fields, collector.facts.wanted)
 	} else {
 		load.loader.settled = collector.settled
 	}
@@ -63,11 +63,11 @@ func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, c
 	var problems []string
 	problemSeen := make(map[string]struct{})
 	wellTyped := true
-	var aside *calledRecords
+	var production *setAside[graph.CallEdge]
 	if options.LowMemory {
-		// Nothing needs these records before all packages are collected.
-		records := setCallsAside(g)
-		aside = &records
+		// Nothing needs the calls before all packages are collected.
+		production = setAsideRecords(g.Calls)
+		g.Calls = nil
 	}
 	load.loader.stream(importsFirst(collector.uncollected(loaded)), options.window(), func(pkg *packages.Package) {
 		for _, pkgErr := range pkg.Errors {
@@ -105,7 +105,7 @@ func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, c
 	}
 	seenTests := calls.seen
 	collector.generics.instantiateAll(wellTyped)
-	if err := calls.apply(g, aside, collector.generics); err != nil {
+	if err := calls.apply(g, production, options.original, collector.generics); err != nil {
 		return graph.TestCallResolutionPartial, fmt.Errorf("%w: %w", errRecordsLost, err)
 	}
 	calls.resolved, calls.pending = nil, nil
@@ -210,9 +210,9 @@ func (calls *testCalls) resolve(site testCallSite, targets []typedTestTarget) {
 // errRecordsLost means that the graph is incomplete.
 var errRecordsLost = errors.New("the calls of the graph cannot be restored")
 
-// apply stores the targets in g, whose calls and test edges are aside if that
-// is set.
-func (calls *testCalls) apply(g *graph.Graph, aside *calledRecords, generics *genericCalls) error {
+// apply stores the targets in g. If production is set, it holds the calls of
+// the production files, and original the test edges and the other calls.
+func (calls *testCalls) apply(g *graph.Graph, production *setAside[graph.CallEdge], original *calledRecords, generics *genericCalls) error {
 	for _, call := range calls.pending {
 		targets := call.targets
 		if len(targets) == 0 && call.iface != nil {
@@ -225,17 +225,24 @@ func (calls *testCalls) apply(g *graph.Graph, aside *calledRecords, generics *ge
 		further += len(targets) - 1
 	}
 	testEdges, recorded := g.TestEdges, g.Calls
-	if aside == nil {
+	if production == nil {
 		g.TestEdges = make([]graph.TestEdge, 0, len(testEdges)+further)
 		g.Calls = make([]graph.CallEdge, 0, len(recorded)+further)
 		applyTypedTestTargets(g, slices.Values(testEdges), slices.Values(recorded), calls.resolved)
 		return nil
 	}
-	g.TestEdges = make([]graph.TestEdge, 0, aside.testEdges.count+further)
-	g.Calls = make([]graph.CallEdge, 0, aside.calls.count+further)
-	var testsErr, callsErr error
-	applyTypedTestTargets(g, aside.testEdges.each(&testsErr), aside.calls.each(&callsErr), calls.resolved)
-	return errors.Join(testsErr, callsErr)
+	g.TestEdges = make([]graph.TestEdge, 0, original.testEdges.count+further)
+	g.Calls = make([]graph.CallEdge, 0, production.count+original.testCalls+further)
+	var edgesErr, productionErr, testsErr error
+	applyTypedTestTargets(g, original.testEdges.each(&edgesErr), production.each(&productionErr), calls.resolved)
+	applyTypedTestTargets(g, slices.Values([]graph.TestEdge(nil)), func(yield func(graph.CallEdge) bool) {
+		for call := range original.calls.each(&testsErr) {
+			if inTestFile(&call) && !yield(call) {
+				return
+			}
+		}
+	}, calls.resolved)
+	return errors.Join(edgesErr, productionErr, testsErr)
 }
 
 func repositoryTestPath(root, path string) (string, bool) {
@@ -666,7 +673,7 @@ func applyTypedTestTargets(g *graph.Graph, testEdges iter.Seq[graph.TestEdge], c
 		var targets []typedTestTarget
 		// A function value passed to a call shares the call's position, but
 		// the call's target is not the value's: applyValueRefs resolves it.
-		if !call.Synthetic && !call.FunctionValue && strings.HasSuffix(filepath.ToSlash(call.File), "_test.go") {
+		if !call.Synthetic && !call.FunctionValue && inTestFile(&call) {
 			targets = sortedTestSiteTargets(resolved[testCallSite{file: filepath.Clean(call.File), line: call.Line, column: call.Column}])
 		}
 		if len(targets) == 0 {

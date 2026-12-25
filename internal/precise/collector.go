@@ -37,7 +37,7 @@ type packageCollector struct {
 	settled    *settledBodies
 }
 
-func newPackageCollector(g *graph.Graph, fields *fieldUses) *packageCollector {
+func newPackageCollector(g *graph.Graph, fields *fieldUses, values map[valueRef]bool) *packageCollector {
 	collector := &packageCollector{
 		files: newSourceFiles(g), symbols: make(map[string]bool, len(g.Symbols)), collected: map[*packages.Package]bool{}, fields: fields,
 	}
@@ -45,7 +45,7 @@ func newPackageCollector(g *graph.Graph, fields *fieldUses) *packageCollector {
 		collector.symbols[symbol.ID] = true
 	}
 	fields.files = collector.files
-	collector.facts = newPackageFacts(g, collector.files, collector.symbols)
+	collector.facts = newPackageFacts(g, collector.files, collector.symbols, values)
 	collector.generics = newGenericCalls(g, collector.files, collector.symbols)
 	return collector
 }
