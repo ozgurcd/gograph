@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v1.7.41 — 2026-12-25
 
 **Methods passed as values**
 
