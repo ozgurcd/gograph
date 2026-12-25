@@ -30,7 +30,8 @@ type packageLoader struct {
 	ctx      context.Context
 	fset     *token.FileSet
 	selected map[*packages.Package]bool
-	running  chan struct{} // holds one entry for every package being checked
+	settled  *settledBodies // function bodies to leave out, if any
+	running  chan struct{}  // holds one entry for every package being checked
 	mu       sync.Mutex
 	checked  map[*packages.Package]chan struct{} // closed when checked
 }
@@ -150,11 +151,26 @@ func (loader *packageLoader) checkPackage(pkg *packages.Package) {
 	}
 	selected := loader.selected[pkg]
 	files := loader.parse(pkg)
+	skipped := map[string]bool{}
+	if selected && loader.settled != nil {
+		for _, file := range files {
+			if loader.settled.skip(loader.fset, file) {
+				skipped[loader.fset.File(file.Pos()).Name()] = true
+			}
+		}
+	}
+	ignored := false
 	config := &types.Config{
 		Importer:         packageImporter(pkg.Imports),
 		IgnoreFuncBodies: !selected,
-		Error:            func(err error) { addPackageError(pkg, err) },
-		Sizes:            pkg.TypesSizes,
+		Error: func(err error) {
+			if causedBySkipping(err, skipped) {
+				ignored = true
+				return
+			}
+			addPackageError(pkg, err)
+		},
+		Sizes: pkg.TypesSizes,
 	}
 	if pkg.Module != nil && pkg.Module.GoVersion != "" {
 		config.GoVersion = "go" + pkg.Module.GoVersion
@@ -173,7 +189,7 @@ func (loader *packageLoader) checkPackage(pkg *packages.Package) {
 		pkg.Syntax, pkg.TypesInfo = files, info
 	}
 	err := types.NewChecker(config, loader.fset, pkg.Types, info).Files(files)
-	if err != nil && len(pkg.Errors) == 0 {
+	if err != nil && len(pkg.Errors) == 0 && !ignored {
 		addPackageError(pkg, err)
 	}
 	pkg.IllTyped = len(pkg.Errors) > 0

@@ -444,6 +444,12 @@ func (calls *genericCalls) lookup(receiver types.Type, method *types.Func, found
 	}
 }
 
+// mayReach reports whether a call of method through receiver, as
+// dynamicReceiver returns them, can depend on the types of the repository.
+func (calls *genericCalls) mayReach(receiver types.Type, method *types.Func) bool {
+	return len(calls.methods[method.Name()]) > 0 || len(freeParameters(receiver)) > 0
+}
+
 // dynamicReceiver is the type parameter or interface that a selector takes
 // its method from, or nil when the method is declared on a concrete type.
 func dynamicReceiver(info *types.Info, expression ast.Expr) (types.Type, *types.Func) {
@@ -586,6 +592,9 @@ func (calls *genericCalls) declaration(pkg *packages.Package, declaration ast.De
 		key := testCallSite{file: rel, line: position.Line, column: position.Column}
 		found := genericSite{known: true}
 		if receiver, method := dynamicReceiver(info, call.Fun); receiver != nil {
+			if !calls.mayReach(receiver, method) {
+				return true
+			}
 			found.dynamic, found.dependent = true, len(freeParameters(receiver)) > 0
 			found.calls = []methodCall{{receiver, method}}
 		} else if !generic {

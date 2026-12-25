@@ -34,6 +34,7 @@ type packageCollector struct {
 	mutations  *mutationTypes
 	receivers  *routeReceivers
 	factories  *routeFactories
+	settled    *settledBodies
 }
 
 func newPackageCollector(g *graph.Graph, fields *fieldUses) *packageCollector {
@@ -64,6 +65,7 @@ func (collector *packageCollector) collectProduction(load *preciseLoad, g *graph
 	collector.mutations = &mutationTypes{relative: relativeSourcePaths(g.Root), names: map[mutationSite]string{}}
 	collector.receivers = newRouteReceivers(g)
 	collector.factories = newRouteFactories(g)
+	collector.settled = newSettledBodies(collector.facts, collector.generics)
 
 	failed := false
 	load.loader.stream(importsFirst(load.production), ahead, func(pkg *packages.Package) {
@@ -74,6 +76,7 @@ func (collector *packageCollector) collectProduction(load *preciseLoad, g *graph
 				built.Build,
 				func() { collector.facts.add(pkg) },
 				func() { collector.unfollowed.add(pkg) },
+				func() { collector.settled.add(pkg, collector.files) },
 				func() { collector.generics.add(pkg) },
 				func() {
 					collector.fields.add(pkg)

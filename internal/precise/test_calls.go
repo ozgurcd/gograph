@@ -52,6 +52,8 @@ func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, c
 		}
 		// These packages have types of their own.
 		collector = newPackageCollector(g, collector.fields)
+	} else {
+		load.loader.settled = collector.settled
 	}
 	loaded := load.all
 
