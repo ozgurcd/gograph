@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -380,14 +381,14 @@ func loadFlowConfig(g *graph.Graph, requestedPath string) (FlowConfig, error) {
 type flowPath struct {
 	step   *FlowStep // shared by every path through the same fact
 	prev   *flowPath
-	length int
+	length int32
 }
 
 func (p *flowPath) len() int {
 	if p == nil {
 		return 0
 	}
-	return p.length
+	return int(p.length)
 }
 
 func (p *flowPath) steps() []FlowStep {
@@ -405,7 +406,7 @@ func appendFlowPath(path *flowPath, step *FlowStep) *flowPath {
 			return path
 		}
 	}
-	return &flowPath{step: step, prev: path, length: path.len() + 1}
+	return &flowPath{step: step, prev: path, length: int32(path.len() + 1)}
 }
 
 // compareFlowPaths orders equal-length paths deterministically, oldest step
@@ -436,20 +437,21 @@ func compareFlowPaths(left, right *flowPath) int {
 
 // flowTraceKey identifies one tainted value context: its source, the sink
 // kinds it was sanitized for, and its (interned) call-site stack.
+// Large projects have tens of millions of traces, so it is kept small.
 type flowTraceKey struct {
-	source    int
-	sanitized int
-	stack     int
+	source    int32
+	sanitized int32
+	stack     int32
 }
 
 type flowTrace struct {
 	key flowTraceKey
-	// path is the shortest known path for this key.
-	path *flowPath
 	// low marks paths crossing an unresolved call or an unmatched return.
 	low bool
 	// truncated marks a call stack whose oldest frames were dropped.
 	truncated bool
+	// path is the shortest known path for this key.
+	path *flowPath
 }
 
 // betterFlowTrace is a strict order: confident before low, complete stack
@@ -484,29 +486,84 @@ func newFlowState() *flowState {
 // flowValue holds the best trace per key of one value. A value is read far
 // more often than it changes, so its sorted form is kept until it does.
 type flowValue struct {
-	best   map[flowTraceKey]flowTrace
 	sorted []flowTrace
+	last   int // where best ended its last search of sorted
+	// changed holds the traces that are better than, or missing in, sorted.
+	changed map[flowTraceKey]flowTrace
+}
+
+// maxChangedTraces is the number of changes a value may hold before they join
+// its sorted form, which takes a fraction of the space.
+const maxChangedTraces = 1024
+
+func (v *flowValue) best(key flowTraceKey) (flowTrace, bool) {
+	if trace, ok := v.changed[key]; ok {
+		return trace, true
+	}
+	// Traces arrive nearly in order, so the search starts where the last one
+	// ended and widens from there.
+	low, high := 0, len(v.sorted)
+	if last := min(v.last, high); last < high && compareFlowKeys(v.sorted[last].key, key) <= 0 {
+		low = last
+		for step := 1; low+step < high; step *= 2 {
+			if compareFlowKeys(v.sorted[low+step].key, key) > 0 {
+				high = low + step
+				break
+			}
+			low += step
+		}
+	} else {
+		high = last
+	}
+	for low < high {
+		middle := int(uint(low+high) >> 1)
+		if compareFlowKeys(v.sorted[middle].key, key) < 0 {
+			low = middle + 1
+		} else {
+			high = middle
+		}
+	}
+	v.last = low
+	if low == len(v.sorted) || v.sorted[low].key != key {
+		return flowTrace{}, false
+	}
+	return v.sorted[low], true
+}
+
+func (v *flowValue) set(trace flowTrace) {
+	if v.changed == nil {
+		v.changed = make(map[flowTraceKey]flowTrace)
+	}
+	v.changed[trace.key] = trace
+	if len(v.changed) > max(maxChangedTraces, len(v.sorted)/4) {
+		v.traces()
+	}
 }
 
 // traces returns the value's traces in key order. Callers must not modify the
 // slice; a later change builds a new one, so a caller may keep iterating.
 func (v *flowValue) traces() []flowTrace {
-	if v.sorted == nil {
-		v.sorted = make([]flowTrace, 0, len(v.best))
-		for _, trace := range v.best {
-			v.sorted = append(v.sorted, trace)
+	if len(v.changed) > 0 {
+		changed := make([]flowTrace, 0, len(v.changed))
+		for _, trace := range v.changed {
+			changed = append(changed, trace)
 		}
-		slices.SortFunc(v.sorted, compareFlowTraceKeys)
+		slices.SortFunc(changed, compareFlowTraceKeys)
+		v.sorted, v.changed = mergeFlowTraces([][]flowTrace{v.sorted, changed}), nil
 	}
 	return v.sorted
 }
 
-func compareFlowTraceKeys(left, right flowTrace) int {
-	return cmp.Or(
-		cmp.Compare(left.key.source, right.key.source),
-		cmp.Compare(left.key.sanitized, right.key.sanitized),
-		cmp.Compare(left.key.stack, right.key.stack),
-	)
+func compareFlowTraceKeys(left, right flowTrace) int { return compareFlowKeys(left.key, right.key) }
+
+func compareFlowKeys(left, right flowTraceKey) int {
+	if left.source != right.source {
+		return cmp.Compare(left.source, right.source)
+	}
+	if left.sanitized != right.sanitized {
+		return cmp.Compare(left.sanitized, right.sanitized)
+	}
+	return cmp.Compare(left.stack, right.stack)
 }
 
 func flowRefRoot(ref string) string {
@@ -553,11 +610,11 @@ type flowAnalyzer struct {
 	sources     []flowSource
 	sourceIndex map[string]int
 	sanitized   []map[string]bool
-	sanIndex    map[string]int
+	sanIndex    map[string]int32
 	stacks      [][]int
-	stackIndex  map[string]int
-	pushed      map[[2]int]int // stack and frame to the stack after the call
-	popped      map[int]int    // stack to the stack before its last call
+	stackIndex  map[string]int32
+	pushed      map[[2]int32]int32 // stack and frame to the stack after the call
+	popped      map[int32]int32    // stack to the stack before its last call
 	frameIndex  map[string]int
 
 	queue  []int
@@ -610,11 +667,11 @@ func newFlowAnalyzer(g *graph.Graph, options FlowOptions, config FlowConfig) (*f
 		callsBySite:   make(map[string][]*graph.CallEdge),
 		sourceIndex:   make(map[string]int),
 		sanitized:     []map[string]bool{{}},
-		sanIndex:      map[string]int{"": 0},
+		sanIndex:      map[string]int32{"": 0},
 		stacks:        [][]int{nil},
-		stackIndex:    map[string]int{"": 0},
-		pushed:        make(map[[2]int]int),
-		popped:        make(map[int]int),
+		stackIndex:    map[string]int32{"": 0},
+		pushed:        make(map[[2]int32]int32),
+		popped:        make(map[int32]int32),
 		frameIndex:    make(map[string]int),
 		maxWork:       options.MaxWork,
 		contextDepth:  options.ContextDepth,
@@ -725,7 +782,7 @@ func (a *flowAnalyzer) internFrame(frame string) int {
 	return id
 }
 
-func (a *flowAnalyzer) internStack(frames []int) int {
+func (a *flowAnalyzer) internStack(frames []int) int32 {
 	var key strings.Builder
 	for _, frame := range frames {
 		key.WriteString(strconv.Itoa(frame))
@@ -734,7 +791,7 @@ func (a *flowAnalyzer) internStack(frames []int) int {
 	if id, ok := a.stackIndex[key.String()]; ok {
 		return id
 	}
-	id := len(a.stacks)
+	id := int32(len(a.stacks))
 	a.stacks = append(a.stacks, append([]int(nil), frames...))
 	a.stackIndex[key.String()] = id
 	return id
@@ -746,7 +803,7 @@ func (a *flowAnalyzer) pushFrame(trace flowTrace, frame int) flowTrace {
 	if len(current)+1 > a.contextDepth {
 		trace.truncated = true
 	}
-	call := [2]int{trace.key.stack, frame}
+	call := [2]int32{trace.key.stack, int32(frame)}
 	stack, ok := a.pushed[call]
 	if !ok {
 		frames := append(slices.Clone(current), frame)
@@ -758,7 +815,7 @@ func (a *flowAnalyzer) pushFrame(trace flowTrace, frame int) flowTrace {
 }
 
 // popFrame returns the stack before the last call of a non-empty stack.
-func (a *flowAnalyzer) popFrame(stack int) int {
+func (a *flowAnalyzer) popFrame(stack int32) int32 {
 	caller, ok := a.popped[stack]
 	if !ok {
 		frames := a.stacks[stack]
@@ -768,7 +825,7 @@ func (a *flowAnalyzer) popFrame(stack int) int {
 	return caller
 }
 
-func (a *flowAnalyzer) internSanitized(base int, kinds map[string]bool) int {
+func (a *flowAnalyzer) internSanitized(base int32, kinds map[string]bool) int32 {
 	merged := make([]string, 0, len(a.sanitized[base])+len(kinds))
 	for kind := range a.sanitized[base] {
 		merged = append(merged, kind)
@@ -787,7 +844,7 @@ func (a *flowAnalyzer) internSanitized(base int, kinds map[string]bool) int {
 	for _, kind := range merged {
 		set[kind] = true
 	}
-	id := len(a.sanitized)
+	id := int32(len(a.sanitized))
 	a.sanitized = append(a.sanitized, set)
 	a.sanIndex[key] = id
 	return id
@@ -804,7 +861,7 @@ func (a *flowAnalyzer) sourceTrace(function graph.FlowFunction, fact graph.FlowF
 		}})
 		a.sourceIndex[key] = id
 	}
-	return flowTrace{key: flowTraceKey{source: id}, path: appendFlowPath(nil, &FlowStep{
+	return flowTrace{key: flowTraceKey{source: int32(id)}, path: appendFlowPath(nil, &FlowStep{
 		Kind: "source", Function: function.Name, Detail: fact.Detail,
 		File: function.File, Line: fact.Line,
 	})}
@@ -892,7 +949,7 @@ func (a *flowAnalyzer) addTrace(index int, target string, trace flowTrace) {
 	state := a.states[index]
 	value := state.values[target]
 	if value == nil {
-		value = &flowValue{best: make(map[flowTraceKey]flowTrace)}
+		value = &flowValue{}
 		state.values[target] = value
 		root := flowRefRoot(target)
 		state.byRoot[root] = append(state.byRoot[root], target)
@@ -900,11 +957,10 @@ func (a *flowAnalyzer) addTrace(index int, target string, trace flowTrace) {
 			state.returns = append(state.returns, target)
 		}
 	}
-	if existing, exists := value.best[trace.key]; exists && !betterFlowTrace(trace, existing) {
+	if existing, exists := value.best(trace.key); exists && !betterFlowTrace(trace, existing) {
 		return
 	}
-	value.best[trace.key] = trace
-	value.sorted = nil
+	value.set(trace)
 	a.enqueue(index)
 	if flowReturnIndex(target) >= 0 {
 		for _, caller := range a.callers[index] {
@@ -1341,10 +1397,12 @@ func (a *flowAnalyzer) findings() []FlowResult {
 		}
 	}
 	results := make([]FlowResult, 0, len(byKey))
-	for _, result := range byKey {
-		results = append(results, result)
+	// Several facts of one line can have the same source and sink; keep them in
+	// the same order in every run.
+	for _, key := range slices.Sorted(maps.Keys(byKey)) {
+		results = append(results, byKey[key])
 	}
-	sort.Slice(results, func(i, j int) bool {
+	sort.SliceStable(results, func(i, j int) bool {
 		left, right := results[i], results[j]
 		if flowSeverityRank(left.Severity) != flowSeverityRank(right.Severity) {
 			return flowSeverityRank(left.Severity) > flowSeverityRank(right.Severity)
