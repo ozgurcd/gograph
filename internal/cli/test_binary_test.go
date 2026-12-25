@@ -47,6 +47,11 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "prepare CLI tests: %v\n", err)
 		os.Exit(1)
 	}
+	// Nor do they wait for builds the user is running.
+	if err := os.Setenv("GOGRAPH_MAX_BUILDS", "0"); err != nil {
+		fmt.Fprintf(os.Stderr, "prepare CLI tests: %v\n", err)
+		os.Exit(1)
+	}
 
 	code := m.Run()
 	if err := cli.RemoveSharedTestFixtures(); err != nil {

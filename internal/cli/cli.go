@@ -1809,6 +1809,11 @@ func enrichGraphPreciselyWithMemoryContext(ctx context.Context, absRoot string, 
 	if configErr != nil {
 		err = fmt.Errorf("build context resolution failed: %w", configErr)
 	} else {
+		release, slotErr := acquireBuildSlot(ctx)
+		if slotErr != nil {
+			return slotErr
+		}
+		defer release()
 		err = precise.EnrichWithOptions(absRoot, g, buildConfig, precise.Options{Context: ctx, LowMemory: policy.Mode == memorylimit.ModeLow})
 	}
 	if ctx.Err() != nil {
