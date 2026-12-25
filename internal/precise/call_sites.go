@@ -1,12 +1,10 @@
 package precise
 
 import (
-	"fmt"
 	"go/token"
 	"go/types"
 	"path/filepath"
 
-	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ozgurcd/gograph/internal/graph"
@@ -26,16 +24,10 @@ import (
 //     methods keeps the others as possible targets, or names no declaration.
 //
 // Only edges without a callee or resolution are changed.
-func markCallSitesOutsideCHA(prog *ssa.Program, cg *callgraph.Graph, g *graph.Graph, analysisRoot string, interfaces *interfaceCallTargets) {
+func markCallSitesOutsideCHA(prog *ssa.Program, cg *callGraph, g *graph.Graph, analysisRoot string, interfaces *interfaceCallTargets) {
 	var extras []graph.CallEdge
 	defer func() { g.Calls = append(g.Calls, extras...) }()
-	sites := make(map[string][]int, len(g.Calls))
-	for i, call := range g.Calls {
-		if call.File == "" || call.Line == 0 || call.FunctionValue {
-			continue
-		}
-		sites[callSiteKey(call.File, call.Line, call.Column)] = append(sites[callSiteKey(call.File, call.Line, call.Column)], i)
-	}
+	sites := newCallSites(g.Calls)
 	symbols := make(map[string]bool, len(g.Symbols))
 	for _, symbol := range g.Symbols {
 		symbols[symbol.ID] = true
@@ -48,7 +40,7 @@ func markCallSitesOutsideCHA(prog *ssa.Program, cg *callgraph.Graph, g *graph.Gr
 		if owner.Filename == "" || !pathWithinRoot(owner.Filename, analysisRoot) {
 			continue
 		}
-		reached := cg != nil && cg.Nodes[fn] != nil
+		reached := cg.functions[fn]
 		for _, block := range fn.Blocks {
 			for _, instr := range block.Instrs {
 				site, ok := instr.(ssa.CallInstruction)
@@ -67,13 +59,13 @@ func markCallSitesOutsideCHA(prog *ssa.Program, cg *callgraph.Graph, g *graph.Gr
 				if err != nil {
 					continue
 				}
-				indices := sites[callSiteKey(filepath.ToSlash(rel), pos.Line, pos.Column)]
+				indices := sites.at(callSite{filepath.ToSlash(rel), pos.Line, pos.Column})
 				if len(indices) == 0 {
 					continue
 				}
 				if !common.IsInvoke() && common.StaticCallee() == nil {
 					for _, index := range indices {
-						if g.Calls[index].CalleeSymbolID == "" && g.Calls[index].Resolution == "" {
+						if g.Calls[index].CalleeSymbolID == "" && g.Calls[index].Resolution == 0 {
 							g.Calls[index].Resolution = graph.CallResolutionFuncValue
 						}
 					}
@@ -98,7 +90,7 @@ func markCallSitesOutsideCHA(prog *ssa.Program, cg *callgraph.Graph, g *graph.Gr
 				}
 				for _, index := range indices {
 					call := &g.Calls[index]
-					if call.CalleeSymbolID == "" && call.Resolution == "" && cleanName(call.CalleeRaw) == cleanName(callee.Name()) {
+					if call.CalleeSymbolID == "" && call.Resolution == 0 && cleanName(call.CalleeRaw) == cleanName(callee.Name()) {
 						call.CalleeSymbolID = id
 						call.Resolution = graph.CallResolutionStatic
 					}
@@ -120,7 +112,7 @@ func callSitePos(site ssa.CallInstruction) token.Pos {
 // resolveInterfaceCall settles an interface call CHA found no repository
 // target for, and returns the edges of further possible targets.
 func resolveInterfaceCall(prog *ssa.Program, call *graph.CallEdge, common *ssa.CallCommon, symbols map[string]bool, interfaces *interfaceCallTargets) []graph.CallEdge {
-	if call.CalleeSymbolID != "" || call.Resolution != "" || cleanName(call.CalleeRaw) != cleanName(common.Method.Name()) {
+	if call.CalleeSymbolID != "" || call.Resolution != 0 || cleanName(call.CalleeRaw) != cleanName(common.Method.Name()) {
 		return nil
 	}
 	if target, ok := devirtualizedInvokeTarget(prog, common); ok {
@@ -159,10 +151,6 @@ func resolveInterfaceCall(prog *ssa.Program, call *graph.CallEdge, common *ssa.C
 	return extras
 }
 
-func callSiteKey(file string, line, column int) string {
-	return fmt.Sprintf("%s:%d:%d", filepath.ToSlash(file), line, column)
-}
-
 // repositoryFunctions lists the package-level functions, the declared
 // methods of every non-generic named type (value and pointer method sets)
 // and their closures, for every package of prog declared under root. Unlike
@@ -182,10 +170,12 @@ func repositoryFunctions(prog *ssa.Program, root string) []*ssa.Function {
 		}
 	}
 	for _, pkg := range prog.AllPackages() {
+		// Files generated for cgo lie outside root, so one member there says
+		// nothing about the package.
 		inRoot := false
 		for _, member := range pkg.Members {
-			if position := prog.Fset.Position(member.Pos()); position.Filename != "" {
-				inRoot = pathWithinRoot(position.Filename, root)
+			if pathWithinRoot(prog.Fset.Position(member.Pos()).Filename, root) {
+				inRoot = true
 				break
 			}
 		}

@@ -6,7 +6,6 @@ import (
 	"go/types"
 	"strings"
 
-	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/ssa"
 )
 
@@ -47,7 +46,7 @@ type valueFlowIndex struct {
 	mapUpdates   map[any][]valueFlow        // by map value, *ssa.Global or *types.Var
 }
 
-func newValueFlowIndex(functions []*ssa.Function, cg *callgraph.Graph) *valueFlowIndex {
+func newValueFlowIndex(functions []*ssa.Function, cg *callGraph) *valueFlowIndex {
 	index := &valueFlowIndex{
 		callers:      map[*ssa.Function][]ssa.CallInstruction{},
 		callees:      map[ssa.CallInstruction][]*ssa.Function{},
@@ -59,19 +58,23 @@ func newValueFlowIndex(functions []*ssa.Function, cg *callgraph.Graph) *valueFlo
 		mapUpdates:   map[any][]valueFlow{},
 	}
 	for _, fn := range functions {
-		if cg != nil && cg.Nodes[fn] != nil {
-			for _, edge := range cg.Nodes[fn].Out {
-				switch {
-				case edge.Site == nil:
-				case edge.Site.Common().IsInvoke():
-					index.callees[edge.Site] = append(index.callees[edge.Site], edge.Callee.Func)
-					index.callers[edge.Callee.Func] = append(index.callers[edge.Callee.Func], edge.Site)
-				case edge.Site.Common().StaticCallee() == nil:
-					// A call through a function value: CHA names every function
-					// with its signature.
-					index.valueCallers[edge.Callee.Func] = append(index.valueCallers[edge.Callee.Func], edge.Site)
+		if cg.functions[fn] {
+			forEachCall(fn, func(site ssa.CallInstruction) {
+				invoke := site.Common().IsInvoke()
+				if !invoke && site.Common().StaticCallee() != nil {
+					return
 				}
-			}
+				for _, callee := range cg.callees(site) {
+					if invoke {
+						index.callees[site] = append(index.callees[site], callee)
+						index.callers[callee] = append(index.callers[callee], site)
+					} else {
+						// A call through a function value: CHA names every function
+						// with its signature.
+						index.valueCallers[callee] = append(index.valueCallers[callee], site)
+					}
+				}
+			})
 		}
 		for _, block := range fn.Blocks {
 			for _, instruction := range block.Instrs {

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	pathpkg "path"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -879,8 +880,8 @@ build . [--precise] [--strict] [--tags=integration] [--memory-mode=low] [--max-m
                        overrides any GOFLAGS -tags value. Without it, GOFLAGS applies.
                        --strict requires --precise and makes enrichment fallback
                        non-zero after the diagnostic artifact is published/retained.
-                       Low mode preserves precision while using aggressive GC/phase
-                       reclamation; it may use more CPU. max-memory is a soft Go runtime memory target, not RSS.
+                       Low mode (--optimize=memory for any command, or GOGRAPH_OPTIMIZE) preserves
+                       precision and may use more CPU. max-memory is a soft Go runtime memory target, not RSS.
 workspace <command>  : federated cross-repository overlay. Commands: build, status,
                        query, path, impact, mcp. Member refresh is opt-in through
                        'workspace build --refresh-members'. CLI and MCP status,
@@ -1113,7 +1114,7 @@ func parseBuildTagsOption(args []string, index int, tags *[]string) (bool, int, 
 }
 
 func parseBuildArgs(args []string) (buildOptions, error) {
-	options := buildOptions{Root: ".", Memory: memorylimit.Standard()}
+	options := buildOptions{Root: ".", Memory: defaultMemoryPolicy()}
 	rootSet := false
 	positionalOnly := false
 	for index := 0; index < len(args); index++ {
@@ -1224,7 +1225,7 @@ func runBuildWithPrevious(args []string, snapshot graphSnapshot) int {
 	if len(options.Tags) > 0 {
 		fmt.Printf("  build tags: %s\n", strings.Join(options.Tags, ","))
 	}
-	if options.Memory.Mode == memorylimit.ModeLow {
+	if options.Memory.Mode != memorylimit.ModeStandard {
 		fmt.Printf("  memory mode: %s\n", memoryPolicySummary(options.Memory))
 	}
 
@@ -1244,6 +1245,7 @@ func runBuildWithPrevious(args []string, snapshot graphSnapshot) int {
 	}
 	snapshot = snapshot.current(absRoot)
 	previous := snapshot.g
+	// The snapshot is summarized below: its records must not outlive the parse.
 	if waitedForBuild && configErr == nil && previous != nil &&
 		concurrentBuildFits(previous, options.Precise, search.StaleWithConfig(previous, absRoot, buildConfig).IsStale) {
 		fmt.Printf("  reused the graph the concurrent build just published: %s\n", filepath.Join(absRoot, graphFile))
@@ -1262,6 +1264,8 @@ func runBuildWithPrevious(args []string, snapshot graphSnapshot) int {
 	parsed := startPhase("source parse", "")
 	g, err := buildGraphWithConfig(absRoot, buildConfig, configErr, previous)
 	parsed()
+	snapshot = snapshot.summary()
+	resetOutputGraph() // an automatic refresh has remembered the graph it replaces
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error building graph: %v\n", err)
 		return 1
@@ -1337,7 +1341,7 @@ func buildGraphWithTagsContext(ctx context.Context, absRoot string, tags []strin
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	previous, _ := loadGraph(absRoot)
+	previous, _ := loadPreviousGraph(absRoot)
 	return buildGraphWithConfigContext(ctx, absRoot, buildConfig, configErr, previous)
 }
 
@@ -1462,10 +1466,8 @@ func buildGraphWithConfigContext(ctx context.Context, absRoot string, buildConfi
 		previous.Build.AnalysisCacheVersion == graph.CurrentAnalysisCacheVersion &&
 		previous.Build.BuildContextFingerprint == selectionFingerprint
 	previousFiles := make(map[string]graph.FileNode)
-	var reusableResults map[string]*parser.FileResult
 	changedDirs := make(map[string]bool)
 	if reuseEligible {
-		reusableResults = indexReusableFileAnalysis(previous)
 		for _, file := range previous.Files {
 			rel := graphFileRelative(absRoot, file.Path)
 			previousFiles[rel] = file
@@ -1493,29 +1495,47 @@ func buildGraphWithConfigContext(ctx context.Context, absRoot string, buildConfi
 		}
 	}
 
-	fset := token.NewFileSet()
+	var changed []selectedSource
+	reused := make(map[string]bool)
+	for _, item := range selected {
+		if _, known := previousFiles[item.rel]; known && !changedDirs[item.dir] {
+			reused[item.rel] = true
+		} else {
+			changed = append(changed, item)
+		}
+	}
+	if len(reused) > 0 {
+		appendFileRecords(g, reuseFileAnalysis(previous, reused))
+	}
+	parseCtx, stopParsing := context.WithCancel(ctx)
+	defer stopParsing()
+	nextParsed := parseFiles(parseCtx, len(changed), func(index int) (*parser.FileResult, error) {
+		item := changed[index]
+		source, err := sourceReader.ReadFile(item.rel)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", item.rel, err)
+		}
+		result, err := parser.ParseSource(token.NewFileSet(), item.path, source, item.rel, dirToImportPath[item.dir])
+		if err == nil {
+			result.PackedFlow, result.FlowFunctions = graph.PackFlow(result.FlowFunctions), nil
+		}
+		return result, err
+	})
 	for _, item := range selected {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		pkgImportPath := dirToImportPath[item.dir]
-		if reuseEligible && !changedDirs[item.dir] {
-			if result, exists := reusableResults[item.rel]; exists {
-				result.File.ContentDigest = item.digest
-				appendFileResult(g, result)
-				buildMetadata.ParsedFiles++
-				buildMetadata.ReusedFiles++
-				addPackageFile(pkgMap, item.dir, pkgImportPath, result.File.PackageName, item.rel)
-				continue
-			}
-		}
-		source, err := sourceReader.ReadFile(item.rel)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "  warning: read %s: %v\n", item.rel, err)
-			buildMetadata.Failures = append(buildMetadata.Failures, graph.BuildFailure{File: item.rel, Error: err.Error()})
+		if reused[item.rel] {
+			file := previousFiles[item.rel]
+			file.ID, file.Path, file.ContentDigest = item.rel, item.rel, item.digest
+			g.Files = append(g.Files, file)
+			buildMetadata.ParsedFiles++
+			buildMetadata.ReusedFiles++
+			addPackageFile(pkgMap, item.dir, pkgImportPath, file.PackageName, item.rel)
 			continue
 		}
-		result, err := parser.ParseSource(fset, item.path, source, item.rel, pkgImportPath)
+		result, err := nextParsed()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "  warning: %v\n", err)
 			buildMetadata.Failures = append(buildMetadata.Failures, graph.BuildFailure{File: item.rel, Error: err.Error()})
@@ -1565,27 +1585,40 @@ func buildGraphWithConfigContext(ctx context.Context, absRoot string, buildConfi
 
 func appendFileResult(g *graph.Graph, result *parser.FileResult) {
 	g.Files = append(g.Files, result.File)
-	g.Symbols = append(g.Symbols, result.Symbols...)
-	g.Imports = append(g.Imports, result.Imports...)
-	g.Calls = append(g.Calls, result.Calls...)
-	g.EnvReads = append(g.EnvReads, result.Env...)
-	g.RouteCandidates = append(g.RouteCandidates, result.Routes...)
+	appendFileRecords(g, result)
+}
+
+func appendFileRecords(g *graph.Graph, result *parser.FileResult) {
+	g.Symbols = joinRecords(g.Symbols, result.Symbols)
+	g.Imports = joinRecords(g.Imports, result.Imports)
+	g.Calls = joinRecords(g.Calls, result.Calls)
+	g.EnvReads = joinRecords(g.EnvReads, result.Env)
 	for _, route := range result.Routes {
 		if route.ReceiverVerified || route.ReceiverUnresolved {
 			g.Routes = append(g.Routes, route)
 		}
 	}
-	g.SQLs = append(g.SQLs, result.SQLs...)
-	g.Errors = append(g.Errors, result.Errors...)
-	g.Concurrency = append(g.Concurrency, result.Concurrency...)
-	g.TestEdges = append(g.TestEdges, result.TestEdges...)
-	g.Mutations = append(g.Mutations, result.Mutations...)
-	g.Literals = append(g.Literals, result.Literals...)
-	g.TypeRefs = append(g.TypeRefs, result.TypeRefs...)
-	g.Subtests = append(g.Subtests, result.Subtests...)
-	g.MakeCalls = append(g.MakeCalls, result.MakeCalls...)
-	g.HTTPCalls = append(g.HTTPCalls, result.HTTPCalls...)
-	g.FlowFunctions = append(g.FlowFunctions, result.FlowFunctions...)
+	g.RouteCandidates = joinRecords(g.RouteCandidates, result.Routes)
+	g.SQLs = joinRecords(g.SQLs, result.SQLs)
+	g.Errors = joinRecords(g.Errors, result.Errors)
+	g.Concurrency = joinRecords(g.Concurrency, result.Concurrency)
+	g.TestEdges = joinRecords(g.TestEdges, result.TestEdges)
+	g.Mutations = joinRecords(g.Mutations, result.Mutations)
+	g.Literals = joinRecords(g.Literals, result.Literals)
+	g.TypeRefs = joinRecords(g.TypeRefs, result.TypeRefs)
+	g.Subtests = joinRecords(g.Subtests, result.Subtests)
+	g.MakeCalls = joinRecords(g.MakeCalls, result.MakeCalls)
+	g.HTTPCalls = joinRecords(g.HTTPCalls, result.HTTPCalls)
+	g.FlowFunctions = joinRecords(g.FlowFunctions, result.PackedFlow)
+}
+
+// joinRecords appends further to records, and takes it over when there are
+// none yet.
+func joinRecords[S ~[]T, T any](records, further S) S {
+	if len(records) == 0 && len(further) > 0 {
+		return further
+	}
+	return append(records, further...)
 }
 
 func addPackageFile(packages map[string]*graph.PackageNode, dir, importPath, packageName, rel string) {
@@ -1609,23 +1642,25 @@ func graphFileRelative(root, path string) string {
 	return filepath.Clean(path)
 }
 
-// indexReusableFileAnalysis reconstructs parser-owned records in one linear
-// pass. Precise-only records are intentionally omitted; precise enrichment is
-// subsequently recomputed across the complete repository graph.
-func indexReusableFileAnalysis(previous *graph.Graph) map[string]*parser.FileResult {
-	results := make(map[string]*parser.FileResult, len(previous.Files))
-	for _, file := range previous.Files {
-		rel := filepath.Clean(file.Path)
-		file.ID = rel
-		file.Path = rel
-		results[rel] = &parser.FileResult{File: file}
+// reuseFileAnalysis reconstructs the parser-owned records of the reused files,
+// by clean path, in one linear pass. Repeated per-file scans would make
+// incremental builds quadratic on large repositories.
+func reuseFileAnalysis(previous *graph.Graph, reused map[string]bool) *parser.FileResult {
+	calls, testEdges := 0, 0
+	for index := range previous.Calls {
+		if edge := &previous.Calls[index]; !edge.Precise && reused[filepath.Clean(edge.File)] {
+			calls++
+		}
 	}
-	lookup := func(path string) *parser.FileResult {
-		return results[filepath.Clean(path)]
+	for index := range previous.TestEdges {
+		if edge := &previous.TestEdges[index]; !edge.Precise && reused[filepath.Clean(edge.File)] {
+			testEdges++
+		}
 	}
+	// A little room for the records of the changed files.
+	result := &parser.FileResult{Calls: make([]graph.CallEdge, 0, calls+calls/16), TestEdges: make([]graph.TestEdge, 0, testEdges+testEdges/16)}
 	for _, symbol := range previous.Symbols {
-		result := lookup(symbol.File)
-		if result == nil {
+		if !reused[filepath.Clean(symbol.File)] {
 			continue
 		}
 		symbol.InterfaceMethods = cloneStringMap(symbol.DeclaredInterfaceMethods)
@@ -1633,20 +1668,20 @@ func indexReusableFileAnalysis(previous *graph.Graph) map[string]*parser.FileRes
 		result.Symbols = append(result.Symbols, symbol)
 	}
 	for _, edge := range previous.Imports {
-		if result := lookup(edge.FromFile); result != nil {
+		if reused[filepath.Clean(edge.FromFile)] {
 			result.Imports = append(result.Imports, edge)
 		}
 	}
 	for _, edge := range previous.Calls {
-		if result := lookup(edge.File); result != nil && !edge.Precise {
+		if reused[filepath.Clean(edge.File)] && !edge.Precise {
 			edge.CalleeSymbolID = ""
 			edge.Synthetic = false
-			edge.Resolution = ""
+			edge.Resolution = 0
 			result.Calls = append(result.Calls, edge)
 		}
 	}
 	for _, edge := range previous.EnvReads {
-		if result := lookup(edge.File); result != nil && !edge.Precise {
+		if reused[filepath.Clean(edge.File)] && !edge.Precise {
 			result.Env = append(result.Env, edge)
 		}
 	}
@@ -1655,7 +1690,7 @@ func indexReusableFileAnalysis(previous *graph.Graph) map[string]*parser.FileRes
 		routes = previous.Routes
 	}
 	for _, edge := range routes {
-		if result := lookup(edge.File); result != nil {
+		if reused[filepath.Clean(edge.File)] {
 			if edge.ReturnedHandler != nil {
 				edge.ReturnedHandler = nil
 				edge.DynamicHandler = true
@@ -1664,17 +1699,17 @@ func indexReusableFileAnalysis(previous *graph.Graph) map[string]*parser.FileRes
 		}
 	}
 	for _, edge := range previous.SQLs {
-		if result := lookup(edge.File); result != nil {
+		if reused[filepath.Clean(edge.File)] {
 			result.SQLs = append(result.SQLs, edge)
 		}
 	}
 	for _, edge := range previous.Errors {
-		if result := lookup(edge.File); result != nil {
+		if reused[filepath.Clean(edge.File)] {
 			result.Errors = append(result.Errors, edge)
 		}
 	}
 	for _, edge := range previous.Concurrency {
-		if result := lookup(edge.File); result != nil {
+		if reused[filepath.Clean(edge.File)] {
 			result.Concurrency = append(result.Concurrency, edge)
 		}
 	}
@@ -1687,9 +1722,9 @@ func indexReusableFileAnalysis(previous *graph.Graph) map[string]*parser.FileRes
 	}
 	seenParserTestEdges := make(map[parserTestEdgeKey]struct{}, len(previous.TestEdges))
 	for _, edge := range previous.TestEdges {
-		if result := lookup(edge.File); result != nil && !edge.Precise {
+		if reused[filepath.Clean(edge.File)] && !edge.Precise {
 			edge.TargetSymbolID = ""
-			edge.Resolution = ""
+			edge.Resolution = 0
 			key := parserTestEdgeKey{edge.TestFunc, edge.Target, filepath.Clean(edge.File), edge.Line, edge.Column}
 			if _, duplicate := seenParserTestEdges[key]; duplicate {
 				// Legacy precise graphs did not record typed-only test edge
@@ -1702,41 +1737,41 @@ func indexReusableFileAnalysis(previous *graph.Graph) map[string]*parser.FileRes
 		}
 	}
 	for _, edge := range previous.Mutations {
-		if result := lookup(edge.File); result != nil && !edge.Precise {
+		if reused[filepath.Clean(edge.File)] && !edge.Precise {
 			result.Mutations = append(result.Mutations, edge)
 		}
 	}
 	for _, edge := range previous.Literals {
-		if result := lookup(edge.File); result != nil {
+		if reused[filepath.Clean(edge.File)] {
 			result.Literals = append(result.Literals, edge)
 		}
 	}
 	for _, ref := range previous.TypeRefs {
-		if result := lookup(ref.File); result != nil {
+		if reused[filepath.Clean(ref.File)] {
 			result.TypeRefs = append(result.TypeRefs, ref)
 		}
 	}
 	for _, subtest := range previous.Subtests {
-		if result := lookup(subtest.File); result != nil {
+		if reused[filepath.Clean(subtest.File)] {
 			result.Subtests = append(result.Subtests, subtest)
 		}
 	}
 	for _, call := range previous.MakeCalls {
-		if result := lookup(call.File); result != nil {
+		if reused[filepath.Clean(call.File)] {
 			result.MakeCalls = append(result.MakeCalls, call)
 		}
 	}
 	for _, edge := range previous.HTTPCalls {
-		if result := lookup(edge.SourceFile); result != nil {
+		if reused[filepath.Clean(edge.SourceFile)] {
 			result.HTTPCalls = append(result.HTTPCalls, edge)
 		}
 	}
-	for _, item := range previous.FlowFunctions {
-		if result := lookup(item.File); result != nil {
-			result.FlowFunctions = append(result.FlowFunctions, item)
+	for file, records := range previous.FlowFunctions.ByFile() {
+		if reused[filepath.Clean(file)] {
+			result.PackedFlow = append(result.PackedFlow, records...)
 		}
 	}
-	return results
+	return result
 }
 
 func cloneStringMap(source map[string]string) map[string]string {
@@ -1755,7 +1790,7 @@ func cloneStringMap(source map[string]string) map[string]string {
 // fallback state makes that downgrade visible and preserves the request to
 // retry precise analysis after a future source edit.
 func enrichGraphPreciselyWithConfig(absRoot string, g *graph.Graph, buildConfig buildctx.Config, configErr error) error {
-	return enrichGraphPreciselyWithMemory(absRoot, g, buildConfig, configErr, memorylimit.Standard())
+	return enrichGraphPreciselyWithMemory(absRoot, g, buildConfig, configErr, defaultMemoryPolicy())
 }
 
 func enrichGraphPreciselyWithMemory(absRoot string, g *graph.Graph, buildConfig buildctx.Config, configErr error, policy memorylimit.Policy) error {
@@ -1773,6 +1808,13 @@ func enrichGraphPreciselyWithMemoryContext(ctx context.Context, absRoot string, 
 	if configErr != nil {
 		err = fmt.Errorf("build context resolution failed: %w", configErr)
 	} else {
+		if len(g.Files) >= slotMinFiles {
+			release, slotErr := acquireBuildSlot(ctx)
+			if slotErr != nil {
+				return slotErr
+			}
+			defer release()
+		}
 		err = precise.EnrichWithOptions(absRoot, g, buildConfig, precise.Options{Context: ctx, LowMemory: policy.Mode == memorylimit.ModeLow})
 	}
 	if ctx.Err() != nil {
@@ -1792,7 +1834,7 @@ func enrichGraphPreciselyWithMemoryContext(ctx context.Context, absRoot string, 
 // fallback graph for diagnostics but returns an error so MCP analysis cannot
 // silently serve AST-only results.
 func buildPreciseGraph(absRoot string) (*graph.Graph, error) {
-	return buildPreciseGraphWithMemory(absRoot, memorylimit.Standard())
+	return buildPreciseGraphWithMemory(absRoot, defaultMemoryPolicy())
 }
 
 func buildPreciseGraphWithMemory(absRoot string, policy memorylimit.Policy) (*graph.Graph, error) {
@@ -1808,7 +1850,7 @@ func buildPreciseGraphWithMemoryAndTagsContext(ctx context.Context, absRoot stri
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	previous, _ := loadGraph(absRoot)
+	previous, _ := loadPreviousGraph(absRoot)
 	g, err := buildGraphWithConfigContext(ctx, absRoot, buildConfig, configErr, previous)
 	if err != nil {
 		return nil, err
@@ -2173,7 +2215,7 @@ func runFocus(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("focus", "usage: gograph focus <package>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("focus", err.Error())
 	}
@@ -2329,7 +2371,7 @@ func runImplementersCommand(command string, args []string) int {
 	if !hasSingleTarget(termParts) {
 		return failCommand(command, "Usage: gograph implementers <interface> [--test-only]")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf(command, "failed to load graph: %v", err)
 	}
@@ -2346,7 +2388,7 @@ func runEnvs(args []string) int {
 	if !hasOptionalTarget(args) {
 		return failCommand("envs", "usage: gograph envs [term]")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("envs", "failed to load graph: %v", err)
 	}
@@ -2362,7 +2404,7 @@ func runInterfaces(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("interfaces", "Usage: gograph interfaces <struct>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("interfaces", "failed to load graph: %v", err)
 	}
@@ -2384,7 +2426,7 @@ func runConcurrency(args []string) int {
 		if len(rest) > 0 || strings.TrimSpace(function) == "" {
 			return failCommand("concurrency", usage)
 		}
-		g, err := loadGraph(".")
+		g, err := loadQueryGraph()
 		if err != nil {
 			return failCommandf("concurrency", "failed to load graph: %v", err)
 		}
@@ -2413,7 +2455,7 @@ func runConcurrency(args []string) int {
 	if !hasOptionalTarget(targets) {
 		return failCommand("concurrency", usage)
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("concurrency", "failed to load graph: %v", err)
 	}
@@ -2526,7 +2568,7 @@ func runTests(args []string) int {
 		if changeMode || transitive || format != "" || len(targets) > 0 || packageName != "" || memory.skipPassed || memory.run {
 			return failCommand("tests", "--record takes only --go-flags, --input and --trust-env: gograph tests --record <go-test-json-file|->")
 		}
-		g, err := loadGraph(".")
+		g, err := loadQueryGraph()
 		if err != nil {
 			return failCommandf("tests", "failed to load graph: %v", err)
 		}
@@ -3073,7 +3115,7 @@ func runCoverage(args []string) int {
 	if !hasSingleTarget(targets) {
 		return failCommand("coverage", "usage: gograph coverage <test-function-or-stable-id> [--package name] [--exact-only]")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("coverage", "failed to load graph: %v", err)
 	}
@@ -3127,7 +3169,7 @@ func runIdentity(args []string) int {
 	if !hasSingleTarget(targets) {
 		return failCommand("identity", "usage: gograph identity <symbol-or-stable-id> [--package name]")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("identity", "failed to load graph: %v", err)
 	}
@@ -3316,6 +3358,7 @@ func graphRefresherWithServingStateContext(
 				// transient read or decode failure remains retryable on the next call.
 				artifactInfo = currentArtifactInfo
 				if shouldAdoptPersistedGraph(latest, persisted) {
+					compactForServing(persisted)
 					latest = persisted
 					latestSource = graphstate.SourcePersisted
 					pendingPublication = false
@@ -3365,6 +3408,7 @@ func graphRefresherWithServingStateContext(
 				return nil, ctx.Err()
 			}
 			if refreshed != nil {
+				compactForServing(refreshed)
 				latest = refreshed
 				latestSource = graphstate.SourceInMemory
 			}
@@ -3502,7 +3546,7 @@ func parseMCPScopeOption(args []string, index int, options *mcpOptions) (bool, i
 }
 
 func parseMCPArgs(args []string) (mcpOptions, error) {
-	options := mcpOptions{Root: ".", Memory: memorylimit.Standard()}
+	options := mcpOptions{Root: ".", Memory: defaultMemoryPolicy()}
 	rootSet := false
 	positionalOnly := false
 	for index := 0; index < len(args); index++ {
@@ -3655,7 +3699,9 @@ func runMCP(args []string) int {
 	}
 	mcpServing.Store(true)
 	defer mcpServing.Store(false)
-	controller, err := memorylimit.Apply(options.Memory)
+	serving := options.Memory
+	serving.Query = true
+	controller, err := memorylimit.Apply(serving)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "invalid MCP memory policy: %v\n", err)
 		return 1
@@ -3708,11 +3754,19 @@ func runMCP(args []string) int {
 
 // newMCPScopeHandlers loads or builds the graph for options.Root and returns a
 // complete single-graph tool set bound to that checkout.
+// compactForServing prepares a graph that a server keeps between calls.
+func compactForServing(g *graph.Graph) {
+	g.ShareStrings()
+	g.FlowFunctions = g.FlowFunctions.OnDisk() // only flow reads them
+}
+
 func newMCPScopeHandlers(options mcpOptions, controller *memorylimit.Controller) (mcp.ScopeHandlers, error) {
 	g, absRoot, initialState, err := prepareMCPGraphWithState(&options)
 	if err != nil {
 		return nil, fmt.Errorf("preparing MCP graph: %w", err)
 	}
+	compactForServing(g)
+	debug.FreeOSMemory() // the server keeps what is left for hours
 	buildConfig, configErr := resolveBuildConfigWithTags(absRoot, options.Tags, options.ExcludeDirs)
 	if configErr != nil {
 		fmt.Fprintf(os.Stderr, "warning: MCP build context resolution failed: %v\n", configErr)
@@ -3736,9 +3790,13 @@ func newMCPScopeHandlers(options mcpOptions, controller *memorylimit.Controller)
 	}
 	preciseBuilder := func(ctx context.Context, root string) (*graph.Graph, error) {
 		controller.Reclaim()
-		built, buildErr := buildPreciseGraphWithMemoryAndTagsContext(ctx, root, options.Memory, options.Tags, options.ExcludeDirs)
-		controller.Reclaim()
-		return built, buildErr
+		building, err := memorylimit.Apply(options.Memory)
+		if err != nil {
+			return nil, err
+		}
+		defer controller.Reclaim()
+		defer building.Restore()
+		return buildPreciseGraphWithMemoryAndTagsContext(ctx, root, options.Memory, options.Tags, options.ExcludeDirs)
 	}
 	refreshContext, graphState := graphRefresherWithServingStateContext(g, initialState, absRoot, buildASTContext, preciseBuilder, freshness, true, publishers...)
 	buildBaseline := func(ctx context.Context, ref string) (*graph.Graph, error) {
@@ -3785,7 +3843,7 @@ func loadGraph(root string) (*graph.Graph, error) {
 	if err != nil {
 		return nil, err
 	}
-	return refreshStaleLoadedGraph(g, info), nil
+	return refreshStaleLoadedGraph(g, info)
 }
 
 // loadGraphIgnoringRev loads the persisted graph of root without applying --rev.
@@ -3801,6 +3859,13 @@ func loadGraphIgnoringRev(root string) (*graph.Graph, error) {
 	}
 	defer func() { _ = reader.Close() }()
 	defer startPhase("index load", indexDetail(absRoot))()
+	// Knowing how many records each member holds saves the memory of growing it.
+	if _, recorded := loadGraphMetaSections(absRoot); recorded != nil && len(recorded.Sections) > 0 {
+		if g := decodeRecordedSections(absRoot, recorded, func(string) bool { return true }); g != nil {
+			rememberOutputGraph(g)
+			return g, nil
+		}
+	}
 	var g graph.Graph
 	var parseErr error
 	decode := func(input io.Reader) error {
@@ -4206,7 +4271,13 @@ func sortGraph(g *graph.Graph) {
 		if g.Mutations[i].Field != g.Mutations[j].Field {
 			return g.Mutations[i].Field < g.Mutations[j].Field
 		}
-		return g.Mutations[i].Via < g.Mutations[j].Via
+		if g.Mutations[i].Via != g.Mutations[j].Via {
+			return g.Mutations[i].Via < g.Mutations[j].Via
+		}
+		if g.Mutations[i].TypeName != g.Mutations[j].TypeName {
+			return g.Mutations[i].TypeName < g.Mutations[j].TypeName
+		}
+		return !g.Mutations[i].Precise && g.Mutations[j].Precise
 	})
 	sort.Slice(g.Literals, func(i, j int) bool {
 		if g.Literals[i].File != g.Literals[j].File {
@@ -4229,20 +4300,15 @@ func sortGraph(g *graph.Graph) {
 		}
 		return g.HTTPCalls[i].URL < g.HTTPCalls[j].URL
 	})
-	sort.Slice(g.FlowFunctions, func(i, j int) bool {
-		if g.FlowFunctions[i].ID != g.FlowFunctions[j].ID {
-			return g.FlowFunctions[i].ID < g.FlowFunctions[j].ID
-		}
-		return g.FlowFunctions[i].File < g.FlowFunctions[j].File
-	})
 }
 
 func dedupeCalls(calls []graph.CallEdge) []graph.CallEdge {
 	type key struct {
-		callerID, callerName, calleeRaw, calleeID, file, usage string
-		line, column                                           int
-		synthetic, precise                                     bool
-		resolution                                             graph.CallResolution
+		callerID, callerName, calleeRaw, calleeID, file string
+		line, column                                    int
+		synthetic, precise                              bool
+		resolution                                      graph.CallResolution
+		usage                                           graph.ReturnUsage
 	}
 	seen := make(map[key]bool, len(calls))
 	deduped := calls[:0]
@@ -4302,6 +4368,8 @@ OUTPUT FLAGS
                              Request only one of --json, --files-only, or --mermaid.
   --root <dir>               Use exactly this project (holds go.mod or .git; no parent search).
                              Other relative paths resolve from it.
+  --optimize <mode>          speed, balanced (default) or memory; same answers;
+                             GOGRAPH_OPTIMIZE. See gograph help memory
   --max-artifact-size <size> graph.json limit, 1MiB to 8GiB; also GOGRAPH_MAX_ARTIFACT_BYTES
   --timings                  Report each phase on stderr.
   -i, --intention <msg>      Explain the technical rationale for executing the command.
@@ -4333,10 +4401,8 @@ INDEXING
                              --tags selects a comma-separated tagged build context,
                              replacing GOFLAGS -tags; omission preserves GOFLAGS
                              and notes tags the replaced graph had.
-                             --memory-mode=low lowers heap use (aggressive GC, phase-boundary
-                             reclamation) without changing precision. --max-memory=<size>
-                             (e.g. 1GiB) sets a soft Go runtime memory target in low mode, not
-                             an RSS cap: mapped files and toolchain subprocesses can exceed it.
+                             --memory-mode=low is --optimize=memory; --max-memory=<size>
+                             adds a soft Go runtime memory target, not an RSS cap.
                              Artifacts over {{artifact-limit}} are rejected before allocation.
                              Inactive build-constrained files, cmd/go wildcard-excluded
                              directories, nested modules (even go.work members), generated
@@ -5234,7 +5300,7 @@ func runPath(args []string) int {
 	if len(args) != 2 || args[0] == "" || args[1] == "" || strings.HasPrefix(args[0], "-") || strings.HasPrefix(args[1], "-") {
 		return failCommand("path", "usage: gograph path <from-symbol> <to-symbol>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("path", err.Error())
 	}
@@ -5290,7 +5356,7 @@ func runStale(rawArgs []string) int {
 	}
 	g := loadGraphFiles(".")
 	if g == nil {
-		if g, err = loadGraph("."); err != nil {
+		if g, err = loadQueryGraph(); err != nil {
 			return failCommand("stale", err.Error())
 		}
 	}
@@ -5347,7 +5413,7 @@ func staleJSONExitCode(printCode int, isStale bool) int {
 }
 
 func runStats() int {
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("stats", err.Error())
 	}
@@ -5387,7 +5453,7 @@ func runStats() int {
 
 // runOrphans uses reachability analysis to find truly unreachable symbols.
 func runOrphans() int {
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("orphans", err.Error())
 	}
@@ -5427,7 +5493,7 @@ func runGodObj(args []string) int {
 		}
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("godobj", err.Error())
 	}
@@ -5464,7 +5530,7 @@ func runArity(args []string) int {
 		minArgs = value
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("arity", err.Error())
 	}
@@ -5520,7 +5586,7 @@ func runComplexity(args []string) int {
 	if len(targets) > 0 {
 		term = targets[0]
 	}
-	g, err := loadGraph(".")
+	g, err := loadGraphWithout(".", sectionFlowFunctions, sectionFieldUses, sectionTestEdges, sectionVariableUses, sectionCalls)
 	if err != nil {
 		return failCommand("complexity", err.Error())
 	}
@@ -5568,7 +5634,7 @@ func runCoupling(args []string) int {
 			term = a
 		}
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("coupling", err.Error())
 	}
@@ -5626,7 +5692,7 @@ func runDiagram(args []string) int {
 			maxDepth, _ = strconv.Atoi(strings.TrimPrefix(a, "--max-depth="))
 		}
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -5816,7 +5882,7 @@ func runHotspot(args []string) int {
 			return failCommandf("hotspot", "unknown argument: %s", args[i])
 		}
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("hotspot", err.Error())
 	}
@@ -5862,7 +5928,7 @@ func runDeps(args []string) int {
 			return failCommandf("deps", "unknown argument: %s", a)
 		}
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("deps", err.Error())
 	}
@@ -5900,7 +5966,7 @@ func runDependents(args []string) int {
 		return failCommand("dependents", "usage: gograph dependents <package>")
 	}
 	pkg := args[0]
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("dependents", err.Error())
 	}
@@ -5931,7 +5997,7 @@ func runChanges(args []string) int {
 			return failCommandf("changes", "unknown argument: %s", args[i])
 		}
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("changes", err.Error())
 	}
@@ -6040,7 +6106,7 @@ func runSource(args []string) int {
 	}
 	partial := g != nil
 	if !partial {
-		if g, err = loadGraph("."); err != nil {
+		if g, err = loadQueryGraph(); err != nil {
 			return failCommand("source", err.Error())
 		}
 	}
@@ -6098,7 +6164,7 @@ func runSource(args []string) int {
 			if err == nil || !partial {
 				return src, err
 			}
-			full, loadErr := loadGraph(".")
+			full, loadErr := loadQueryGraph()
 			if loadErr != nil {
 				return "", loadErr
 			}
@@ -6268,7 +6334,7 @@ func runPublic(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("public", "usage: gograph public <package>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("public", err.Error())
 	}
@@ -6281,7 +6347,7 @@ func runFields(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("fields", "usage: gograph fields <struct>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("fields", err.Error())
 	}
@@ -6294,7 +6360,7 @@ func runEmbeds(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("embeds", "usage: gograph embeds <struct>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("embeds", err.Error())
 	}
@@ -6307,7 +6373,7 @@ func runImports(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("imports", "usage: gograph imports <pkg>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("imports", err.Error())
 	}
@@ -6477,7 +6543,7 @@ func runRoutes(args []string) int {
 		query.Term = positionals[0]
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("routes", err.Error())
 	}
@@ -6590,7 +6656,7 @@ func runSQL(args []string) int {
 	if len(positionals) == 1 {
 		query.Term = positionals[0]
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("sql", err.Error())
 	}
@@ -6668,7 +6734,7 @@ func runErrors(args []string) int {
 	if len(filtered) > 0 {
 		term = filtered[0]
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("errors", err.Error())
 	}
@@ -6685,7 +6751,7 @@ func runHTTPCalls(args []string) int {
 	if len(args) > 0 {
 		term = args[0]
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("httpcalls", err.Error())
 	}
@@ -6713,7 +6779,7 @@ func runSkeleton(args []string) int {
 		files = append(files, arg)
 	}
 	args = files
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("skeleton", err.Error())
 	}
@@ -6773,7 +6839,7 @@ func runMutate(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("mutate", "usage: gograph mutate <Field>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("mutate", err.Error())
 	}
@@ -6804,7 +6870,7 @@ func runErrorFlowCommand(command string, args []string) int {
 		return failCommand(command, "Usage: gograph errorflow <error-string|ErrSymbol> [--no-tests]")
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand(command, err.Error())
 	}
@@ -6825,7 +6891,7 @@ func runConstructors(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("constructors", "Usage: gograph constructors <struct>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("constructors", "Error loading graph: %v", err)
 	}
@@ -7047,7 +7113,7 @@ func runReturnUsage(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("returnusage", "usage: gograph returnusage <function>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("returnusage", err.Error())
 	}
@@ -7075,7 +7141,7 @@ func runLiterals(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("literals", "usage: gograph literals <struct> [--no-tests]")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("literals", err.Error())
 	}
@@ -7093,7 +7159,7 @@ func runSchema(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("schema", "Usage: gograph schema <table>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("schema", "Error loading graph: %v", err)
 	}
@@ -7108,7 +7174,7 @@ func runGlobals(args []string) int {
 	} else {
 		return failCommand("globals", "Usage: gograph globals <package|dir>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("globals", "Error loading graph: %v", err)
 	}
@@ -7124,7 +7190,7 @@ func runFixtures(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("fixtures", "Usage: gograph fixtures <package>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("fixtures", "Error loading graph: %v", err)
 	}
@@ -7149,7 +7215,7 @@ func runBoundaries(args []string) int {
 			return failCommandf("boundaries", "unknown argument: %s", args[i])
 		}
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("boundaries", "Error loading graph: %v", err)
 	}
@@ -7226,7 +7292,7 @@ Flags:
 		depth = 20
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommandf("endpoint", "failed to load graph: %v", err)
 	}
@@ -7496,7 +7562,7 @@ func runRisk(args []string) int {
 		return failCommand("risk", "usage: gograph risk <symbol> OR gograph risk --uncommitted")
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("risk", err.Error())
 	}
@@ -7539,7 +7605,7 @@ func runExplain(args []string) int {
 	if !hasSingleTarget(args) {
 		return failCommand("explain", "usage: gograph explain <symbol>")
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("explain", err.Error())
 	}
@@ -7584,7 +7650,7 @@ func runWiki(args []string) int {
 		}
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -7613,7 +7679,7 @@ func runWiki(args []string) int {
 // highest-complexity function, orphan count, and god-object count.
 // Replaces: hotspot + coupling + orphans + complexity + godobj (5 tool calls → 1).
 func runSummary() int {
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("summary", err.Error())
 	}
@@ -7736,7 +7802,7 @@ func runUntested(args []string) int {
 		}
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("untested", err.Error())
 	}
@@ -7970,7 +8036,7 @@ func runUncovered(args []string) int {
 	if uncommitted == (sinceRef != "") || coverProfile == "" {
 		return failCommand("uncovered", usage)
 	}
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return failCommand("uncovered", err.Error())
 	}

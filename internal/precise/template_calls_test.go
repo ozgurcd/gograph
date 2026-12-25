@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/tools/go/callgraph/cha"
-
 	"github.com/ozgurcd/gograph/internal/buildctx"
 	"github.com/ozgurcd/gograph/internal/graph"
 )
@@ -33,14 +31,19 @@ func templateCallsOf(t *testing.T, library, tests string, symbols ...graph.Symbo
 		symbol.ID = "example.com/u::" + symbol.ID
 		g.Symbols = append(g.Symbols, symbol)
 	}
-	production, loaded, err := loadPrecisePackages(Options{Context: t.Context()}, root, g, config, nil)
+	load, collector, err := loadPrecisePackages(Options{Context: t.Context()}, root, g, config, nil)
 	requirePreciseEnrich(t, err)
-	if loaded == nil {
+	if load.all == nil {
 		t.Fatal("test packages were not loaded")
 	}
-	prog := buildRepositorySSA(production)
-	facts := collectTemplateCalls(newRepositoryFlow(prog, cha.CallGraph(prog), g, root), production, g)
-	facts.addTests(loaded, g, root)
+	prog := collector.ssa.prog
+	facts := collectTemplateCalls(newRepositoryFlow(prog, newCallGraph(prog), g, root), load.production, g)
+	load.loader.check(load.all)
+	reader := facts.testReader(load.all, g, root)
+	for _, pkg := range load.all {
+		reader.keeps(pkg, pkg)
+	}
+	reader.read()
 	return g, facts.finish(g)
 }
 

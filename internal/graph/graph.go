@@ -61,7 +61,7 @@ type Graph struct {
 	Mutations       []MutationEdge    `json:"mutations,omitempty"`
 	Literals        []LiteralEdge     `json:"literals,omitempty"`
 	HTTPCalls       []HTTPCallEdge    `json:"http_calls,omitempty"`
-	FlowFunctions   []FlowFunction    `json:"flow_functions,omitempty"`
+	FlowFunctions   FlowRecords       `json:"flow_functions,omitempty"`
 	Baseline        *GraphBaseline    `json:"baseline,omitempty"`
 	Build           *BuildMetadata    `json:"build,omitempty"`
 	// MakeCalls are make(...) calls whose size or capacity is not a literal,
@@ -86,6 +86,9 @@ type Graph struct {
 	// about the others; no other query treats them as calls. Only precise
 	// graphs record them.
 	UnfollowedCalls []UnfollowedCall `json:"unfollowed_calls,omitempty"`
+
+	// omittedFlow counts the flow functions that DecodeSections left out.
+	omittedFlow int
 }
 
 // TemplateCall links the declaration that holds a constant template text (a
@@ -668,9 +671,7 @@ type CallEdge struct {
 	// from mistaking a possible interface dispatch target for runtime certainty.
 	Resolution CallResolution `json:"resolution,omitempty"`
 	// ReturnUsage describes how the caller consumes the return value.
-	// Values: "discarded", "assigned", "partially_ignored", "returned",
-	//         "goroutine", "deferred", "" (nested/passed as argument).
-	ReturnUsage string `json:"return_usage,omitempty"`
+	ReturnUsage ReturnUsage `json:"return_usage,omitempty"`
 	// Potential marks a best-effort function value found in a call argument or
 	// assignment. BuildGraph resolves these candidates against repository
 	// function and method symbols before serializing the graph.
@@ -680,20 +681,6 @@ type CallEdge struct {
 	// call that receives it, so that call's target is never its target.
 	FunctionValue bool `json:"function_value,omitempty"`
 }
-
-type CallResolution string
-
-const (
-	CallResolutionStatic    CallResolution = "resolved_static"
-	CallResolutionCHA       CallResolution = "cha_possible_target"
-	CallResolutionSynthetic CallResolution = "synthetic_wrapper"
-	// CallResolutionFuncValue marks a call the type checker proves is a call
-	// through a function value (a func-typed field, variable or parameter),
-	// not a call of a declared function or method, or an interface call that
-	// no repository type can receive. It never matches a declaration by name; the function values stored there are recorded as
-	// references where they are assigned.
-	CallResolutionFuncValue CallResolution = "func_value"
-)
 
 // ImportEdge records an import statement in a file.
 type ImportEdge struct {

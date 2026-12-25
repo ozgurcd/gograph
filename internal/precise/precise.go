@@ -1,13 +1,17 @@
 package precise
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"go/token"
 	"go/types"
 	"maps"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,10 +19,8 @@ import (
 	"github.com/ozgurcd/gograph/internal/graph"
 	"github.com/ozgurcd/gograph/internal/scanner"
 	"github.com/ozgurcd/gograph/internal/sourcefs"
-	"golang.org/x/tools/go/callgraph/cha"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
-	"golang.org/x/tools/go/ssa/ssautil"
 )
 
 // Enrich applies type-checked precision to the graph.
@@ -43,6 +45,16 @@ func EnrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config) er
 type Options struct {
 	LowMemory bool
 	Context   context.Context
+
+	// original holds the calls and test edges as the parser recorded them.
+	original *calledRecords
+}
+
+func (options Options) window() window {
+	if options.LowMemory {
+		return window{packages: runtime.GOMAXPROCS(0), bytes: 1 << 20}
+	}
+	return window{packages: runtime.GOMAXPROCS(0)}
 }
 
 // EnrichWithOptions applies precise enrichment transactionally. The selective
@@ -59,21 +71,28 @@ func EnrichWithOptions(absRoot string, g *graph.Graph, config buildctx.Config, o
 		return fmt.Errorf("cannot enrich a nil graph")
 	}
 	enriched := cloneForPreciseEnrichment(g)
-	if err := enrichWithConfig(absRoot, &enriched, config, options); err != nil {
-		return err
+	options.original = setCallsAside(g, options.LowMemory)
+	defer options.original.close()
+	if options.LowMemory {
+		// The analysis does not read the flow records.
+		g.FlowFunctions = g.FlowFunctions.OnDisk()
+		enriched.FlowFunctions = g.FlowFunctions
 	}
-	if err := options.Context.Err(); err != nil {
-		return err
+	err := enrichWithConfig(absRoot, &enriched, config, options)
+	if err == nil {
+		err = options.Context.Err()
+	}
+	if err != nil {
+		return errors.Join(err, options.original.restore(g))
 	}
 	*g = enriched
 	return nil
 }
 
+// cloneForPreciseEnrichment shares the calls, test edges and symbols, of which
+// setCallsAside keeps a copy.
 func cloneForPreciseEnrichment(g *graph.Graph) graph.Graph {
 	enriched := *g
-	enriched.Symbols = append([]graph.SymbolNode(nil), g.Symbols...)
-	enriched.Calls = append([]graph.CallEdge(nil), g.Calls...)
-	enriched.TestEdges = append([]graph.TestEdge(nil), g.TestEdges...)
 	enriched.Implements = append([]graph.ImplementsEdge(nil), g.Implements...)
 	enriched.Mutations = append([]graph.MutationEdge(nil), g.Mutations...)
 	enriched.EnvReads = append([]graph.EnvRead(nil), g.EnvReads...)
@@ -102,13 +121,18 @@ func enrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config, op
 	if err := scanner.ValidateMaskedSourceLinks(absRoot, links); err != nil {
 		return fmt.Errorf("refusing precise analysis of unsafe repository or Go tool input: %w", err)
 	}
-	initial, tests, err := loadPrecisePackages(options, analysisRoot, g, config, flags)
+	load, collector, err := loadPrecisePackages(options, analysisRoot, g, config, flags)
 	if err != nil {
 		return err
 	}
-	templates, err := enrichProductionWithConfig(options.Context, absRoot, analysisRoot, g, initial, links)
+	templates, err := enrichProductionWithConfig(options.Context, absRoot, analysisRoot, g, load.production, collector, links)
 	if err != nil {
 		return err
+	}
+	collector.releaseProduction(g)
+	if options.LowMemory {
+		collector.fields.setAside()
+		defer collector.fields.close()
 	}
 	// The production package/type/SSA graph is now out of scope. In low-memory
 	// mode, reclaim it before the separate test-package type load so their peak
@@ -121,7 +145,13 @@ func enrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config, op
 	if err := options.Context.Err(); err != nil {
 		return err
 	}
-	testResolution, testResolutionErr := enrichTypedTestCalls(options.Context, analysisRoot, g, config, flags, tests, templates)
+	testResolution, testResolutionErr := enrichTypedTestCalls(options.Context, analysisRoot, g, config, flags, load, collector, templates, options)
+	if errors.Is(testResolutionErr, errRecordsLost) {
+		return testResolutionErr
+	}
+	if err := collector.fields.apply(g); err != nil {
+		return err
+	}
 	if err := options.Context.Err(); err != nil {
 		return err
 	}
@@ -148,92 +178,91 @@ func preciseAnalysisRoot(absRoot string, config buildctx.Config) string {
 	return analysisRoot
 }
 
-// A test load also returns the ordinary production packages. Share their
-// imports and type information but never feed test variants to production SSA.
-// Low-memory mode keeps the two phases separate to bound their live heaps.
-func loadPrecisePackages(options Options, analysisRoot string, g *graph.Graph, config buildctx.Config, flags []string) ([]*packages.Package, []*packages.Package, error) {
-	cfg := &packages.Config{
-		Context: options.Context,
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
-			packages.NeedImports | packages.NeedDeps | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedSyntax |
-			packages.NeedModule | packages.NeedForTest,
-		Dir:        analysisRoot,
-		Env:        config.Environment(),
-		BuildFlags: flags,
-		Tests:      !options.LowMemory,
-	}
+// preciseLoad is one listing of the repository's packages.
+type preciseLoad struct {
+	loader     *packageLoader
+	production []*packages.Package
+	// all also holds the test packages; nil when they need a load of their own.
+	all []*packages.Package
+}
 
+func listPrecisePackages(ctx context.Context, analysisRoot string, g *graph.Graph, config buildctx.Config, flags []string, tests bool) (*preciseLoad, error) {
 	patterns, err := packagePatterns(g, config)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	checkProduction := func(pkgs []*packages.Package) error {
-		if err := packageLoadErrorIn(pkgs, analysisRoot, cfg.Env); err != nil {
-			return err
-		}
-		return validatePackageCoverage(analysisRoot, pkgs, g)
-	}
-	if cfg.Tests {
-		loaded, err := packages.Load(cfg, patterns...)
-		if options.Context.Err() != nil {
-			return nil, nil, options.Context.Err()
-		}
-		var production []*packages.Package
-		for _, pkg := range loaded {
-			if pkg.ForTest != "" || pkg.Name == "main" && strings.HasSuffix(pkg.PkgPath, ".test") {
-				continue
-			}
-			production = append(production, pkg)
-		}
-		// If a test import or a driver interfered with production loading,
-		// retry without tests so production diagnostics stay independent.
-		if err == nil && checkProduction(production) == nil {
-			releaseDependencySyntax(loaded)
-			return production, loaded, nil
-		}
-		cfg.Tests = false
-	}
-	loaded, err := packages.Load(cfg, patterns...)
-	if options.Context.Err() != nil {
-		return nil, nil, options.Context.Err()
+	loader, selected, err := listPackages(&packages.Config{
+		Context: ctx, Dir: analysisRoot, Env: config.Environment(), BuildFlags: flags, Tests: tests,
+	}, patterns)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("packages.Load failed: %w", err)
+		return nil, err
 	}
-	if err := checkProduction(loaded); err != nil {
-		return nil, nil, err
+	load := &preciseLoad{loader: loader}
+	if tests {
+		load.all = selected
 	}
-	releaseDependencySyntax(loaded)
-	return loaded, nil, nil
-}
-
-// Imported packages still need their types, errors and file lists for SSA
-// stubs, diagnostics and source checks. Only selected packages need bodies.
-func releaseDependencySyntax(roots []*packages.Package) {
-	selected := make(map[*packages.Package]bool, len(roots))
-	for _, pkg := range roots {
-		selected[pkg] = true
-	}
-	packages.Visit(roots, nil, func(pkg *packages.Package) {
-		if !selected[pkg] {
-			pkg.Syntax = nil
-			pkg.TypesInfo = nil
+	for _, pkg := range selected {
+		if pkg.ForTest == "" && (pkg.Name != "main" || !strings.HasSuffix(pkg.PkgPath, ".test")) {
+			load.production = append(load.production, pkg)
 		}
-	})
+	}
+	return load, nil
 }
 
-func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot string, g *graph.Graph, initial []*packages.Package, links []string) (*templateFacts, error) {
+// loadPrecisePackages type-checks the production packages and collects what
+// the analysis needs from each of them. The test packages of the same listing
+// share their imports and types; the caller has them checked once it no longer
+// needs the production analysis.
+func loadPrecisePackages(options Options, analysisRoot string, g *graph.Graph, config buildctx.Config, flags []string) (*preciseLoad, *packageCollector, error) {
+	values := functionValues(g)
+	attempt := func(tests bool) (*preciseLoad, *packageCollector, error) {
+		load, err := listPrecisePackages(options.Context, analysisRoot, g, config, flags, tests)
+		if err != nil {
+			return nil, nil, fmt.Errorf("packages.Load failed: %w", err)
+		}
+		// Nothing may change g.Calls before they are copied.
+		if options.original != nil {
+			if err := options.original.wait(); err != nil {
+				return nil, nil, err
+			}
+			if options.LowMemory {
+				dropTestCalls(g)
+			}
+		}
+		collector := newPackageCollector(g, &fieldUses{}, values)
+		collector.collectProduction(load, g, options.window())
+		if err := options.Context.Err(); err != nil {
+			return nil, nil, err
+		}
+		if err := packageLoadErrorIn(load.production, analysisRoot, config.Environment()); err != nil {
+			return nil, nil, err
+		}
+		return load, collector, validatePackageCoverage(analysisRoot, load.production, g)
+	}
+	load, collector, err := attempt(true)
+	if err == nil || options.Context.Err() != nil {
+		return load, collector, err
+	}
+	// If a test import or a driver interfered with production loading, retry
+	// without tests so production diagnostics stay independent.
+	return attempt(false)
+}
+
+func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot string, g *graph.Graph, initial []*packages.Package, collector *packageCollector, links []string) (*templateFacts, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if err := validateLoadedSourcePaths(analysisRoot, initial); err != nil {
 		return nil, err
 	}
-	enrichPackageFacts(initial, g, nil)
+	collector.facts.apply(g, &interfaceImplementers{loaded: initial, symbols: collector.symbols})
 	g.UnfollowedCalls = nil
-	collectUnfollowedCalls(initial, g, false)
+	collector.unfollowed.apply(initial, g)
 
-	// Build SSA. ssa.InstantiateGenerics monomorphises generic functions
+	// The SSA was built package by package. ssa.InstantiateGenerics monomorphises generic functions
 	// and methods so CHA can see their call sites with source positions
 	// (Bug 9.B). Without it, every call into or out of a generic body
 	// produces a synthetic edge with edge.Site == nil — which the CHA
@@ -248,7 +277,7 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 	// dependency wrappers into unrelated same-signature repository methods.
 	// Local interface dispatch and promoted forwarding are protected by the
 	// precise call and promoted-wrapper integration tests below this package.
-	prog := buildRepositorySSA(initial)
+	prog := collector.ssa.prog
 
 	// 1. Precise Interface Satisfaction
 	var interfaces []*types.Interface
@@ -322,48 +351,33 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 	}
 
 	// 2. Precise Call Graph via CHA
-	cg := cha.CallGraph(prog)
-	if cg != nil {
+	cg := newCallGraph(prog)
+	{
 		// Existing AST-sourced call edges have no CalleeSymbolID (parser.go
-		// can't resolve callee types without the type checker). Build an
-		// index of those edges so CHA can:
+		// can't resolve callee types without the type checker). Find those
+		// edges by source position so CHA can:
 		//   (a) skip emitting duplicates, AND
 		//   (b) backfill CalleeSymbolID into the existing edge when CHA
 		//       resolves the same call site to a concrete target.
 		// Both the caller and callee are normalised with cleanName so the
-		// keys match what CHA produces (CHA strips package qualifiers; AST
+		// names match what CHA produces (CHA strips package qualifiers; AST
 		// does not).
-		astEdgeIdx := make(map[string]int)       // caller + callee + exact source site → edge
-		astEdgeIndices := make(map[string][]int) // caller + callee + exact source site → all edges
-		astSiteIdx := make(map[string]int)       // callee + exact source site → edge
-		astSiteIndices := make(map[string][]int) // callee + exact source site → all edges
-		syntheticEdges := make(map[string]struct{})
-		for i, edge := range g.Calls {
-			if edge.FunctionValue {
-				// Not a call: applyValueRefs has resolved it already.
-				continue
-			}
-			key := preciseCallKey(edge.CallerName, edge.CalleeRaw, edge.File, edge.Line, edge.Column)
-			astEdgeIdx[key] = i
-			astEdgeIndices[key] = append(astEdgeIndices[key], i)
-			siteKey := preciseSiteKey(edge.CalleeRaw, edge.File, edge.Line, edge.Column)
-			astSiteIdx[siteKey] = i
-			astSiteIndices[siteKey] = append(astSiteIndices[siteKey], i)
-			if edge.CallerSymbolID != "" && edge.CalleeSymbolID != "" &&
+		sites := newCallSites(g.Calls)
+		syntheticEdges := make(map[[2]string]struct{})
+		for i := range g.Calls {
+			edge := &g.Calls[i]
+			if !edge.FunctionValue && edge.CallerSymbolID != "" && edge.CalleeSymbolID != "" &&
 				(edge.Synthetic || edge.File == "" && edge.Line == 0) {
-				syntheticEdges[edge.CallerSymbolID+"->"+edge.CalleeSymbolID] = struct{}{}
+				syntheticEdges[[2]string{edge.CallerSymbolID, edge.CalleeSymbolID}] = struct{}{}
 			}
 		}
-		invokeGroups := make(map[string]*invokeCallGroup)
+		invokeGroups := make(map[invokedMethod]*invokeCallGroup)
 
-		for _, node := range cg.Nodes {
-			if node.Func == nil {
-				continue
-			}
+		for callerFn := range cg.functions {
+			bodyOf := callerFn
 			// Walk caller back to its source generic so even instantiated
 			// generic functions (whose Pkg pointer is nil) reach the rest of
 			// the loop. Origin() returns fn itself for non-generics.
-			callerFn := node.Func
 			if o := callerFn.Origin(); o != nil {
 				callerFn = o
 			}
@@ -373,144 +387,7 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 			}
 			callerName := cleanName(callerFn.Name())
 
-			for _, edge := range node.Out {
-				if edge.Callee == nil || edge.Callee.Func == nil {
-					continue
-				}
-				// Same Origin() canonicalisation for the callee — an
-				// instantiation like NewCache[string,int] resolves back to
-				// the source NewCache generic and gets a real Pkg pointer.
-				calleeFn := edge.Callee.Func
-				if o := calleeFn.Origin(); o != nil {
-					calleeFn = o
-				}
-				calleeSymID := ssaFuncToSymbolID(calleeFn)
-				if calleeFn.Pkg == nil && calleeSymID == "" {
-					continue
-				}
-				calleeName := cleanName(calleeFn.Name())
-
-				// Method promotion and implicit receiver adaptation are represented
-				// by synthetic SSA wrappers. Those wrappers deliberately have no
-				// *ssa.Package and their body call has no source position, but CHA
-				// may select the wrapper as the only valid target of an interface
-				// invoke. Retain the wrapper-to-declared-method edge so downstream
-				// reachability can traverse from the concrete implementation to the
-				// source method that actually executes.
-				if isSyntheticMethodWrapper(callerFn) {
-					calleePos := ssaFunctionOwnerPosition(prog.Fset, calleeFn)
-					if calleeSymID == "" || !pathWithinRoot(calleePos.Filename, analysisRoot) {
-						continue
-					}
-					syntheticKey := callerSymID + "->" + calleeSymID
-					if _, exists := syntheticEdges[syntheticKey]; !exists {
-						syntheticEdges[syntheticKey] = struct{}{}
-						g.Calls = append(g.Calls, graph.CallEdge{
-							CallerSymbolID: callerSymID,
-							CallerName:     ssaFuncDisplayName(callerFn),
-							CalleeRaw:      calleeName,
-							CalleeSymbolID: calleeSymID,
-							Synthetic:      true,
-							Precise:        true,
-							Resolution:     graph.CallResolutionSynthetic,
-						})
-					}
-					continue
-				}
-
-				if edge.Site == nil {
-					continue
-				}
-
-				pos := prog.Fset.Position(callSitePos(edge.Site))
-				if pos.Filename == "" || !pathWithinRoot(pos.Filename, analysisRoot) {
-					continue
-				}
-				// Normalize to a repo-relative path so the dedup key matches the
-				// AST-sourced edge keys (which use relative paths). Without this,
-				// every AST call edge gets a CHA duplicate because the keys never
-				// match (absolute vs. relative path for the same call site).
-				relFile, relErr := filepath.Rel(analysisRoot, pos.Filename)
-				if relErr != nil {
-					continue
-				}
-
-				// Resolve callee to a canonical symbol ID like
-				// "github.com/foo/bar::(*Service).Validate". This is the
-				// payload Bug 6 needed — exact symbol identity at call
-				// sites, so downstream queries can disambiguate same-named
-				// methods across types/packages without falling back to
-				// substring conflation. Pass the origin-resolved calleeFn
-				// so instantiations resolve to their source generic ID.
-				key := preciseCallKey(callerName, calleeName, relFile, pos.Line, pos.Column)
-				siteKey := preciseSiteKey(calleeName, relFile, pos.Line, pos.Column)
-				if edge.Site.Common().IsInvoke() {
-					// CHA intentionally emits one edge for every concrete method
-					// that can satisfy an interface invoke. Keep every in-repository
-					// target: collapsing this set into the first edge makes exact
-					// caller queries depend on nondeterministic map iteration order.
-					targetID := calleeSymID
-					resolution := graph.CallResolutionCHA
-					if exactTarget, ok := devirtualizedInvokeTarget(prog, edge.Site.Common()); ok {
-						exactFn := exactTarget
-						if origin := exactFn.Origin(); origin != nil {
-							exactFn = origin
-						}
-						exactID := ssaFuncToSymbolID(exactFn)
-						exactPos := ssaFunctionOwnerPosition(prog.Fset, exactFn)
-						if exactID == "" || !pathWithinRoot(exactPos.Filename, analysisRoot) {
-							// The receiver's concrete dynamic type is proven, but its
-							// implementation is outside this repository. Preserve the
-							// parser-owned unresolved call instead of retaining impossible
-							// in-repository CHA alternatives.
-							continue
-						}
-						targetID = exactID
-						resolution = graph.CallResolutionStatic
-					} else {
-						calleePos := ssaFunctionOwnerPosition(prog.Fset, calleeFn)
-						if targetID == "" || !pathWithinRoot(calleePos.Filename, analysisRoot) {
-							continue
-						}
-					}
-					// The exact source coordinate is the stable identity of the
-					// invocation. SSA gives closures synthetic caller names (Run$1),
-					// while the parser deliberately attributes their bodies to the
-					// enclosing symbol. Fall back to the source-site index so every
-					// concrete edge clones that parser provenance.
-					group := invokeGroups[siteKey]
-					if group == nil {
-						group = &invokeCallGroup{
-							prototype: graph.CallEdge{
-								CallerSymbolID: callerSymID,
-								CallerName:     callerName,
-								CalleeRaw:      calleeName,
-								File:           relFile,
-								Line:           pos.Line,
-								Column:         pos.Column,
-							},
-							targets: make(map[string]graph.CallResolution),
-						}
-						indices := astEdgeIndices[key]
-						if len(indices) == 0 {
-							indices = astSiteIndices[siteKey]
-						}
-						if len(indices) > 0 {
-							group.existingIndices = append(group.existingIndices, indices...)
-							// Clone the original AST edge so caller identity, selector
-							// spelling, return usage, and call-site provenance survive
-							// on every concrete target edge.
-							group.prototype = g.Calls[indices[0]]
-							group.prototype.CalleeSymbolID = ""
-						}
-						invokeGroups[siteKey] = group
-					}
-					currentResolution := group.targets[targetID]
-					if currentResolution == "" || currentResolution == graph.CallResolutionCHA && resolution == graph.CallResolutionStatic {
-						group.targets[targetID] = resolution
-					}
-					continue
-				}
+			forEachCall(bodyOf, func(site ssa.CallInstruction) {
 				// CHA treats unconstrained function values (for example the
 				// context.CancelFunc returned by context.WithTimeout, or a
 				// func-typed struct field) as calls to every function with a
@@ -518,51 +395,182 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 				// nor a resolution of the parser's edge, even when a candidate
 				// shares the field's name; markCallSitesOutsideCHA labels the
 				// parser edge as a function-value call instead.
-				if !edge.Site.Common().IsInvoke() && edge.Site.Common().StaticCallee() == nil {
-					continue
+				if !site.Common().IsInvoke() && site.Common().StaticCallee() == nil {
+					return
 				}
-				if existingIdx, dup := astEdgeIdx[key]; dup {
-					// Backfill: existing AST edge has no CalleeSymbolID.
-					// Fill it from CHA's resolution if we got one.
-					if calleeSymID != "" && (g.Calls[existingIdx].CalleeSymbolID == "" || g.Calls[existingIdx].CalleeSymbolID == calleeSymID) {
-						g.Calls[existingIdx].CalleeSymbolID = calleeSymID
-						g.Calls[existingIdx].Resolution = graph.CallResolutionStatic
+				for _, calleeFn := range cg.callees(site) {
+					// Same Origin() canonicalisation for the callee — an
+					// instantiation like NewCache[string,int] resolves back to
+					// the source NewCache generic and gets a real Pkg pointer.
+					if o := calleeFn.Origin(); o != nil {
+						calleeFn = o
 					}
-					continue
-				}
-				if existingIdx, dup := astSiteIdx[siteKey]; dup {
-					if calleeSymID != "" && (g.Calls[existingIdx].CalleeSymbolID == "" || g.Calls[existingIdx].CalleeSymbolID == calleeSymID) {
-						g.Calls[existingIdx].CalleeSymbolID = calleeSymID
-						g.Calls[existingIdx].Resolution = graph.CallResolutionStatic
+					calleeSymID := ssaFuncToSymbolID(calleeFn)
+					if calleeFn.Pkg == nil && calleeSymID == "" {
+						continue
 					}
-					continue
-				}
+					calleeName := cleanName(calleeFn.Name())
 
-				// AST already records direct external calls. New CHA edges are only
-				// valuable when their concrete target is defined in this repository;
-				// excluding dependency implementations prevents an interface call
-				// such as err.Error() from expanding across the whole module cache.
-				calleePos := ssaFunctionOwnerPosition(prog.Fset, calleeFn)
-				if !pathWithinRoot(calleePos.Filename, analysisRoot) {
-					continue
-				}
-				astEdgeIdx[key] = len(g.Calls)
-				astSiteIdx[siteKey] = len(g.Calls)
+					// Method promotion and implicit receiver adaptation are represented
+					// by synthetic SSA wrappers. Those wrappers deliberately have no
+					// *ssa.Package and their body call has no source position, but CHA
+					// may select the wrapper as the only valid target of an interface
+					// invoke. Retain the wrapper-to-declared-method edge so downstream
+					// reachability can traverse from the concrete implementation to the
+					// source method that actually executes.
+					if isSyntheticMethodWrapper(callerFn) {
+						calleePos := ssaFunctionOwnerPosition(prog.Fset, calleeFn)
+						if calleeSymID == "" || !pathWithinRoot(calleePos.Filename, analysisRoot) {
+							continue
+						}
+						syntheticKey := [2]string{callerSymID, calleeSymID}
+						if _, exists := syntheticEdges[syntheticKey]; !exists {
+							syntheticEdges[syntheticKey] = struct{}{}
+							g.Calls = append(g.Calls, graph.CallEdge{
+								CallerSymbolID: callerSymID,
+								CallerName:     ssaFuncDisplayName(callerFn),
+								CalleeRaw:      calleeName,
+								CalleeSymbolID: calleeSymID,
+								Synthetic:      true,
+								Precise:        true,
+								Resolution:     graph.CallResolutionSynthetic,
+							})
+						}
+						continue
+					}
 
-				// Append a new edge when a repository static call has no
-				// parser edge to backfill (for example, a compiler-lowered form).
-				g.Calls = append(g.Calls, graph.CallEdge{
-					CallerSymbolID: callerSymID,
-					CallerName:     callerName,
-					CalleeRaw:      calleeName,
-					CalleeSymbolID: calleeSymID,
-					File:           relFile,
-					Line:           pos.Line,
-					Column:         pos.Column,
-					Precise:        true,
-					Resolution:     graph.CallResolutionStatic,
-				})
-			}
+					pos := prog.Fset.Position(callSitePos(site))
+					if pos.Filename == "" || !pathWithinRoot(pos.Filename, analysisRoot) {
+						continue
+					}
+					// Normalize to a repo-relative path so the dedup key matches the
+					// AST-sourced edge keys (which use relative paths). Without this,
+					// every AST call edge gets a CHA duplicate because the keys never
+					// match (absolute vs. relative path for the same call site).
+					relFile, relErr := filepath.Rel(analysisRoot, pos.Filename)
+					if relErr != nil {
+						continue
+					}
+
+					// Resolve callee to a canonical symbol ID like
+					// "github.com/foo/bar::(*Service).Validate". This is the
+					// payload Bug 6 needed — exact symbol identity at call
+					// sites, so downstream queries can disambiguate same-named
+					// methods across types/packages without falling back to
+					// substring conflation. Pass the origin-resolved calleeFn
+					// so instantiations resolve to their source generic ID.
+					at := callSite{filepath.ToSlash(relFile), pos.Line, pos.Column}
+					var sameSite, sameCall []int // the parser's calls of calleeName here, and those by callerName
+					for _, index := range sites.at(at) {
+						if cleanName(g.Calls[index].CalleeRaw) == calleeName {
+							sameSite = append(sameSite, index)
+							if cleanName(g.Calls[index].CallerName) == callerName {
+								sameCall = append(sameCall, index)
+							}
+						}
+					}
+					if len(sameCall) > 0 {
+						sameSite = sameCall
+					}
+					if site.Common().IsInvoke() {
+						// CHA intentionally emits one edge for every concrete method
+						// that can satisfy an interface invoke. Keep every in-repository
+						// target: collapsing this set into the first edge makes exact
+						// caller queries depend on nondeterministic map iteration order.
+						targetID := calleeSymID
+						resolution := graph.CallResolutionCHA
+						if exactTarget, ok := devirtualizedInvokeTarget(prog, site.Common()); ok {
+							exactFn := exactTarget
+							if origin := exactFn.Origin(); origin != nil {
+								exactFn = origin
+							}
+							exactID := ssaFuncToSymbolID(exactFn)
+							exactPos := ssaFunctionOwnerPosition(prog.Fset, exactFn)
+							if exactID == "" || !pathWithinRoot(exactPos.Filename, analysisRoot) {
+								// The receiver's concrete dynamic type is proven, but its
+								// implementation is outside this repository. Preserve the
+								// parser-owned unresolved call instead of retaining impossible
+								// in-repository CHA alternatives.
+								continue
+							}
+							targetID = exactID
+							resolution = graph.CallResolutionStatic
+						} else {
+							calleePos := ssaFunctionOwnerPosition(prog.Fset, calleeFn)
+							if targetID == "" || !pathWithinRoot(calleePos.Filename, analysisRoot) {
+								continue
+							}
+						}
+						// The exact source coordinate is the stable identity of the
+						// invocation. SSA gives closures synthetic caller names (Run$1),
+						// while the parser deliberately attributes their bodies to the
+						// enclosing symbol. Fall back to the source-site index so every
+						// concrete edge clones that parser provenance.
+						invoked := invokedMethod{at, calleeName}
+						group := invokeGroups[invoked]
+						if group == nil {
+							group = &invokeCallGroup{
+								prototype: graph.CallEdge{
+									CallerSymbolID: callerSymID,
+									CallerName:     callerName,
+									CalleeRaw:      calleeName,
+									File:           relFile,
+									Line:           pos.Line,
+									Column:         pos.Column,
+								},
+								targets: make(map[string]graph.CallResolution),
+							}
+							if len(sameSite) > 0 {
+								group.existingIndices = sameSite
+								// Clone the original AST edge so caller identity, selector
+								// spelling, return usage, and call-site provenance survive
+								// on every concrete target edge.
+								group.prototype = g.Calls[sameSite[0]]
+								group.prototype.CalleeSymbolID = ""
+							}
+							invokeGroups[invoked] = group
+						}
+						currentResolution := group.targets[targetID]
+						if currentResolution == 0 || currentResolution == graph.CallResolutionCHA && resolution == graph.CallResolutionStatic {
+							group.targets[targetID] = resolution
+						}
+						continue
+					}
+					if len(sameSite) > 0 {
+						// Backfill: existing AST edge has no CalleeSymbolID.
+						// Fill it from CHA's resolution if we got one.
+						existing := &g.Calls[sameSite[len(sameSite)-1]]
+						if calleeSymID != "" && (existing.CalleeSymbolID == "" || existing.CalleeSymbolID == calleeSymID) {
+							existing.CalleeSymbolID = calleeSymID
+							existing.Resolution = graph.CallResolutionStatic
+						}
+						continue
+					}
+
+					// AST already records direct external calls. New CHA edges are only
+					// valuable when their concrete target is defined in this repository;
+					// excluding dependency implementations prevents an interface call
+					// such as err.Error() from expanding across the whole module cache.
+					calleePos := ssaFunctionOwnerPosition(prog.Fset, calleeFn)
+					if !pathWithinRoot(calleePos.Filename, analysisRoot) {
+						continue
+					}
+					// Append a new edge when a repository static call has no
+					// parser edge to backfill (for example, a compiler-lowered form).
+					g.Calls = append(g.Calls, graph.CallEdge{
+						CallerSymbolID: callerSymID,
+						CallerName:     callerName,
+						CalleeRaw:      calleeName,
+						CalleeSymbolID: calleeSymID,
+						File:           relFile,
+						Line:           pos.Line,
+						Column:         pos.Column,
+						Precise:        true,
+						Resolution:     graph.CallResolutionStatic,
+					})
+					sites.add(g.Calls, len(g.Calls)-1)
+				}
+			})
 		}
 		g.Calls = materializeInvokeCalls(g.Calls, invokeGroups)
 		markCallSitesOutsideCHA(prog, cg, g, analysisRoot, newInterfaceCallTargets(initial, g))
@@ -607,10 +615,9 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 	// 3b. Indirect mutations through mutating-method calls.
 	indirect := collectIndirectMutations(prog, analysisRoot, userMutators)
 	g.Mutations = append(g.Mutations, indirect...)
-	enrichMutationTypes(initial, g)
-	collectFieldUses(initial, g)
-	verifyRouteReceivers(initial, g)
-	enrichRouteFactories(initial, g)
+	collector.mutations.apply(g)
+	collector.receivers.apply(g)
+	collector.factories.apply(g)
 	flow := newRepositoryFlow(prog, cg, g, analysisRoot)
 	addUnfollowedCalls(g, collectCallbackCalls(flow))
 	templates := collectTemplateCalls(flow, initial, g)
@@ -622,17 +629,6 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 	}
 
 	return templates, nil
-}
-
-// buildRepositorySSA constructs bodies only for the packages selected from the
-// repository. Dependencies still have SSA package/type stubs so local calls can
-// refer to them, but their function bodies are deliberately absent. Building
-// dependency bodies increases precise-analysis memory and introduces
-// source-less dependency-wrapper edges that are not repository facts.
-func buildRepositorySSA(initial []*packages.Package) *ssa.Program {
-	prog, _ := ssautil.Packages(initial, ssa.InstantiateGenerics)
-	prog.Build()
-	return prog
 }
 
 func validateLoadedSourcePaths(root string, initial []*packages.Package) error {
@@ -848,12 +844,21 @@ func preciseTupleSignature(tuple *types.Tuple, variadic bool, owner *types.Packa
 	return strings.Join(parts, ", ")
 }
 
-func preciseCallKey(caller, callee, file string, line, column int) string {
-	return fmt.Sprintf("%s->%s@%s:%d:%d", cleanName(caller), cleanName(callee), file, line, column)
+// invokedMethod is a method called on an interface value.
+type invokedMethod struct {
+	site callSite
+	name string
 }
 
-func preciseSiteKey(callee, file string, line, column int) string {
-	return fmt.Sprintf("%s@%s:%d:%d", cleanName(callee), file, line, column)
+// forEachCall visits the calls in the body of fn.
+func forEachCall(fn *ssa.Function, visit func(ssa.CallInstruction)) {
+	for _, block := range fn.Blocks {
+		for _, instruction := range block.Instrs {
+			if site, ok := instruction.(ssa.CallInstruction); ok {
+				visit(site)
+			}
+		}
+	}
 }
 
 // packageLoadError reports type/load failures that packages.Load returns on
@@ -878,16 +883,15 @@ type invokeCallGroup struct {
 // invoke with one metadata-preserving edge per concrete repository target.
 // Both group and target ordering are explicit so output does not depend on the
 // iteration order of the SSA/CHA maps.
-func materializeInvokeCalls(calls []graph.CallEdge, groups map[string]*invokeCallGroup) []graph.CallEdge {
+func materializeInvokeCalls(calls []graph.CallEdge, groups map[invokedMethod]*invokeCallGroup) []graph.CallEdge {
 	if len(groups) == 0 {
 		return calls
 	}
 
-	groupKeys := make([]string, 0, len(groups))
-	for key := range groups {
-		groupKeys = append(groupKeys, key)
-	}
-	sort.Strings(groupKeys)
+	groupKeys := slices.SortedFunc(maps.Keys(groups), func(a, b invokedMethod) int {
+		return cmp.Or(strings.Compare(a.name, b.name), strings.Compare(a.site.file, b.site.file),
+			cmp.Compare(a.site.line, b.site.line), cmp.Compare(a.site.column, b.site.column))
+	})
 
 	replacements := make(map[int][]graph.CallEdge)
 	skip := make(map[int]bool)

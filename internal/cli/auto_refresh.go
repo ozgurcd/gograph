@@ -76,29 +76,30 @@ func analysisOutdated(g *graph.Graph) bool {
 // off, the graph is current, its build context changed (other tags or GOOS), another
 // caller's session refuses writes, or the rebuild fails. A graph that is
 // still stale afterwards keeps the usual stale warning.
-func refreshStaleLoadedGraph(g *graph.Graph, info os.FileInfo) *graph.Graph {
+func refreshStaleLoadedGraph(g *graph.Graph, info os.FileInfo) (*graph.Graph, error) {
 	if !autoRefresh.enabled || autoRefresh.done || g == nil || queryRev != "" {
-		return g
+		return g, nil
 	}
 	autoRefresh.done = true
 	stale := loadedGraphStale(g)
 	outdated := analysisOutdated(g)
 	if !stale.IsStale && !outdated || stale.BuildContextChanged {
-		return g
+		return g, nil
 	}
 	root := graphRoot(g)
 	if err := session.GuardCallerMutationAt(root, callerSessionID); err != nil {
-		return g
+		return g, nil
 	}
 	lastBuildReusedGraph = false
 	defer startPhase("index rebuild", "")()
-	if code := runQuietBuild(autoRefreshBuildArgs(g, root), graphSnapshot{g, info}); code != exitSuccess {
+	if code := runQuietBuild(autoRefreshBuildArgs(g, root), graphSnapshot{g: g, info: info}); code != exitSuccess {
 		reportAutoRefresh("the graph is stale and the automatic rebuild failed; answering from the stale graph")
-		return g
+		// g is not kept during the build, which needs the memory itself.
+		return loadGraphIgnoringRev(root)
 	}
 	refreshed, err := loadGraphIgnoringRev(root)
 	if err != nil {
-		return g
+		return nil, err
 	}
 	files := "the Go build context"
 	if count := len(stale.ChangedFiles); count > 0 {
@@ -114,7 +115,7 @@ func refreshStaleLoadedGraph(g *graph.Graph, info os.FileInfo) *graph.Graph {
 		action = "a concurrent build rebuilt the stale graph"
 	}
 	reportAutoRefresh(fmt.Sprintf("%s (%s) before answering; --no-refresh or GOGRAPH_NO_REFRESH=1 turns this off", action, files))
-	return refreshed
+	return refreshed, nil
 }
 
 // lastBuildReusedGraph is set when runBuild returned without building

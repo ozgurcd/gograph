@@ -90,8 +90,8 @@ func TestWorkspacePathRanksProductionThenTyped(t *testing.T) {
 	t.Run("typed before heuristic", func(t *testing.T) {
 		member := workspaceRankMember("app", "Start", "HeuristicMid", "TypedMid", "End")
 		member.Graph.Calls = []graph.CallEdge{
-			workspaceRankCall(member, "Start", "HeuristicMid", "path.go", ""),
-			workspaceRankCall(member, "HeuristicMid", "End", "path.go", ""),
+			workspaceRankCall(member, "Start", "HeuristicMid", "path.go", 0),
+			workspaceRankCall(member, "HeuristicMid", "End", "path.go", 0),
 			workspaceRankCall(member, "Start", "TypedMid", "path.go", graph.CallResolutionStatic),
 			workspaceRankCall(member, "TypedMid", "End", "path.go", graph.CallResolutionStatic),
 		}

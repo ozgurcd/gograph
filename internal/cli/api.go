@@ -26,7 +26,7 @@ func runAPI(args []string) int {
 		return 1
 	}
 
-	currentGraph, err := loadGraph(".")
+	currentGraph, err := loadQueryGraph()
 	if err != nil {
 		if jsonMode {
 			return PrintJSON(errEnvelope("api", err.Error()))

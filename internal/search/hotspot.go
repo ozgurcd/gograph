@@ -48,18 +48,31 @@ func Hotspot(g *graph.Graph, top int, includeTests bool) []HotspotResult {
 // Error method) counts for none of them; a site with one possible target
 // counts for it. It also returns how many such sites were left out.
 func HotspotWith(g *graph.Graph, top int, includeTests bool, possible bool) ([]HotspotResult, int) {
-	include := func(call graph.CallEdge) bool {
+	include := func(call *graph.CallEdge) bool {
 		return includeTests || !isTestFile(call.File)
 	}
-	calls := g.Calls
-	skipped := 0
+	var skip func(*graph.CallEdge) bool
+	dropped := make(map[sourceCallSiteKey]struct{})
 	if !possible {
-		calls, skipped = withoutMultiTargetDispatch(g.Calls, include)
+		multiple := multiTargetDispatch(g.Calls)
+		skip = func(call *graph.CallEdge) bool {
+			if call.Resolution != graph.CallResolutionCHA || !hasSourceCallLocation(call) {
+				return false
+			}
+			key := callSourceSiteKey(call)
+			if !multiple[key] {
+				return false
+			}
+			if include(call) {
+				dropped[key] = struct{}{}
+			}
+			return true
+		}
 	}
 	// Count distinct source expressions per resolved target. Wrapper targets
 	// forward their counts to the promoted source method; unresolved legacy
 	// calls retain the raw-name fallback.
-	incomingByID, incomingRaw := sourceTargetCallCounts(calls, include)
+	incomingByID, incomingRaw := sourceTargetCallCounts(g.Calls, skip, include)
 
 	var results []HotspotResult
 	for _, s := range g.Symbols {
@@ -110,37 +123,25 @@ func HotspotWith(g *graph.Graph, top int, includeTests bool, possible bool) ([]H
 	if top > 0 && len(results) > top {
 		results = results[:top]
 	}
-	return results, skipped
+	return results, len(dropped)
 }
 
-// withoutMultiTargetDispatch drops the possible-target edges of every source
-// call site that has more than one distinct possible target, and returns the
-// number of included sites dropped.
-func withoutMultiTargetDispatch(calls []graph.CallEdge, include func(graph.CallEdge) bool) ([]graph.CallEdge, int) {
-	targets := make(map[sourceCallSiteKey]map[string]struct{})
-	for _, call := range calls {
+// multiTargetDispatch returns the source call sites that have more than one
+// distinct possible target.
+func multiTargetDispatch(calls []graph.CallEdge) map[sourceCallSiteKey]bool {
+	first := newSiteRecords[sourceCallSiteKey, string](calls)
+	multiple := make(map[sourceCallSiteKey]bool)
+	for i := range calls {
+		call := &calls[i]
 		if call.Resolution != graph.CallResolutionCHA || call.CalleeSymbolID == "" || !hasSourceCallLocation(call) {
 			continue
 		}
-		key := callSourceSiteKey(call)
-		if targets[key] == nil {
-			targets[key] = make(map[string]struct{})
+		targets, key := first.at(call), callSourceSiteKey(call)
+		if target, exists := targets[key]; !exists {
+			targets[key] = call.CalleeSymbolID
+		} else if target != call.CalleeSymbolID {
+			multiple[key] = true
 		}
-		targets[key][call.CalleeSymbolID] = struct{}{}
 	}
-	kept := make([]graph.CallEdge, 0, len(calls))
-	dropped := make(map[sourceCallSiteKey]struct{})
-	for _, call := range calls {
-		if call.Resolution == graph.CallResolutionCHA && hasSourceCallLocation(call) {
-			key := callSourceSiteKey(call)
-			if len(targets[key]) > 1 {
-				if include(call) {
-					dropped[key] = struct{}{}
-				}
-				continue
-			}
-		}
-		kept = append(kept, call)
-	}
-	return kept, len(dropped)
+	return multiple
 }

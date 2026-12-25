@@ -95,35 +95,47 @@ func countComplexity(body *ast.BlockStmt) int {
 // UNKNOWN.
 func Complexity(g *graph.Graph, term string) []ComplexityResult {
 	tl := strings.ToLower(term)
-	fset := token.NewFileSet()
 	sourceReader, sourceRootErr := sourcefs.Open(g.Root)
 	if sourceReader != nil {
 		defer func() { _ = sourceReader.Close() }()
 	}
 
-	// Cache parsed files to avoid re-parsing the same file multiple times.
-	type astFile struct {
-		f   *ast.File
-		err error
+	// Each file is parsed once, and only the scores of its functions are kept,
+	// by line: the syntax trees of a repository outweigh its graph.
+	type fileScores struct {
+		byLine map[int]int
+		err    error
 	}
-	parsed := make(map[string]*astFile)
+	scored := make(map[string]fileScores)
 
-	parseFile := func(path string) (*ast.File, error) {
-		if cached, ok := parsed[path]; ok {
-			return cached.f, cached.err
-		}
+	readScores := func(path string) (map[int]int, error) {
 		if sourceRootErr != nil {
-			parsed[path] = &astFile{err: sourceRootErr}
 			return nil, sourceRootErr
 		}
 		data, err := sourceReader.ReadFile(path)
 		if err != nil {
-			parsed[path] = &astFile{err: err}
 			return nil, err
 		}
-		f, err := parser.ParseFile(fset, path, data, 0)
-		parsed[path] = &astFile{f: f, err: err}
-		return f, err
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, path, data, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, err
+		}
+		scores := make(map[int]int)
+		for _, decl := range file.Decls {
+			if function, ok := decl.(*ast.FuncDecl); ok && function.Body != nil {
+				scores[fset.Position(function.Pos()).Line] = countComplexity(function.Body)
+			}
+		}
+		return scores, nil
+	}
+	scoresOf := func(path string) (map[int]int, error) {
+		scores, ok := scored[path]
+		if !ok {
+			scores.byLine, scores.err = readScores(path)
+			scored[path] = scores
+		}
+		return scores.byLine, scores.err
 	}
 
 	var results []ComplexityResult
@@ -145,7 +157,7 @@ func Complexity(g *graph.Graph, term string) []ComplexityResult {
 		}
 
 		// Parse the source file.
-		astf, err := parseFile(sym.File)
+		scores, err := scoresOf(sym.File)
 		if err != nil {
 			// If we can't parse the file, report complexity as -1.
 			results = append(results, ComplexityResult{
@@ -159,18 +171,10 @@ func Complexity(g *graph.Graph, term string) []ComplexityResult {
 		}
 
 		// Find the matching function declaration by line number.
-		score := 1
-		ast.Inspect(astf, func(n ast.Node) bool {
-			switch decl := n.(type) {
-			case *ast.FuncDecl:
-				pos := fset.Position(decl.Pos())
-				if pos.Line == sym.Line && decl.Body != nil {
-					score = countComplexity(decl.Body)
-					return false
-				}
-			}
-			return true
-		})
+		score, found := scores[sym.Line]
+		if !found {
+			score = 1
+		}
 
 		results = append(results, ComplexityResult{
 			Symbol: displayName,

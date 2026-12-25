@@ -85,8 +85,8 @@ func TestPathRanksProductionBeforeTests(t *testing.T) {
 func TestPathRanksTypedBeforeHeuristic(t *testing.T) {
 	g := rankedPathGraph("Start", "HeuristicMid", "TypedMid", "End")
 	g.Calls = []graph.CallEdge{
-		rankedCall("Start", "HeuristicMid", "path.go", ""),
-		rankedCall("HeuristicMid", "End", "path.go", ""),
+		rankedCall("Start", "HeuristicMid", "path.go", 0),
+		rankedCall("HeuristicMid", "End", "path.go", 0),
 		rankedCall("Start", "TypedMid", "path.go", graph.CallResolutionStatic),
 		rankedCall("TypedMid", "End", "path.go", graph.CallResolutionStatic),
 	}

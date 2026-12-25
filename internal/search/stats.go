@@ -45,7 +45,7 @@ func Stats(g *graph.Graph) StatsResult {
 		SQLs:               len(g.SQLs),
 		EnvReads:           len(g.EnvReads),
 		TestEdges:          len(g.TestEdges),
-		FlowFunctions:      len(g.FlowFunctions),
+		FlowFunctions:      g.FlowFunctionCount(),
 		BuildStatus:        "unknown",
 	}
 	if g.Build != nil {

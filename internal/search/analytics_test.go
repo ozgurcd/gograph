@@ -506,10 +506,10 @@ func TestDeps_EmptyGraph(t *testing.T) {
 func buildReturnUsageGraph() *graph.Graph {
 	return &graph.Graph{
 		Calls: []graph.CallEdge{
-			{CallerName: "CreateUser", CalleeRaw: "validateInput", File: "handler.go", Line: 10, ReturnUsage: "discarded"},
-			{CallerName: "CreateUser", CalleeRaw: "db.Save", File: "handler.go", Line: 12, ReturnUsage: "assigned"},
-			{CallerName: "UpdateUser", CalleeRaw: "validateInput", File: "handler.go", Line: 20, ReturnUsage: "partially_ignored"},
-			{CallerName: "DeleteUser", CalleeRaw: "validateInput", File: "handler.go", Line: 30, ReturnUsage: "returned"},
+			{CallerName: "CreateUser", CalleeRaw: "validateInput", File: "handler.go", Line: 10, ReturnUsage: graph.ReturnDiscarded},
+			{CallerName: "CreateUser", CalleeRaw: "db.Save", File: "handler.go", Line: 12, ReturnUsage: graph.ReturnAssigned},
+			{CallerName: "UpdateUser", CalleeRaw: "validateInput", File: "handler.go", Line: 20, ReturnUsage: graph.ReturnPartiallyIgnored},
+			{CallerName: "DeleteUser", CalleeRaw: "validateInput", File: "handler.go", Line: 30, ReturnUsage: graph.ReturnReturned},
 			{CallerName: "ListUsers", CalleeRaw: "validateInput", File: "handler.go", Line: 40},
 		},
 	}

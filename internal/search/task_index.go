@@ -34,6 +34,7 @@ var TaskIndex = []TaskIndexEntry{
 	{"complexity hot spots", "gograph complexity --no-tests --top 20; gograph hotspot", "gograph_complexity, gograph_hotspot"},
 	{"HTTP routes and SQL", "gograph routes; gograph sql", "gograph_routes, gograph_sql"},
 	{"is the index fresh? rebuild it", "gograph stale; gograph build . --precise", "gograph_stale"},
+	{"short of memory, or build too slow", "gograph <command> --optimize=memory|speed (same answers)", "start with: gograph mcp --optimize=memory"},
 	{"what changed in this gograph release", "gograph whatsnew [--since vX.Y.Z]", "gograph_capabilities (version)"},
 	{"details for one command", "gograph <command> --help", "tools/list descriptions"},
 }
@@ -47,6 +48,6 @@ func TaskIndexText() string {
 	}
 	sb.WriteString("Full reference below; `gograph <command> --help` shows one command.\n")
 	sb.WriteString("Skip tests that already passed: gograph tests --uncommitted --skip-passed --run\n")
-	sb.WriteString("Topics: gograph help test-memory (skipping passed tests), gograph help caches (shared graphs).\n\n")
+	sb.WriteString("Topics: gograph help test-memory (skipping passed tests), gograph help caches (shared graphs), gograph help memory (--optimize).\n\n")
 	return sb.String()
 }

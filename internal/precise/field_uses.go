@@ -4,68 +4,76 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/ozgurcd/gograph/internal/graph"
 	"golang.org/x/tools/go/packages"
 )
 
-// collectFieldUses records every type-checked struct-field selector and keyed
+// fieldUses collects every type-checked struct-field selector and keyed
 // composite-literal element in the graph's selected files. It replaces any
 // previous field uses, because precise enrichment recomputes them each run.
-func collectFieldUses(pkgs []*packages.Package, g *graph.Graph) {
-	collectFieldUsesInto(pkgs, g, false)
+type fieldUses struct {
+	files *sourceFiles
+	uses  []graph.FieldUse
+	aside *setAside[graph.FieldUse] // further ones, or nil
+	done  map[string]bool           // files; a test variant holds those of its package again
 }
 
-// collectTestFieldUses adds the field uses of the typed test packages to the
-// production uses, so field reads and writes in _test.go files are found.
-func collectTestFieldUses(pkgs []*packages.Package, g *graph.Graph) {
-	collectFieldUsesInto(pkgs, g, true)
-}
-
-func collectFieldUsesInto(pkgs []*packages.Package, g *graph.Graph, merge bool) {
-	selected := make(map[string]bool, len(g.Files))
-	for _, file := range g.Files {
-		selected[filepath.ToSlash(file.Path)] = true
+func (fields *fieldUses) add(pkg *packages.Package) {
+	if pkg.TypesInfo == nil || pkg.Fset == nil {
+		return
 	}
-	base := absoluteSourcePath(g.Root, ".")
 	seen := make(map[graph.FieldUse]bool)
-	var uses []graph.FieldUse
-	if merge {
-		for _, use := range g.FieldUses {
-			seen[use] = true
-			uses = append(uses, use)
-		}
-	}
 	add := func(use graph.FieldUse) {
-		if use.TypeName == "" || seen[use] {
-			return
+		if use.TypeName != "" && !seen[use] {
+			seen[use] = true
+			fields.uses = append(fields.uses, use)
 		}
-		seen[use] = true
-		uses = append(uses, use)
 	}
-	for _, pkg := range pkgs {
-		if pkg.TypesInfo == nil || pkg.Fset == nil {
+	for _, file := range pkg.Syntax {
+		rel, selected := fields.files.resolvedPath(pkg, file)
+		if !selected || fields.done[rel] {
 			continue
 		}
-		for _, file := range pkg.Syntax {
-			filename := pkg.Fset.Position(file.Pos()).Filename
-			rel, err := filepath.Rel(base, absoluteSourcePath(g.Root, filename))
-			if err != nil || !selected[filepath.ToSlash(rel)] {
-				continue
-			}
-			rel = filepath.ToSlash(rel)
-			for _, declaration := range file.Decls {
-				function := ""
-				if fn, ok := declaration.(*ast.FuncDecl); ok {
-					function = fn.Name.Name
-					if fn.Recv != nil && len(fn.Recv.List) > 0 {
-						function = "(" + types.ExprString(fn.Recv.List[0].Type) + ")." + function
-					}
+		if fields.done == nil {
+			fields.done = map[string]bool{}
+		}
+		fields.done[rel] = true
+		for _, declaration := range file.Decls {
+			function := ""
+			if fn, ok := declaration.(*ast.FuncDecl); ok {
+				function = fn.Name.Name
+				if fn.Recv != nil && len(fn.Recv.List) > 0 {
+					function = "(" + types.ExprString(fn.Recv.List[0].Type) + ")." + function
 				}
-				collectDeclarationFieldUses(pkg, declaration, rel, function, add)
 			}
+			collectDeclarationFieldUses(pkg, declaration, rel, function, add)
+		}
+	}
+}
+
+// setAside moves the uses found so far to a temporary file.
+func (fields *fieldUses) setAside() {
+	fields.aside = setAsideRecords(fields.uses, true)
+	fields.uses = nil
+}
+
+func (fields *fieldUses) close() {
+	fields.aside.close()
+}
+
+func (fields *fieldUses) apply(g *graph.Graph) error {
+	uses := fields.uses
+	if fields.aside != nil {
+		uses = slices.Grow(uses, fields.aside.count)
+		var err error
+		for use := range fields.aside.each(&err) {
+			uses = append(uses, use)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	sort.Slice(uses, func(i, j int) bool {
@@ -81,7 +89,8 @@ func collectFieldUsesInto(pkgs []*packages.Package, g *graph.Graph, merge bool) 
 		}
 		return left.Access < right.Access
 	})
-	g.FieldUses = uses
+	g.FieldUses = slices.Clip(uses)
+	return nil
 }
 
 func collectDeclarationFieldUses(pkg *packages.Package, declaration ast.Decl, file, function string, add func(graph.FieldUse)) {

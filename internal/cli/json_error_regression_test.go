@@ -33,7 +33,7 @@ func decodeCommandEnvelope(t *testing.T, stdout, stderr string) commandEnvelope 
 
 func TestCLIJSONFailuresUseCommandEnvelope(t *testing.T) {
 	validRoot := writeCLIParityGraph(t, &graph.Graph{
-		FlowFunctions: []graph.FlowFunction{{ID: "example.com/json::Idle", Name: "Idle", File: "main.go"}},
+		FlowFunctions: graph.PackFlow([]graph.FlowFunction{{ID: "example.com/json::Idle", Name: "Idle", File: "main.go"}}),
 	})
 	invalidConfig := filepath.Join(validRoot, "bad-flow.json")
 	if err := os.WriteFile(invalidConfig, []byte(`{"sanitizers":`), 0o600); err != nil {
@@ -123,7 +123,7 @@ func TestCLIFilesOnlyEmptyResultsWriteNothing(t *testing.T) {
 		{name: "result list", graph: &graph.Graph{}, args: []string{"query", "absent", "--files-only"}},
 		{
 			name:  "flow",
-			graph: &graph.Graph{FlowFunctions: []graph.FlowFunction{{ID: "example.com/json::Idle", Name: "Idle", File: "main.go"}}},
+			graph: &graph.Graph{FlowFunctions: graph.PackFlow([]graph.FlowFunction{{ID: "example.com/json::Idle", Name: "Idle", File: "main.go"}})},
 			args:  []string{"flow", "--files-only"},
 		},
 	}

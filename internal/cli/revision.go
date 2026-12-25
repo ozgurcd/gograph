@@ -11,7 +11,6 @@ import (
 	"github.com/ozgurcd/gograph/internal/baseline"
 	"github.com/ozgurcd/gograph/internal/gitenv"
 	"github.com/ozgurcd/gograph/internal/graph"
-	"github.com/ozgurcd/gograph/internal/memorylimit"
 	"github.com/ozgurcd/gograph/internal/search"
 )
 
@@ -217,7 +216,7 @@ func buildRevisionGraph(root string, tags, excludes []string, precise bool) erro
 	if precise {
 		var preciseErr error
 		g, _, preciseErr = preciseFromStore(root, g, config, configErr, func() error {
-			return enrichGraphPreciselyWithMemory(root, g, config, configErr, memorylimit.Standard())
+			return enrichGraphPreciselyWithMemory(root, g, config, configErr, defaultMemoryPolicy())
 		})
 		if preciseErr != nil {
 			fmt.Fprintf(os.Stderr, "warning: precise analysis of the revision failed, its answers use the AST graph: %v\n", preciseErr)

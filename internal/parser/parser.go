@@ -39,6 +39,9 @@ type FileResult struct {
 	MakeCalls     []graph.MakeCall
 	HTTPCalls     []graph.HTTPCallEdge
 	FlowFunctions []graph.FlowFunction
+	// PackedFlow holds the flow functions of a file taken from an earlier
+	// graph instead of FlowFunctions.
+	PackedFlow graph.FlowRecords
 }
 
 // ParseFile parses a single .go file and extracts its nodes.
@@ -1605,13 +1608,10 @@ func isContextArgument(expr ast.Expr, contextNames map[string]bool) bool {
 
 // buildReturnUsageMap walks a function body at the statement level and returns
 // a map from each direct CallExpr position to a usage label describing how the
-// caller consumes the call's return value.
-// Values: "discarded", "assigned", "partially_ignored", "returned",
-//
-//	"goroutine", "deferred". Calls nested inside other expressions are
-//	not recorded (they are "passed" by convention at query time).
-func buildReturnUsageMap(body *ast.BlockStmt) map[token.Pos]string {
-	m := make(map[token.Pos]string)
+// caller consumes the call's return value. Calls nested inside other
+// expressions are not recorded (they are "passed" by convention at query time).
+func buildReturnUsageMap(body *ast.BlockStmt) map[token.Pos]graph.ReturnUsage {
+	m := make(map[token.Pos]graph.ReturnUsage)
 	if body == nil {
 		return m
 	}
@@ -1619,17 +1619,17 @@ func buildReturnUsageMap(body *ast.BlockStmt) map[token.Pos]string {
 	return m
 }
 
-func classifyStmtListUsage(stmts []ast.Stmt, m map[token.Pos]string) {
+func classifyStmtListUsage(stmts []ast.Stmt, m map[token.Pos]graph.ReturnUsage) {
 	for _, s := range stmts {
 		classifyOneStmtUsage(s, m)
 	}
 }
 
-func classifyOneStmtUsage(stmt ast.Stmt, m map[token.Pos]string) {
+func classifyOneStmtUsage(stmt ast.Stmt, m map[token.Pos]graph.ReturnUsage) {
 	switch s := stmt.(type) {
 	case *ast.ExprStmt:
 		if call, ok := s.X.(*ast.CallExpr); ok {
-			m[call.Pos()] = "discarded"
+			m[call.Pos()] = graph.ReturnDiscarded
 		}
 	case *ast.AssignStmt:
 		for _, rhs := range s.Rhs {
@@ -1642,22 +1642,22 @@ func classifyOneStmtUsage(stmt ast.Stmt, m map[token.Pos]string) {
 					}
 				}
 				if hasBlank {
-					m[call.Pos()] = "partially_ignored"
+					m[call.Pos()] = graph.ReturnPartiallyIgnored
 				} else {
-					m[call.Pos()] = "assigned"
+					m[call.Pos()] = graph.ReturnAssigned
 				}
 			}
 		}
 	case *ast.ReturnStmt:
 		for _, res := range s.Results {
 			if call, ok := res.(*ast.CallExpr); ok {
-				m[call.Pos()] = "returned"
+				m[call.Pos()] = graph.ReturnReturned
 			}
 		}
 	case *ast.GoStmt:
-		m[s.Call.Pos()] = "goroutine"
+		m[s.Call.Pos()] = graph.ReturnGoroutine
 	case *ast.DeferStmt:
-		m[s.Call.Pos()] = "deferred"
+		m[s.Call.Pos()] = graph.ReturnDeferred
 	case *ast.IfStmt:
 		if s.Init != nil {
 			classifyOneStmtUsage(s.Init, m)

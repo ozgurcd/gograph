@@ -91,8 +91,8 @@ func TestParseFile_Features(t *testing.T) {
 	t.Run("Return Usage Classified", func(t *testing.T) {
 		usage := make(map[string]string) // callee → usage
 		for _, c := range result.Calls {
-			if c.CalleeRaw == "helper" && c.ReturnUsage != "" {
-				usage[c.ReturnUsage] = c.ReturnUsage
+			if c.CalleeRaw == "helper" && c.ReturnUsage != 0 {
+				usage[c.ReturnUsage.String()] = c.ReturnUsage.String()
 			}
 		}
 		if usage["discarded"] == "" {

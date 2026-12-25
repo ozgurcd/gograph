@@ -62,7 +62,7 @@ func main() { _ = Work() }
 			{ID: "example.com/audit::Global", Name: "Global", Kind: graph.KindVar, PackageName: "sample", File: "main.go", Line: 2, EndLine: 2},
 			{ID: "example.com/audit::TestFixture", Name: "TestFixture", Kind: graph.KindStruct, PackageName: "sample", File: "main_test.go", Line: 3, EndLine: 3},
 		},
-		Calls:       []graph.CallEdge{{CallerSymbolID: "example.com/audit::main", CallerName: "main", CalleeSymbolID: "example.com/audit::Work", CalleeRaw: "Work", File: "main.go", Line: 5, ReturnUsage: "assigned"}},
+		Calls:       []graph.CallEdge{{CallerSymbolID: "example.com/audit::main", CallerName: "main", CalleeSymbolID: "example.com/audit::Work", CalleeRaw: "Work", File: "main.go", Line: 5, ReturnUsage: graph.ReturnAssigned}},
 		Imports:     []graph.ImportEdge{{FromFile: "main.go", FromPackage: "sample", ImportPath: "fmt"}},
 		Routes:      []graph.HTTPRoute{{Method: "GET", Path: "/work", Handler: "Work", File: "main.go", Line: 5}},
 		SQLs:        []graph.SQLEdge{{Query: "SELECT 1", Function: "Work", File: "main.go", Line: 4}},
@@ -74,13 +74,13 @@ func main() { _ = Work() }
 		Mutations:   []graph.MutationEdge{{TypeName: "Config", Field: "Root", Function: "Work", File: "main.go", Line: 4}},
 		Literals:    []graph.LiteralEdge{{TypeName: "Config", Function: "NewConfig", File: "main.go", Line: 4}},
 		HTTPCalls:   []graph.HTTPCallEdge{{SourceFile: "main.go", SourceLine: 4, FunctionName: "Work", Method: "GET", URL: "https://example.test/work"}},
-		FlowFunctions: []graph.FlowFunction{{
+		FlowFunctions: graph.PackFlow([]graph.FlowFunction{{
 			ID: "example.com/audit::Work", Name: "Work", File: "main.go",
 			Facts: []graph.FlowFact{
 				{Kind: "source", Target: "token", SourceKind: "environment", Detail: "os.Getenv(AUDIT_TOKEN)", Line: 4},
 				{Kind: "sink", Inputs: []string{"token"}, Callee: "os.WriteFile", SinkKind: "filesystem", Detail: "os.WriteFile(token, nil, 0600)", Line: 4},
 			},
-		}},
+		}}),
 	}
 	data, err := json.Marshal(g)
 	if err != nil {

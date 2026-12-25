@@ -1,10 +1,11 @@
 package precise
 
 import (
-	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
+	"slices"
 	"sort"
 
 	"golang.org/x/tools/go/packages"
@@ -17,29 +18,43 @@ import (
 // function-value reference (a name passed as a call argument or assigned):
 // the repository functions it denotes, or that it denotes no function.
 type valueRefVerdict struct {
-	targets     map[string]bool // repository function symbol IDs
-	possible    map[string]bool // methods of repository types an interface method value may denote
-	function    bool            // some occurrence denotes a function or method value
-	ofInterface bool            // some occurrence denotes a method of an interface
-	other       bool            // some occurrence denotes no function (a field, variable, constant)
+	targets map[string]bool // repository function symbol IDs
+	// interfaces are the method values taken from interfaces. The methods
+	// they may denote are only known once all packages are type-checked.
+	interfaces  []interfaceValue
+	function    bool // some occurrence denotes a function or method value
+	ofInterface bool // some occurrence denotes a method of an interface
+	other       bool // some occurrence denotes no function (a field, variable, constant)
 }
 
-// valueRefKey identifies a reference as the parser records it: the position
+// valueRef identifies a reference as the parser records it: the position
 // of the enclosing call's "(" or assignment, and the reference's spelling.
-func valueRefKey(file string, line, column int, name string) string {
-	return fmt.Sprintf("%s:%d:%d:%s", file, line, column, name)
+type valueRef struct {
+	file         string
+	line, column int
+	name         string
+}
+
+// interfaceValue is a method taken from a value of an interface type.
+type interfaceValue struct {
+	receiver types.Type // as dynamicReceiver reports it
+	iface    *types.Interface
+	method   *types.Func
 }
 
 // collectValueRefs records, for every function-value candidate the parser
 // extracts from the call arguments and assignment right-hand sides of file,
-// what the expression denotes. The walk mirrors the parser's extraction so
+// what the expression denotes, if it is one of wanted. The walk mirrors the parser's extraction so
 // the keys meet.
-func collectValueRefs(fset *token.FileSet, info *types.Info, file *ast.File, rel string, symbols map[string]bool, implementers *interfaceImplementers, verdicts map[string]*valueRefVerdict) {
+func collectValueRefs(fset *token.FileSet, info *types.Info, file *ast.File, rel string, symbols map[string]bool, wanted map[valueRef]bool, verdicts map[valueRef]*valueRefVerdict) {
 	record := func(pos token.Position, expression ast.Expr, name string) {
-		key := valueRefKey(rel, pos.Line, pos.Column, name)
+		key := valueRef{rel, pos.Line, pos.Column, name}
+		if !wanted[key] {
+			return
+		}
 		verdict := verdicts[key]
 		if verdict == nil {
-			verdict = &valueRefVerdict{targets: map[string]bool{}}
+			verdict = &valueRefVerdict{}
 			verdicts[key] = verdict
 		}
 		var ident *ast.Ident
@@ -65,15 +80,16 @@ func collectValueRefs(fset *token.FileSet, info *types.Info, file *ast.File, rel
 		verdict.function = true
 		if iface := interfaceOfMethodValue(info, expression, function); iface != nil {
 			verdict.ofInterface = true
-			for _, id := range implementers.selected(info, expression, iface, function) {
-				if verdict.possible == nil {
-					verdict.possible = map[string]bool{}
-				}
-				verdict.possible[id] = true
+			receiver, _ := dynamicReceiver(info, expression)
+			if value := (interfaceValue{receiver, iface, function}); !slices.Contains(verdict.interfaces, value) {
+				verdict.interfaces = append(verdict.interfaces, value)
 			}
 			return
 		}
 		if id := typesFunctionSymbolID(function.Origin()); symbols[id] {
+			if verdict.targets == nil {
+				verdict.targets = map[string]bool{}
+			}
 			verdict.targets[id] = true
 		}
 	}
@@ -200,10 +216,10 @@ func (i *interfaceImplementers) list() {
 	}
 }
 
-// selected lists the methods that expression, a selector taking method from a
-// value of the interface type iface or of a type parameter, may denote.
-func (i *interfaceImplementers) selected(info *types.Info, expression ast.Expr, iface *types.Interface, method *types.Func) []string {
-	receiver, _ := dynamicReceiver(info, expression)
+// selected lists the methods that a method taken from an interface value may
+// denote.
+func (i *interfaceImplementers) selected(value interfaceValue) []string {
+	receiver, iface, method := value.receiver, value.iface, value.method
 	if i.generics == nil || receiver == nil {
 		return i.methods(iface, method)
 	}
@@ -254,21 +270,32 @@ func (i *interfaceImplementers) methods(iface *types.Interface, method *types.Fu
 // a function (a struct field, a variable, a constant) is removed, so a
 // same-named function or method elsewhere is not reported as called. Edges
 // type information did not see are kept.
-func applyValueRefs(g *graph.Graph, verdicts map[string]*valueRefVerdict) {
+//
+// The verdicts a later pass with more packages may still need are kept.
+func applyValueRefs(g *graph.Graph, verdicts map[valueRef]*valueRefVerdict, implementers *interfaceImplementers) {
 	if len(verdicts) == 0 {
 		return
 	}
-	kept := make([]graph.CallEdge, 0, len(g.Calls))
+	kept := g.Calls[:0]
+	var further []graph.CallEdge
+	open := map[valueRef]bool{}
+	defer func() {
+		maps.DeleteFunc(verdicts, func(key valueRef, _ *valueRefVerdict) bool { return !open[key] })
+	}()
 	for _, call := range g.Calls {
 		var verdict *valueRefVerdict
 		if call.FunctionValue {
-			verdict = verdicts[valueRefKey(call.File, call.Line, call.Column, call.CalleeRaw)]
+			key := valueRef{call.File, call.Line, call.Column, call.CalleeRaw}
+			verdict = verdicts[key]
+			if verdict != nil && (verdict.ofInterface || verdict.other || len(verdict.targets) != 1) {
+				open[key] = true
+			}
 			if verdict != nil && verdict.ofInterface && call.Resolution == graph.CallResolutionCHA {
 				// An earlier pass, without the test packages, saw fewer types.
 				if call.Precise {
 					continue
 				}
-				call.CalleeSymbolID, call.Resolution = "", ""
+				call.CalleeSymbolID, call.Resolution = "", 0
 			}
 		}
 		if !call.FunctionValue || call.CalleeSymbolID != "" {
@@ -280,16 +307,16 @@ func applyValueRefs(g *graph.Graph, verdicts map[string]*valueRefVerdict) {
 		case !verdict.function && verdict.other:
 			continue
 		case verdict.ofInterface && !verdict.other:
-			ids := make([]string, 0, len(verdict.possible)+len(verdict.targets))
-			for id := range verdict.possible {
-				ids = append(ids, id)
+			possible := maps.Clone(verdict.targets)
+			if possible == nil {
+				possible = map[string]bool{}
 			}
-			for id := range verdict.targets {
-				if !verdict.possible[id] {
-					ids = append(ids, id)
+			for _, value := range verdict.interfaces {
+				for _, id := range implementers.selected(value) {
+					possible[id] = true
 				}
 			}
-			sort.Strings(ids)
+			ids := sortedKeys(possible)
 			if len(ids) == 0 {
 				// No repository type implements the interface, so the value
 				// names no declaration here, whatever shares its name.
@@ -303,7 +330,7 @@ func applyValueRefs(g *graph.Graph, verdicts map[string]*valueRefVerdict) {
 				extra := call
 				extra.CalleeSymbolID = id
 				extra.Precise = true
-				kept = append(kept, extra)
+				further = append(further, extra)
 			}
 			call.CalleeSymbolID = ids[0]
 		case len(verdict.targets) == 1 && !verdict.other:
@@ -314,5 +341,6 @@ func applyValueRefs(g *graph.Graph, verdicts map[string]*valueRefVerdict) {
 		}
 		kept = append(kept, call)
 	}
-	g.Calls = kept
+	clear(g.Calls[len(kept):])
+	g.Calls = append(kept, further...)
 }

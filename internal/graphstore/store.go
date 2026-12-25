@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -151,13 +152,26 @@ func (s *Store) Load(key string) (*graph.Graph, bool) {
 	return &g, true
 }
 
-// Save publishes data under key atomically, then evicts least recently used
-// entries until the store fits its cap. The new entry is never evicted by its
-// own save.
-func (s *Store) Save(key string, data []byte) error {
-	if int64(len(data)) > graph.MaxArtifactBytes {
-		return fmt.Errorf("graph exceeds the artifact limit of %d bytes", graph.MaxArtifactBytes)
+// LimitWriter passes on at most Max bytes and counts all of them, so an
+// oversized graph is reported with its size and never fills the disk.
+type LimitWriter struct {
+	W    io.Writer
+	Max  int64
+	Size int64
+}
+
+func (l *LimitWriter) Write(p []byte) (int, error) {
+	l.Size += int64(len(p))
+	if l.Size > l.Max {
+		return len(p), nil
 	}
+	return l.W.Write(p)
+}
+
+// Save publishes what write produces under key atomically, then evicts least
+// recently used entries until the store fits its cap. The new entry is never
+// evicted by its own save.
+func (s *Store) Save(key string, write func(io.Writer) error) error {
 	tmp, err := os.CreateTemp(s.Dir, key+".tmp-*")
 	if err != nil {
 		return fmt.Errorf("create store entry: %w", err)
@@ -165,8 +179,11 @@ func (s *Store) Save(key string, data []byte) error {
 	tmpName := tmp.Name()
 	z, err := gzip.NewWriterLevel(tmp, gzip.BestSpeed)
 	if err == nil {
-		_, err = z.Write(data)
-		err = errors.Join(err, z.Close())
+		limited := &LimitWriter{W: z, Max: graph.MaxArtifactBytes}
+		err = errors.Join(write(limited), z.Close())
+		if err == nil && limited.Size > limited.Max {
+			err = fmt.Errorf("graph exceeds the artifact limit of %d bytes", limited.Max)
+		}
 	}
 	err = errors.Join(err, tmp.Close())
 	if err != nil {

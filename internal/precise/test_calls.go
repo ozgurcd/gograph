@@ -2,11 +2,14 @@ package precise
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
+	"iter"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -31,64 +34,54 @@ type testCallSite struct {
 // fallback. Successful packages enrich exact and bounded-possible test call
 // targets; omitted or ill-typed tests leave their parser edges unresolved and
 // produce typed_partial capability metadata.
-func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, config buildctx.Config, flags []string, loaded []*packages.Package, templates *templateFacts) (graph.TestCallResolutionMode, error) {
+func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, config buildctx.Config, flags []string, load *preciseLoad, collector *packageCollector, templates *templateFacts, options Options) (graph.TestCallResolutionMode, error) {
 	if err := ctx.Err(); err != nil {
 		return graph.TestCallResolutionPartial, err
 	}
 	if g == nil {
 		return graph.TestCallResolutionPartial, fmt.Errorf("cannot resolve test calls in a nil graph")
 	}
-	if loaded == nil {
-		cfg := &packages.Config{
-			Context: ctx,
-			Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
-				packages.NeedImports | packages.NeedDeps | packages.NeedTypes |
-				packages.NeedTypesInfo | packages.NeedSyntax,
-			Dir:        absRoot,
-			Env:        config.Environment(),
-			BuildFlags: flags,
-			Tests:      true,
-		}
-		patterns, err := packagePatterns(g, config)
-		if err != nil {
-			return graph.TestCallResolutionPartial, err
-		}
-		loaded, err = packages.Load(cfg, patterns...)
-		if err := ctx.Err(); err != nil {
-			return graph.TestCallResolutionPartial, err
+	if load.all == nil {
+		var err error
+		load, err = listPrecisePackages(ctx, absRoot, g, config, flags, true)
+		if ctx.Err() != nil {
+			return graph.TestCallResolutionPartial, ctx.Err()
 		}
 		if err != nil {
 			return graph.TestCallResolutionPartial, fmt.Errorf("load test packages: %w", err)
 		}
-		releaseDependencySyntax(loaded)
+		// These packages have types of their own.
+		collector = newPackageCollector(g, collector.fields, collector.facts.wanted)
+	} else {
+		load.loader.settled = collector.settled
 	}
+	loaded := load.all
 
-	symbolIDs := make(map[string]struct{}, len(g.Symbols))
-	names := make(map[string]bool)
-	for _, symbol := range g.Symbols {
-		symbolIDs[symbol.ID] = struct{}{}
-		if symbol.Kind == graph.KindFunction || symbol.Kind == graph.KindMethod {
-			names[symbol.Name] = true
-		}
-	}
-
-	interfaces := newInterfaceCallTargets(loaded, g)
-
-	selectedTests := make(map[string]struct{})
-	for _, file := range g.Files {
-		if strings.HasSuffix(filepath.ToSlash(file.Path), "_test.go") {
-			selectedTests[filepath.Clean(file.Path)] = struct{}{}
-		}
-	}
-	generics := newGenericCalls(loaded, g, testPackagesComplete(absRoot, loaded, selectedTests))
-	seenTests := make(map[string]struct{})
-	resolved := make(map[testCallSite]map[string]graph.CallResolution)
+	calls := newTestCalls(g, collector, absRoot, loaded)
+	unfollowed := newUnfollowedCollector(collector.files, collector.symbols, calls.interfaces.repository, true)
+	pending := templates.testReader(loaded, g, absRoot)
 	var problems []string
 	problemSeen := make(map[string]struct{})
-
-	for _, pkg := range loaded {
-		if err := ctx.Err(); err != nil {
-			return graph.TestCallResolutionPartial, err
+	wellTyped := true
+	var production *setAside[graph.CallEdge]
+	if options.LowMemory {
+		// Nothing needs the calls before all packages are collected.
+		production = setAsideRecords(g.Calls, true)
+		defer production.close()
+		g.Calls = nil
+	}
+	load.loader.stream(importsFirst(collector.uncollected(loaded)), options.window(), func(pkg *packages.Package) {
+		for part := range load.loader.parts(pkg) {
+			together(
+				func() { calls.add(part) },
+				func() { collector.facts.add(part) },
+				func() { collector.generics.add(part) },
+				func() { collector.fields.add(part) },
+				func() { unfollowed.add(part) },
+			)
+			if !pending.keeps(pkg, part) {
+				releasePart(part)
+			}
 		}
 		for _, pkgErr := range pkg.Errors {
 			message := strings.Join(strings.Fields(pkgErr.Msg), " ")
@@ -101,29 +94,31 @@ func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, c
 				problems = append(problems, problem)
 			}
 		}
-		if pkg.Fset == nil || pkg.TypesInfo == nil {
-			continue
-		}
-		for _, syntax := range pkg.Syntax {
-			position := pkg.Fset.Position(syntax.Pos())
-			rel, ok := repositoryTestPath(absRoot, position.Filename)
-			if !ok {
-				continue
-			}
-			seenTests[rel] = struct{}{}
-			resolveTestFileCalls(pkg, syntax, rel, symbolIDs, names, interfaces, generics, g, resolved)
+		wellTyped = wellTyped && len(pkg.Errors) == 0
+	})
+	if err := ctx.Err(); err != nil {
+		return graph.TestCallResolutionPartial, err
+	}
+	selectedTests := make(map[string]struct{})
+	for _, file := range g.Files {
+		if strings.HasSuffix(filepath.ToSlash(file.Path), "_test.go") {
+			selectedTests[filepath.Clean(file.Path)] = struct{}{}
+			wellTyped = wellTyped && calls.seen[filepath.Clean(file.Path)]
 		}
 	}
-
-	applyTypedTestTargets(g, resolved)
-	enrichPackageFacts(loaded, g, generics)
-	generics.settle(loaded, g)
-	collectTestFieldUses(loaded, g)
-	templates.addTests(loaded, g, absRoot)
-	collectUnfollowedCalls(loaded, g, true)
+	seenTests := calls.seen
+	collector.generics.instantiateAll(wellTyped)
+	if err := calls.apply(g, production, options.original, collector.generics); err != nil {
+		return graph.TestCallResolutionPartial, fmt.Errorf("%w: %w", errRecordsLost, err)
+	}
+	calls.resolved, calls.pending = nil, nil
+	collector.facts.apply(g, &interfaceImplementers{loaded: loaded, symbols: collector.symbols, generics: collector.generics})
+	collector.generics.settle(g)
+	pending.read()
+	unfollowed.apply(loaded, g)
 
 	for testFile := range selectedTests {
-		if _, ok := seenTests[testFile]; !ok {
+		if !seenTests[testFile] {
 			problems = append(problems, "test package loading omitted "+testFile)
 		}
 	}
@@ -143,26 +138,114 @@ func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, c
 	return graph.TestCallResolutionPartial, fmt.Errorf("typed test call resolution reported %d problem(s): %s", len(problems), message)
 }
 
-// testPackagesComplete reports whether every selected test file was loaded
-// and every package type-checked.
-func testPackagesComplete(root string, loaded []*packages.Package, selected map[string]struct{}) bool {
-	seen := make(map[string]bool, len(selected))
-	for _, pkg := range loaded {
-		if len(pkg.Errors) > 0 || pkg.Fset == nil || pkg.TypesInfo == nil {
-			return false
+// testCalls finds the targets of the calls in test files.
+type testCalls struct {
+	root       string
+	symbols    map[string]bool
+	names      map[string]bool // of the repository functions and methods
+	interfaces *interfaceCallTargets
+	methods    *interfaceMethods
+	seen       map[string]bool // test files
+	ids        map[string]string
+	resolved   map[testCallSite][]typedTestTarget
+	pending    []pendingTestCall
+}
+
+// pendingTestCall is a call whose targets depend on the types of all packages.
+type pendingTestCall struct {
+	site     testCallSite
+	targets  []typedTestTarget
+	outside  methodCall // an interface declared outside the repository
+	iface    *types.Interface
+	receiver types.Type
+	method   *types.Func
+}
+
+func newTestCalls(g *graph.Graph, collector *packageCollector, root string, loaded []*packages.Package) *testCalls {
+	calls := &testCalls{
+		root: root, symbols: collector.symbols, names: map[string]bool{}, interfaces: newInterfaceCallTargets(loaded, g),
+		methods: newInterfaceMethods(g), seen: map[string]bool{}, ids: map[string]string{}, resolved: map[testCallSite][]typedTestTarget{},
+	}
+	for _, symbol := range g.Symbols {
+		if symbol.Kind == graph.KindFunction || symbol.Kind == graph.KindMethod {
+			calls.names[symbol.Name] = true
 		}
-		for _, file := range pkg.Syntax {
-			if rel, ok := repositoryTestPath(root, pkg.Fset.Position(file.Pos()).Filename); ok {
-				seen[rel] = true
+	}
+	return calls
+}
+
+func (calls *testCalls) add(pkg *packages.Package) {
+	if pkg.Fset == nil || pkg.TypesInfo == nil {
+		return
+	}
+	for _, syntax := range pkg.Syntax {
+		if rel, ok := repositoryTestPath(calls.root, pkg.Fset.Position(syntax.Pos()).Filename); ok {
+			calls.seen[rel] = true
+			calls.file(pkg, syntax, rel)
+		}
+	}
+}
+
+func (calls *testCalls) resolve(site testCallSite, targets []typedTestTarget) {
+	if len(targets) == 0 {
+		return
+	}
+	resolved := calls.resolved[site]
+	if resolved == nil {
+		resolved = make([]typedTestTarget, 0, len(targets))
+	}
+	for _, target := range targets {
+		known := slices.IndexFunc(resolved, func(other typedTestTarget) bool { return other.id == target.id })
+		if known < 0 {
+			if id, ok := calls.ids[target.id]; ok {
+				target.id = id // one copy of the text for all calls
+			} else {
+				calls.ids[target.id] = target.id
+			}
+			resolved = append(resolved, target)
+		} else if target.resolution == graph.CallResolutionStatic {
+			resolved[known].resolution = target.resolution
+		}
+	}
+	calls.resolved[site] = resolved
+}
+
+// errRecordsLost means that the graph is incomplete.
+var errRecordsLost = errors.New("the calls of the graph cannot be restored")
+
+// apply stores the targets in g. If production is set, it holds the calls of
+// the production files, and original the test edges and the other calls.
+func (calls *testCalls) apply(g *graph.Graph, production *setAside[graph.CallEdge], original *calledRecords, generics *genericCalls) error {
+	for _, call := range calls.pending {
+		targets := call.targets
+		if len(targets) == 0 && call.iface != nil {
+			targets = calls.interfaces.testCall(call.iface, call.outside.method)
+		}
+		calls.resolve(call.site, generics.testTargets(call.receiver, call.method, targets))
+	}
+	further := 0
+	for _, targets := range calls.resolved {
+		further += len(targets) - 1
+	}
+	testEdges, recorded := g.TestEdges, g.Calls
+	if production == nil {
+		g.TestEdges = make([]graph.TestEdge, 0, len(testEdges)+further)
+		g.Calls = make([]graph.CallEdge, 0, len(recorded)+further)
+		applyTypedTestTargets(g, slices.Values(testEdges), slices.Values(recorded), calls.resolved)
+		return nil
+	}
+	g.TestEdges = make([]graph.TestEdge, 0, original.testEdges.count+further)
+	g.Calls = make([]graph.CallEdge, 0, production.count+original.testCalls+further)
+	var edgesErr, productionErr, testsErr error
+	applyTypedTestTargets(g, original.testEdges.each(&edgesErr), production.each(&productionErr), calls.resolved)
+	applyTypedTestTargets(g, slices.Values([]graph.TestEdge(nil)), func(yield func(graph.CallEdge) bool) {
+		for call := range original.calls.each(&testsErr) {
+			if inTestFile(&call) && !yield(call) {
+				return
 			}
 		}
-	}
-	for file := range selected {
-		if !seen[file] {
-			return false
-		}
-	}
-	return true
+	}, calls.resolved)
+	return errors.Join(edgesErr, productionErr, testsErr)
 }
 
 func repositoryTestPath(root, path string) (string, bool) {
@@ -176,7 +259,8 @@ func repositoryTestPath(root, path string) (string, bool) {
 	return filepath.Clean(rel), true
 }
 
-func resolveTestFileCalls(pkg *packages.Package, file *ast.File, rel string, symbolIDs map[string]struct{}, names map[string]bool, interfaces *interfaceCallTargets, generics *genericCalls, g *graph.Graph, resolved map[testCallSite]map[string]graph.CallResolution) {
+func (calls *testCalls) file(pkg *packages.Package, file *ast.File, rel string) {
+	symbolIDs, g := calls.symbols, calls.methods
 	bindings := make(map[types.Object][]typedTestTarget)
 	exactReceivers := exactInterfaceReceiverTypes(pkg.TypesInfo, file)
 	ast.Inspect(file, func(node ast.Node) bool {
@@ -227,30 +311,24 @@ func resolveTestFileCalls(pkg *packages.Package, file *ast.File, rel string, sym
 		}
 		targets := resolveTypedTestExpr(pkg.TypesInfo, call.Fun, bindings, exactReceivers, symbolIDs, g)
 		if len(targets) == 0 {
-			targets = outsideFunctionTarget(pkg.TypesInfo, call.Fun, exactReceivers, names)
-		}
-		if len(targets) == 0 {
-			targets = interfaces.testCall(pkg.TypesInfo, call.Fun)
-		}
-		targets = generics.testTargets(pkg.TypesInfo, call.Fun, targets)
-		if len(targets) == 0 {
-			return true
+			targets = outsideFunctionTarget(pkg.TypesInfo, call.Fun, exactReceivers, calls.names)
 		}
 		site := testCallSite{file: rel, line: position.Line, column: position.Column}
-		if resolved[site] == nil {
-			resolved[site] = make(map[string]graph.CallResolution)
+		later := pendingTestCall{site: site, targets: targets}
+		if len(targets) == 0 {
+			later.iface, later.outside.method = calls.interfaces.outsideInterface(pkg.TypesInfo, call.Fun)
 		}
-		for _, target := range targets {
-			current := resolved[site][target.id]
-			if current == "" || current == graph.CallResolutionCHA && target.resolution == graph.CallResolutionStatic {
-				resolved[site][target.id] = target.resolution
-			}
+		later.receiver, later.method = dynamicReceiver(pkg.TypesInfo, call.Fun)
+		if later.iface == nil && later.receiver == nil {
+			calls.resolve(site, targets)
+		} else {
+			calls.pending = append(calls.pending, later)
 		}
 		return true
 	})
 }
 
-func resolveTypedTestExpr(info *types.Info, expression ast.Expr, bindings map[types.Object][]typedTestTarget, exactReceivers map[types.Object]types.Type, symbolIDs map[string]struct{}, g *graph.Graph) []typedTestTarget {
+func resolveTypedTestExpr(info *types.Info, expression ast.Expr, bindings map[types.Object][]typedTestTarget, exactReceivers map[types.Object]types.Type, symbolIDs map[string]bool, g *interfaceMethods) []typedTestTarget {
 	switch value := expression.(type) {
 	case *ast.ParenExpr:
 		return resolveTypedTestExpr(info, value.X, bindings, exactReceivers, symbolIDs, g)
@@ -274,7 +352,7 @@ func resolveTypedTestExpr(info *types.Info, expression ast.Expr, bindings map[ty
 				if dynamicType, ok := exactReceiverType(info, value.X, exactReceivers); ok {
 					return concreteMethodTarget(dynamicType, function, symbolIDs)
 				}
-				return interfaceMethodTargets(interfaceID, function.Name(), g)
+				return g.targets(interfaceID, function.Name())
 			}
 			return repositoryFunctionTarget(function, symbolIDs)
 		}
@@ -412,7 +490,7 @@ func exactReceiverType(info *types.Info, expression ast.Expr, exactReceivers map
 	return dynamicType, dynamicType != nil
 }
 
-func concreteMethodTarget(dynamicType types.Type, interfaceMethod *types.Func, symbolIDs map[string]struct{}) []typedTestTarget {
+func concreteMethodTarget(dynamicType types.Type, interfaceMethod *types.Func, symbolIDs map[string]bool) []typedTestTarget {
 	if dynamicType == nil || interfaceMethod == nil {
 		return nil
 	}
@@ -424,9 +502,9 @@ func concreteMethodTarget(dynamicType types.Type, interfaceMethod *types.Func, s
 	return repositoryFunctionTarget(function, symbolIDs)
 }
 
-func repositoryFunctionTarget(function *types.Func, symbolIDs map[string]struct{}) []typedTestTarget {
+func repositoryFunctionTarget(function *types.Func, symbolIDs map[string]bool) []typedTestTarget {
 	id := typesFunctionSymbolID(function)
-	if _, ok := symbolIDs[id]; !ok {
+	if !symbolIDs[id] {
 		// The graph names the declarations of an external test package after
 		// the package it tests.
 		if function == nil || function.Pkg() == nil || !strings.HasSuffix(function.Pkg().Name(), "_test") {
@@ -434,7 +512,7 @@ func repositoryFunctionTarget(function *types.Func, symbolIDs map[string]struct{
 		}
 		tested, external := strings.CutSuffix(function.Pkg().Path(), "_test")
 		id = tested + strings.TrimPrefix(id, function.Pkg().Path())
-		if _, ok := symbolIDs[id]; !external || !ok {
+		if !external || !symbolIDs[id] {
 			return nil
 		}
 	}
@@ -510,6 +588,26 @@ func namedInterfaceID(value types.Type) string {
 	return named.Obj().Pkg().Path() + "::" + named.Obj().Name()
 }
 
+// interfaceMethods remembers the targets found for each interface method.
+type interfaceMethods struct {
+	g     *graph.Graph
+	known map[[2]string][]typedTestTarget
+}
+
+func newInterfaceMethods(g *graph.Graph) *interfaceMethods {
+	return &interfaceMethods{g: g, known: map[[2]string][]typedTestTarget{}}
+}
+
+func (methods *interfaceMethods) targets(interfaceID, method string) []typedTestTarget {
+	key := [2]string{interfaceID, method}
+	targets, ok := methods.known[key]
+	if !ok {
+		targets = interfaceMethodTargets(interfaceID, method, methods.g)
+		methods.known[key] = targets
+	}
+	return targets
+}
+
 func interfaceMethodTargets(interfaceID, method string, g *graph.Graph) []typedTestTarget {
 	concreteNames := make(map[string]struct{})
 	for _, implementation := range g.Implements {
@@ -540,7 +638,7 @@ func mergeTypedTestTargets(existing, added []typedTestTarget) []typedTestTarget 
 	byID := make(map[string]graph.CallResolution, len(existing)+len(added))
 	for _, target := range append(append([]typedTestTarget(nil), existing...), added...) {
 		resolution := byID[target.id]
-		if resolution == "" || resolution == graph.CallResolutionCHA && target.resolution == graph.CallResolutionStatic {
+		if resolution == 0 || resolution == graph.CallResolutionCHA && target.resolution == graph.CallResolutionStatic {
 			byID[target.id] = target.resolution
 		}
 	}
@@ -557,12 +655,13 @@ func mergeTypedTestTargets(existing, added []typedTestTarget) []typedTestTarget 
 	return result
 }
 
-func applyTypedTestTargets(g *graph.Graph, resolved map[testCallSite]map[string]graph.CallResolution) {
-	var testEdges []graph.TestEdge
-	for _, edge := range g.TestEdges {
+// applyTypedTestTargets stores the given test edges and calls in g, with one
+// record for every target found.
+func applyTypedTestTargets(g *graph.Graph, testEdges iter.Seq[graph.TestEdge], calls iter.Seq[graph.CallEdge], resolved map[testCallSite][]typedTestTarget) {
+	for edge := range testEdges {
 		targets := sortedTestSiteTargets(resolved[testCallSite{file: filepath.Clean(edge.File), line: edge.Line, column: edge.Column}])
 		if len(targets) == 0 {
-			testEdges = append(testEdges, edge)
+			g.TestEdges = append(g.TestEdges, edge)
 			continue
 		}
 		for index, target := range targets {
@@ -570,22 +669,18 @@ func applyTypedTestTargets(g *graph.Graph, resolved map[testCallSite]map[string]
 			resolvedEdge.TargetSymbolID = target.id
 			resolvedEdge.Resolution = target.resolution
 			resolvedEdge.Precise = edge.Precise || index > 0
-			testEdges = append(testEdges, resolvedEdge)
+			g.TestEdges = append(g.TestEdges, resolvedEdge)
 		}
 	}
-	g.TestEdges = testEdges
-
-	var calls []graph.CallEdge
-	for _, call := range g.Calls {
+	for call := range calls {
+		var targets []typedTestTarget
 		// A function value passed to a call shares the call's position, but
 		// the call's target is not the value's: applyValueRefs resolves it.
-		if call.Synthetic || call.FunctionValue || !strings.HasSuffix(filepath.ToSlash(call.File), "_test.go") {
-			calls = append(calls, call)
-			continue
+		if !call.Synthetic && !call.FunctionValue && inTestFile(&call) {
+			targets = sortedTestSiteTargets(resolved[testCallSite{file: filepath.Clean(call.File), line: call.Line, column: call.Column}])
 		}
-		targets := sortedTestSiteTargets(resolved[testCallSite{file: filepath.Clean(call.File), line: call.Line, column: call.Column}])
 		if len(targets) == 0 {
-			calls = append(calls, call)
+			g.Calls = append(g.Calls, call)
 			continue
 		}
 		for index, target := range targets {
@@ -593,17 +688,13 @@ func applyTypedTestTargets(g *graph.Graph, resolved map[testCallSite]map[string]
 			resolvedCall.CalleeSymbolID = target.id
 			resolvedCall.Resolution = target.resolution
 			resolvedCall.Precise = call.Precise || index > 0
-			calls = append(calls, resolvedCall)
+			g.Calls = append(g.Calls, resolvedCall)
 		}
 	}
-	g.Calls = calls
 }
 
-func sortedTestSiteTargets(targets map[string]graph.CallResolution) []typedTestTarget {
-	result := make([]typedTestTarget, 0, len(targets))
-	for id, resolution := range targets {
-		result = append(result, typedTestTarget{id: id, resolution: resolution})
-	}
+func sortedTestSiteTargets(targets []typedTestTarget) []typedTestTarget {
+	result := slices.Clone(targets)
 	sort.Slice(result, func(i, j int) bool { return result[i].id < result[j].id })
 	return result
 }

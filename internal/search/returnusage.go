@@ -44,7 +44,7 @@ func ReturnUsages(g *graph.Graph, funcName string) []Result {
 			continue
 		}
 		seen[key] = true
-		usage := call.ReturnUsage
+		usage := call.ReturnUsage.String()
 		if usage == "" {
 			usage = "passed"
 		}

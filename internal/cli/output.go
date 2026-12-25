@@ -148,6 +148,27 @@ func resetOutputGraph() {
 	outputGraph.Unlock()
 }
 
+// loadPreviousGraph loads the graph a build starts from. No output describes
+// that graph, so it is not remembered: it would stay in memory for the build.
+func loadPreviousGraph(root string) (*graph.Graph, error) {
+	// Uses of fields and variables are found anew by every precise build.
+	if _, recorded := loadGraphMetaSections(root); recorded != nil && len(recorded.Sections) > 0 {
+		if g := decodeRecordedSections(root, recorded, func(name string) bool {
+			return name != sectionFieldUses && name != sectionVariableUses
+		}); g != nil {
+			g.ShareStrings() // the new graph takes over the records of unchanged files
+			return g, nil
+		}
+	}
+	g, err := loadGraph(root)
+	outputGraph.Lock()
+	defer outputGraph.Unlock()
+	if g != nil && outputGraph.graph == g {
+		outputGraph.graph, outputGraph.stale = nil, nil
+	}
+	return g, err
+}
+
 func rememberOutputGraph(g *graph.Graph) {
 	outputGraph.Lock()
 	outputGraph.graph = g

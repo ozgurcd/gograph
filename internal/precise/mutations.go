@@ -10,48 +10,53 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// enrichMutationTypes backfills direct assignment sites already recorded by
+type mutationSite struct {
+	file  string
+	line  int
+	field string
+}
+
+// mutationTypes backfills direct assignment sites already recorded by
 // the parser. Repository-returned values have compiler-known types even when
 // AST inference cannot infer them.
-func enrichMutationTypes(pkgs []*packages.Package, g *graph.Graph) {
-	type site struct {
-		file  string
-		line  int
-		field string
+type mutationTypes struct {
+	relative func(string) (string, error)
+	names    map[mutationSite]string
+}
+
+func (mutations *mutationTypes) add(pkg *packages.Package) {
+	if pkg.TypesInfo == nil {
+		return
 	}
-	indices := make(map[site][]int)
-	for i, m := range g.Mutations {
-		indices[site{m.File, m.Line, m.Field}] = append(indices[site{m.File, m.Line, m.Field}], i)
-	}
-	relative := relativeSourcePaths(g.Root)
-	for _, pkg := range pkgs {
-		if pkg.TypesInfo == nil {
-			continue
-		}
-		for _, file := range pkg.Syntax {
-			ast.Inspect(file, func(n ast.Node) bool {
-				a, ok := n.(*ast.AssignStmt)
+	for _, file := range pkg.Syntax {
+		ast.Inspect(file, func(n ast.Node) bool {
+			a, ok := n.(*ast.AssignStmt)
+			if !ok {
+				return true
+			}
+			for _, lhs := range a.Lhs {
+				s, ok := lhs.(*ast.SelectorExpr)
 				if !ok {
-					return true
+					continue
+				}
+				selection := pkg.TypesInfo.Selections[s]
+				if selection == nil || selection.Kind() != types.FieldVal {
+					continue
 				}
 				pos := pkg.Fset.Position(a.Pos())
-				rel, err := relative(pos.Filename)
-				if err != nil {
-					return true
+				if rel, err := mutations.relative(pos.Filename); err == nil {
+					mutations.names[mutationSite{rel, pos.Line, s.Sel.Name}] = mutationReceiverTypeName(selection.Recv())
 				}
-				for _, lhs := range a.Lhs {
-					if s, ok := lhs.(*ast.SelectorExpr); ok {
-						selection := pkg.TypesInfo.Selections[s]
-						if selection == nil || selection.Kind() != types.FieldVal {
-							continue
-						}
-						for _, i := range indices[site{rel, pos.Line, s.Sel.Name}] {
-							g.Mutations[i].TypeName = mutationReceiverTypeName(selection.Recv())
-						}
-					}
-				}
-				return true
-			})
+			}
+			return true
+		})
+	}
+}
+
+func (mutations *mutationTypes) apply(g *graph.Graph) {
+	for i, m := range g.Mutations {
+		if name, ok := mutations.names[mutationSite{m.File, m.Line, m.Field}]; ok {
+			g.Mutations[i].TypeName = name
 		}
 	}
 }

@@ -16,7 +16,7 @@ func TestImpactOrdersSameNamedSymbolsDeterministically(t *testing.T) {
 		id := fmt.Sprintf("example.com/cmd%02d::main", i)
 		file := fmt.Sprintf("cmd%02d/main.go", i)
 		g.Symbols = append(g.Symbols, graph.SymbolNode{ID: id, Name: "main", Kind: graph.KindFunction, File: file, Line: 3})
-		g.Calls = append(g.Calls, graph.CallEdge{CallerSymbolID: id, CallerName: "main", CalleeRaw: "lib.Target", CalleeSymbolID: "example.com/lib::Target", File: file, Line: 4, Resolution: graph.CallResolution("exact")})
+		g.Calls = append(g.Calls, graph.CallEdge{CallerSymbolID: id, CallerName: "main", CalleeRaw: "lib.Target", CalleeSymbolID: "example.com/lib::Target", File: file, Line: 4, Resolution: graph.CallResolutionStatic})
 	}
 	first := ImpactWithOptions(g, []string{"example.com/lib::Target"}, "impact", ImpactOptions{})
 	if len(first) != 12 {

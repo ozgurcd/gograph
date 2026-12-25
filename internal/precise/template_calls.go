@@ -58,13 +58,8 @@ func templatePackage(pkg *types.Package) bool {
 
 func importsTemplates(loaded []*packages.Package) bool {
 	for _, pkg := range loaded {
-		if pkg.Types == nil {
-			continue
-		}
-		for _, imported := range pkg.Types.Imports() {
-			if templatePackage(imported) {
-				return true
-			}
+		if pkg.Imports["text/template"] != nil || pkg.Imports["html/template"] != nil {
+			return true
 		}
 	}
 	return false

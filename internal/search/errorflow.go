@@ -229,8 +229,9 @@ func ErrorFlow(g *graph.Graph, term string, includeTests bool) *ErrorFlowReport 
 		}
 	}
 
-	revAdj := make(map[string][]graph.CallEdge)
-	for _, c := range g.Calls {
+	revAdj := make(map[string][]*graph.CallEdge)
+	for i := range g.Calls {
+		c := &g.Calls[i]
 		if c.Synthetic {
 			continue
 		}
@@ -249,7 +250,7 @@ func ErrorFlow(g *graph.Graph, term string, includeTests bool) *ErrorFlowReport 
 
 		type state struct {
 			node string
-			path []graph.CallEdge
+			path []*graph.CallEdge
 		}
 
 		queue := []state{{node: targetFunc}}
@@ -297,7 +298,7 @@ func ErrorFlow(g *graph.Graph, term string, includeTests bool) *ErrorFlowReport 
 				caller := edge.CallerName
 				if !visited[caller] {
 					visited[caller] = true
-					newPath := make([]graph.CallEdge, len(cur.path)+1)
+					newPath := make([]*graph.CallEdge, len(cur.path)+1)
 					copy(newPath, cur.path)
 					newPath[len(cur.path)] = edge
 					queue = append(queue, state{node: caller, path: newPath})

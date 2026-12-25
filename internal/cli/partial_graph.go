@@ -36,6 +36,12 @@ func loadGraphWithout(root string, omit ...string) (*graph.Graph, error) {
 	return loadGraph(root)
 }
 
+// loadQueryGraph loads the graph of the working directory for a query. Only the
+// flow command reads the flow records, a fifth of a large index.
+func loadQueryGraph() (*graph.Graph, error) {
+	return loadGraphWithout(".", sectionFlowFunctions)
+}
+
 // loadGraphSections returns a graph holding only the members want selects, or
 // nil when the full load has to decide: the sidecar is missing, has no
 // sections or describes another graph.json, --rev selects another tree, or the
@@ -50,12 +56,22 @@ func loadGraphSections(root string, want func(string) bool) *graph.Graph {
 	if !usable {
 		return nil
 	}
-	reader, err := sourcefs.Open(meta.Root)
+	defer startPhase("index load", "needed parts of "+indexDetail(meta.Root))()
+	g := decodeRecordedSections(meta.Root, recorded, want)
+	if g != nil {
+		rememberPartialGraph(g, stale)
+	}
+	return g
+}
+
+// decodeRecordedSections reads the members want selects from the graph.json
+// that recorded describes, or returns nil when it cannot.
+func decodeRecordedSections(absRoot string, recorded *graphMeta, want func(string) bool) *graph.Graph {
+	reader, err := sourcefs.Open(absRoot)
 	if err != nil {
 		return nil
 	}
 	defer func() { _ = reader.Close() }()
-	defer startPhase("index load", "needed parts of "+indexDetail(meta.Root))()
 	var g *graph.Graph
 	err = reader.WithRegularFile(graphFile, graph.MaxArtifactBytes, func(file *os.File) error {
 		info, err := file.Stat()
@@ -79,8 +95,7 @@ func loadGraphSections(root string, want func(string) bool) *graph.Graph {
 	if err != nil || !g.UsesCurrentSourcePolicy() {
 		return nil
 	}
-	g.Root = meta.Root
-	rememberPartialGraph(g, stale)
+	g.Root = absRoot
 	return g
 }
 

@@ -464,6 +464,12 @@ a command is slow or times out, repeat it with `--timings`: each phase is
 printed as it starts. Raise the 1 GiB index limit with `--max-artifact-size`
 or `GOGRAPH_MAX_ARTIFACT_BYTES`.
 
+If memory is short, or several agents work at once, set
+`GOGRAPH_OPTIMIZE=memory`: every command and MCP server then uses less memory
+and more processor time, with the same answers. A build that says it is waiting
+for another large analysis is not stuck: two run at a time on one machine
+(`GOGRAPH_MAX_BUILDS`). See `gograph help memory`.
+
 To choose tests for several symbols, pass them together, `gograph tests A B C
 --format go-test` (MCP `select=true`, `symbols`), so the graph is loaded once.
 

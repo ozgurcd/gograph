@@ -60,6 +60,10 @@ Global flags may appear before or after the command:
   parse, type-checked analysis, comparison with a revision) as it starts and
   ends, then the query and the total. After a timeout the last line shows the
   phase that was running. Not accepted by `mcp`.
+- `--optimize <mode>`: What the command spends least of: `speed`, `balanced`
+  (the default) or `memory`. The answers are the same in every mode. It covers
+  every command, automatic rebuilds and `gograph mcp`; `GOGRAPH_OPTIMIZE` sets
+  it for all calls. See [Memory](#memory).
 - `--max-artifact-size <size>`: The ceiling described next, for one command or
   one `gograph mcp` server. It overrides the variable. A graph built above
   1 GiB needs the raised limit on every later read, so prefer the variable then.
@@ -79,6 +83,34 @@ freshness themselves and add no warning.
 
 Request only one of `--json`, `--files-only`, or `--mermaid`; unsupported or
 conflicting output flags fail instead of being silently ignored.
+
+### Memory
+
+`--optimize <mode>` chooses what gograph spends least of, for any command.
+`GOGRAPH_OPTIMIZE=<mode>` does so for every call. Every mode runs the same
+analysis and gives the same answers.
+
+| Mode | Use it when | Peak of a precise build of Hugo |
+| --- | --- | --- |
+| `speed` | memory is plentiful | 1.0 GB |
+| `balanced` | always, unless you have a reason (default) | 0.7 GB |
+| `memory` | the machine is small, or many agents share it | 0.5 GB |
+
+- `memory` analyzes less at a time, keeps idle records in a temporary file that
+  is gone when the build ends, and returns freed memory at once. It is somewhat
+  slower and uses two to three times the processor time.
+- The older `--memory-mode` of `build`, `workspace build` and `mcp` takes the
+  same names, and `standard` and `low` as before. It wins over `--optimize`.
+  `--max-memory=<size>` sets a soft target for the Go runtime in `memory` mode.
+- A precise build type-checks a package as a whole, so your largest package
+  decides the peak. Splitting it helps more than any
+  setting.
+- At most two type-checked analyses of large projects (300 Go files or more)
+  run at a time for one user on one machine. Another one says that it waits,
+  and starts all the same after `GOGRAPH_BUILD_WAIT` (10 minutes).
+  `GOGRAPH_MAX_BUILDS` changes the number; `0` removes the limit.
+- `GOGRAPH_CACHE_MAX` and `GOGRAPH_REVS_MAX` limit the disk that shared graphs
+  use. See `gograph help caches`.
 
 ### Bounded result lists
 

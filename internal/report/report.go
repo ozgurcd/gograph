@@ -165,7 +165,7 @@ func GenerateTests(g *graph.Graph) string {
 		if te.TargetSymbolID != "" {
 			target = te.TargetSymbolID
 		}
-		resolution := string(te.Resolution)
+		resolution := te.Resolution.String()
 		if resolution == "" {
 			resolution = "ast_heuristic"
 		}

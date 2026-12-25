@@ -1,9 +1,12 @@
 package search
 
 import (
+	"cmp"
 	"go/types"
+	"maps"
 	"math/bits"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -577,7 +580,23 @@ func buildAttributionGraph(g *graph.Graph) attributionGraphData {
 		sort.Strings(testsBySite[key])
 	}
 
-	seen := make(map[string]struct{})
+	// Links name their nodes by number until all are known: millions of
+	// concatenated symbol names would outweigh the graph.
+	type linkKey struct {
+		from, to int32
+		exact    bool
+	}
+	seen := make(map[linkKey]struct{})
+	numbers := make(map[string]int32)
+	var names []string
+	number := func(name string) int32 {
+		n, ok := numbers[name]
+		if !ok {
+			n = int32(len(names))
+			numbers[name], names = n, append(names, name)
+		}
+		return n
+	}
 	targetIndex := newUnresolvedTargetIndex(g)
 	resolvedTargets := make(map[string][]string)
 	resolveTargets := func(raw, callerPackage, qualifierType, file string) []string {
@@ -592,17 +611,11 @@ func buildAttributionGraph(g *graph.Graph) attributionGraphData {
 		resolvedTargets[key] = ids
 		return ids
 	}
-	links := make([]attributionLink, 0, len(g.Calls)+len(g.TestEdges))
 	add := func(from, to, resolution string) {
 		if from == "" || to == "" || from == to {
 			return
 		}
-		key := from + "\x00" + to + "\x00" + resolution
-		if _, ok := seen[key]; ok {
-			return
-		}
-		seen[key] = struct{}{}
-		links = append(links, attributionLink{from: from, to: to, resolution: resolution})
+		seen[linkKey{from: number(from), to: number(to), exact: resolution == "exact"}] = struct{}{}
 	}
 	addPackageVariableLinks(g, symbols, testsBySite, add)
 
@@ -651,17 +664,38 @@ func buildAttributionGraph(g *graph.Graph) attributionGraphData {
 			}
 		}
 	}
-	sort.Slice(links, func(i, j int) bool {
-		if links[i].from != links[j].from {
-			return links[i].from < links[j].from
+	links := make([]attributionLink, 0, len(seen))
+	for key := range seen {
+		resolution := "possible"
+		if key.exact {
+			resolution = "exact"
 		}
-		if links[i].to != links[j].to {
-			return links[i].to < links[j].to
-		}
-		return links[i].resolution < links[j].resolution
+		links = append(links, attributionLink{from: names[key.from], to: names[key.to], resolution: resolution})
+	}
+	slices.SortFunc(links, func(a, b attributionLink) int {
+		return cmp.Or(strings.Compare(a.to, b.to), strings.Compare(a.from, b.from), strings.Compare(a.resolution, b.resolution))
 	})
 	return attributionGraphData{links: links, tests: tests}
 }
+
+// groupLinks maps each node to its links, which must be adjacent. The groups
+// share the storage of links.
+func groupLinks(links []attributionLink, node func(attributionLink) string) map[string][]attributionLink {
+	groups := make(map[string][]attributionLink)
+	for start := 0; start < len(links); {
+		end := start + 1
+		for end < len(links) && node(links[end]) == node(links[start]) {
+			end++
+		}
+		groups[node(links[start])] = links[start:end:end]
+		start = end
+	}
+	return groups
+}
+
+// testBatchWords is the number of 64-test words computeTestReachability
+// follows through the graph at a time.
+const testBatchWords = 32
 
 func (snapshot *Snapshot) computeTestReachability() map[string]symbolTestReach {
 	g := snapshot.g
@@ -669,84 +703,97 @@ func (snapshot *Snapshot) computeTestReachability() map[string]symbolTestReach {
 		return map[string]symbolTestReach{}
 	}
 	attribution, _ := snapshot.attributionIndex()
-	adjacency := make(map[string][]attributionLink)
-	for _, link := range attribution.links {
-		adjacency[link.from] = append(adjacency[link.from], link)
+	testIDs := slices.Sorted(maps.Keys(attribution.tests))
+
+	numbers := make(map[string]int32)
+	var names []string
+	number := func(name string) int32 {
+		n, ok := numbers[name]
+		if !ok {
+			n = int32(len(names))
+			numbers[name], names = n, append(names, name)
+		}
+		return n
 	}
-	symbols := make(map[string]graph.SymbolNode, len(g.Symbols))
-	for _, symbol := range g.Symbols {
-		symbols[symbol.ID] = symbol
+	tests := make([]int32, len(testIDs))
+	for index, id := range testIDs {
+		tests[index] = number(id)
+	}
+	// The links from node n are at targets[first[n]:first[n+1]].
+	from := make([]int32, len(attribution.links))
+	for index, link := range attribution.links {
+		from[index] = number(link.from)
+		number(link.to)
+	}
+	first := make([]int32, len(names)+1)
+	for _, node := range from {
+		first[node+1]++
+	}
+	for node := range names {
+		first[node+1] += first[node]
+	}
+	type target struct {
+		node  int32
+		exact bool
+	}
+	targets := make([]target, len(from))
+	next := slices.Clone(first)
+	for index, link := range attribution.links {
+		targets[next[from[index]]] = target{node: numbers[link.to], exact: link.resolution == "exact"}
+		next[from[index]]++
 	}
 
-	testIDs := make([]string, 0, len(attribution.tests))
-	for testID := range attribution.tests {
-		testIDs = append(testIDs, testID)
-	}
-	sort.Strings(testIDs)
-	wordCount := (len(testIDs) + 63) / 64
-	type reachBits struct {
-		exact    []uint64
-		possible []uint64
-	}
-	byNode := make(map[string]*reachBits)
-	ensure := func(id string) *reachBits {
-		entry := byNode[id]
-		if entry == nil {
-			entry = &reachBits{exact: make([]uint64, wordCount), possible: make([]uint64, wordCount)}
-			byNode[id] = entry
+	type reachBits struct{ exact, possible [testBatchWords]uint64 }
+	reached := make([]reachBits, len(names))
+	counts := make([]symbolTestReach, len(names))
+	queued := make([]bool, len(names))
+	var queue []int32
+	for batch := range slices.Chunk(tests, 64*testBatchWords) {
+		clear(reached)
+		queue = queue[:0]
+		for index, node := range batch {
+			reached[node].exact[index/64] |= uint64(1) << uint(index%64)
+			queue = append(queue, node)
+			queued[node] = true
 		}
-		return entry
-	}
-	queue := make([]string, 0, len(testIDs))
-	queued := make(map[string]bool)
-	enqueue := func(id string) {
-		if id != "" && !queued[id] {
-			queued[id] = true
-			queue = append(queue, id)
-		}
-	}
-	for index, testID := range testIDs {
-		entry := ensure(testID)
-		entry.exact[index/64] |= uint64(1) << uint(index%64)
-		enqueue(testID)
-	}
-	for head := 0; head < len(queue); head++ {
-		id := queue[head]
-		queued[id] = false
-		source := ensure(id)
-		for _, link := range adjacency[id] {
-			destination := ensure(link.to)
-			changed := false
-			for word := 0; word < wordCount; word++ {
-				if link.resolution == "exact" {
-					nextExact := destination.exact[word] | source.exact[word]
-					nextPossible := destination.possible[word] | source.possible[word]
-					changed = changed || nextExact != destination.exact[word] || nextPossible != destination.possible[word]
-					destination.exact[word] = nextExact
-					destination.possible[word] = nextPossible
-				} else {
-					nextPossible := destination.possible[word] | source.exact[word] | source.possible[word]
-					changed = changed || nextPossible != destination.possible[word]
-					destination.possible[word] = nextPossible
+		words := (len(batch) + 63) / 64
+		for head := 0; head < len(queue); head++ {
+			node := queue[head]
+			queued[node] = false
+			source := &reached[node]
+			for _, link := range targets[first[node]:first[node+1]] {
+				destination := &reached[link.node]
+				changed := false
+				for word := range words {
+					exact, possible := destination.exact[word], destination.possible[word]|source.possible[word]
+					if link.exact {
+						exact |= source.exact[word]
+					} else {
+						possible |= source.exact[word]
+					}
+					changed = changed || exact != destination.exact[word] || possible != destination.possible[word]
+					destination.exact[word], destination.possible[word] = exact, possible
+				}
+				if changed && !queued[link.node] {
+					queued[link.node] = true
+					queue = append(queue, link.node)
 				}
 			}
-			if changed {
-				enqueue(link.to)
+		}
+		for node := range reached {
+			bitsOf := &reached[node]
+			for word := range words {
+				counts[node].exactCount += bits.OnesCount64(bitsOf.exact[word])
+				counts[node].possibleCount += bits.OnesCount64(bitsOf.possible[word] &^ bitsOf.exact[word])
 			}
 		}
 	}
 
-	reach := make(map[string]symbolTestReach, len(byNode))
-	for id, entry := range byNode {
-		if _, ok := symbols[id]; !ok {
-			continue
+	reach := make(map[string]symbolTestReach)
+	for _, symbol := range g.Symbols {
+		if node, ok := numbers[symbol.ID]; ok && counts[node] != (symbolTestReach{}) {
+			reach[symbol.ID] = counts[node]
 		}
-		counts := symbolTestReach{}
-		for word := 0; word < wordCount; word++ {
-			counts.exactCount += bits.OnesCount64(entry.exact[word])
-			counts.possibleCount += bits.OnesCount64(entry.possible[word] &^ entry.exact[word])
-		}
-		reach[id] = counts
 	}
 	return reach
 }

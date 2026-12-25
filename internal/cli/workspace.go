@@ -124,7 +124,7 @@ func runWorkspaceBuild(args []string) int {
 	startSet := false
 	refreshMembers := false
 	var buildTags []string
-	memoryPolicy := memorylimit.Standard()
+	memoryPolicy := defaultMemoryPolicy()
 	for index := 0; index < len(args); index++ {
 		argument := args[index]
 		handled, consumedThrough, tagsErr := parseBuildTagsOption(args, index, &buildTags)

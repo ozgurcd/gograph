@@ -181,9 +181,11 @@ existing fresh successful precise artifact covering the same selected sources.
 later MCP refresh retains it. `gograph_capabilities` reports requested and
 effective tags under `analysis_build_context`. When neither flag supplies tags, MCP inherits the saved tags from the graph it serves on the first request. It reads that graph once.
 
-On constrained hosts, low-memory mode applies aggressive GC and phase
-reclamation to startup analysis and every later refresh without changing graph
-precision. `--max-memory` is a soft Go runtime memory target, not a hard RSS cap;
+On constrained hosts, `--optimize=memory` (or `--memory-mode=low`) lowers the
+memory of the server, of its startup analysis and of every later refresh
+without changing graph precision; `GOGRAPH_OPTIMIZE=memory` does so for all
+gograph processes. At most two analyses of large projects run at a time on one
+machine, over all servers and terminals; `GOGRAPH_MAX_BUILDS` changes that. `--max-memory` is a soft Go runtime memory target, not a hard RSS cap;
 `gograph_capabilities` reports both requested and effective byte targets.
 
 Refresh publication is opt-in. `--persist-refresh` writes or overwrites

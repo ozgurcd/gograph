@@ -84,7 +84,7 @@ func runCheck(args []string) int {
 		config.Baseline = sinceRef
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadQueryGraph()
 	if err != nil {
 		return checkError(fmt.Sprintf("failed to load graph: %v", err))
 	}
