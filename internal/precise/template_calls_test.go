@@ -41,7 +41,7 @@ func templateCallsOf(t *testing.T, library, tests string, symbols ...graph.Symbo
 	load.loader.check(load.all)
 	reader := facts.testReader(load.all, g, root)
 	for _, pkg := range load.all {
-		reader.keeps(pkg)
+		reader.keeps(pkg, pkg)
 	}
 	reader.read()
 	return g, facts.finish(g)

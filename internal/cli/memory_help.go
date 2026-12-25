@@ -21,9 +21,9 @@ same graph.
   it only spends more processor time.
 
 WHAT DECIDES THE PEAK
-  A precise build type-checks one package at a time together with its tests, so
-  your largest package decides: Go cannot check half a package. Splitting a very
-  large package, or its tests, lowers the peak more than any setting. gograph
+  A precise build type-checks one package at a time, so your largest package
+  decides: Go cannot check half a package. Splitting a very large package lowers
+  the peak more than any setting. gograph
   build . without --precise and queries need far less.
 
 BUILDS AT THE SAME TIME

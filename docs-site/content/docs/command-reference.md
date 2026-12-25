@@ -92,7 +92,7 @@ analysis and gives the same answers.
 
 | Mode | Use it when | Peak of a precise build of Hugo |
 | --- | --- | --- |
-| `speed` | memory is plentiful | 1.1 GB |
+| `speed` | memory is plentiful | 1.0 GB |
 | `balanced` | always, unless you have a reason (default) | 0.7 GB |
 | `memory` | the machine is small, or many agents share it | 0.5 GB |
 
@@ -102,8 +102,8 @@ analysis and gives the same answers.
 - The older `--memory-mode` of `build`, `workspace build` and `mcp` takes the
   same names, and `standard` and `low` as before. It wins over `--optimize`.
   `--max-memory=<size>` sets a soft target for the Go runtime in `memory` mode.
-- A precise build type-checks a package as a whole, together with its tests, so
-  your largest package decides the peak. Splitting it helps more than any
+- A precise build type-checks a package as a whole, so your largest package
+  decides the peak. Splitting it helps more than any
   setting.
 - At most two type-checked analyses of large projects (300 Go files or more)
   run at a time for one user on one machine. Another one says that it waits,

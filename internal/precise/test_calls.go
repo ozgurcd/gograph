@@ -71,6 +71,18 @@ func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, c
 		g.Calls = nil
 	}
 	load.loader.stream(importsFirst(collector.uncollected(loaded)), options.window(), func(pkg *packages.Package) {
+		for part := range load.loader.parts(pkg) {
+			together(
+				func() { calls.add(part) },
+				func() { collector.facts.add(part) },
+				func() { collector.generics.add(part) },
+				func() { collector.fields.add(part) },
+				func() { unfollowed.add(part) },
+			)
+			if !pending.keeps(pkg, part) {
+				releasePart(part)
+			}
+		}
 		for _, pkgErr := range pkg.Errors {
 			message := strings.Join(strings.Fields(pkgErr.Msg), " ")
 			if message == "" {
@@ -83,16 +95,6 @@ func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, c
 			}
 		}
 		wellTyped = wellTyped && len(pkg.Errors) == 0
-		together(
-			func() { calls.add(pkg) },
-			func() { collector.facts.add(pkg) },
-			func() { collector.generics.add(pkg) },
-			func() { collector.fields.add(pkg) },
-			func() { unfollowed.add(pkg) },
-		)
-		if !pending.keeps(pkg) {
-			releasePackage(pkg)
-		}
 	})
 	if err := ctx.Err(); err != nil {
 		return graph.TestCallResolutionPartial, err

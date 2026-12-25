@@ -23,6 +23,8 @@ type packageFacts struct {
 	uses       []graph.VariableUse // not in the graph yet
 	envs       map[graph.EnvRead]bool
 	namedReads map[string]bool
+	helpers    map[types.Object]int // of the package added last
+	helpersOf  *types.Package
 	wanted     map[valueRef]bool // the function values among the graph's calls
 	valueRefs  map[valueRef]*valueRefVerdict
 }
@@ -68,7 +70,10 @@ func (facts *packageFacts) add(pkg *packages.Package) {
 	}
 	// A summary maps a helper's key parameter to an invocation of a
 	// function parameter with an observed os.Getenv fallback assignment.
-	helpers := make(map[types.Object]int)
+	if facts.helpersOf != pkg.Types {
+		facts.helpersOf, facts.helpers = pkg.Types, make(map[types.Object]int)
+	}
+	helpers := facts.helpers // also of the parts of pkg added before
 	for _, file := range pkg.Syntax {
 		rel, selected := files.graphPath(pkg, file)
 		if !selected {

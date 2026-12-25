@@ -131,5 +131,9 @@ func causedBySkipping(problem error, skipped map[string]bool) bool {
 	if !ok || len(skipped) == 0 || !typed.Pos.IsValid() {
 		return false
 	}
-	return skipped[typed.Fset.File(typed.Pos).Name()] && strings.Contains(typed.Msg, " imported ") && strings.HasSuffix(typed.Msg, " and not used")
+	return skipped[typed.Fset.File(typed.Pos).Name()] && unusedImport(typed)
+}
+
+func unusedImport(problem types.Error) bool {
+	return strings.Contains(problem.Msg, " imported ") && strings.HasSuffix(problem.Msg, " and not used")
 }

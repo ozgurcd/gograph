@@ -21,7 +21,7 @@ type templateTests struct {
 	loaded []*packages.Package
 	g      *graph.Graph
 	root   string
-	kept   map[*packages.Package]bool
+	kept   map[*packages.Package][]*packages.Package // parts, by package
 }
 
 // testReader is nil when neither production nor test code uses templates.
@@ -29,12 +29,13 @@ func (facts *templateFacts) testReader(loaded []*packages.Package, g *graph.Grap
 	if len(facts.sites) == 0 && !importsTemplates(loaded) {
 		return nil
 	}
-	return &templateTests{facts: facts, loaded: loaded, g: g, root: root, kept: map[*packages.Package]bool{}}
+	return &templateTests{facts: facts, loaded: loaded, g: g, root: root, kept: map[*packages.Package][]*packages.Package{}}
 }
 
-// keeps reports whether read needs the syntax and type information of pkg.
-// The data may have a type of any package, so read runs after all are checked.
-func (tests *templateTests) keeps(pkg *packages.Package) bool {
+// keeps reports whether read needs the syntax and type information of a part
+// of owner. The data may have a type of any package, so read runs after all are
+// checked.
+func (tests *templateTests) keeps(owner, pkg *packages.Package) bool {
 	if tests == nil || pkg.TypesInfo == nil {
 		return false
 	}
@@ -67,7 +68,7 @@ func (tests *templateTests) keeps(pkg *packages.Package) bool {
 		}
 	}
 	if found {
-		tests.kept[pkg] = true
+		tests.kept[owner] = append(tests.kept[owner], pkg)
 	}
 	return found
 }
@@ -88,10 +89,11 @@ func (tests *templateTests) read() {
 	for _, t := range lookup.named {
 		named[typeObjectID(t.Obj())] = types.NewPointer(t)
 	}
+	var kept []*packages.Package
 	for _, pkg := range tests.loaded {
-		if !tests.kept[pkg] {
-			continue
-		}
+		kept = append(kept, tests.kept[pkg]...)
+	}
+	for _, pkg := range kept {
 		for _, file := range pkg.Syntax {
 			rel, ok := repositoryTestPath(tests.root, pkg.Fset.Position(file.Pos()).Filename)
 			if !ok {

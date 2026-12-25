@@ -25,12 +25,12 @@ var memoryBudgets = []struct {
 	live int
 }{
 	{"memory", []string{"build", ".", "--force", "--precise"}, 51},
-	{"balanced", []string{"build", ".", "--force", "--precise"}, 54},
-	{"speed", []string{"build", ".", "--force", "--precise"}, 54},
-	{"balanced", []string{"flow", "--no-tests"}, 18},
-	{"balanced", []string{"callers", "Store.Get7"}, 6},
+	{"balanced", []string{"build", ".", "--force", "--precise"}, 53},
+	{"speed", []string{"build", ".", "--force", "--precise"}, 53},
+	{"balanced", []string{"flow", "--no-tests"}, 17},
+	{"balanced", []string{"callers", "Store.Get7"}, 5},
 	{"balanced", []string{"plan", "Store.Get7", "--json"}, 9},
-	{"balanced", []string{"tests", "Store.Get7", "--format", "go-test"}, 10},
+	{"balanced", []string{"tests", "Store.Get7", "--format", "go-test"}, 9},
 }
 
 func TestMemoryBudgetsAndEqualGraphsInEveryMode(t *testing.T) {

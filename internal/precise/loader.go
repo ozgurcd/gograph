@@ -11,6 +11,7 @@ import (
 	"go/types"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 
@@ -34,6 +35,7 @@ type packageLoader struct {
 	running  chan struct{}  // holds one entry for every package being checked
 	mu       sync.Mutex
 	checked  map[*packages.Package]chan struct{} // closed when checked
+	split    map[*packages.Package]*testParts
 }
 
 // listMode is what the package listing itself must provide.
@@ -51,6 +53,7 @@ func listPackages(cfg *packages.Config, patterns []string) (*packageLoader, []*p
 	loader := &packageLoader{
 		ctx: cfg.Context, fset: token.NewFileSet(), selected: make(map[*packages.Package]bool, len(selected)),
 		running: make(chan struct{}, runtime.GOMAXPROCS(0)), checked: map[*packages.Package]chan struct{}{},
+		split: map[*packages.Package]*testParts{},
 	}
 	for _, pkg := range selected {
 		loader.selected[pkg] = true
@@ -105,9 +108,7 @@ func (ahead window) size(pkg *packages.Package) int64 {
 	size := int64(0)
 	if ahead.bytes > 0 {
 		for _, name := range pkg.CompiledGoFiles {
-			if info, err := os.Stat(name); err == nil {
-				size += info.Size()
-			}
+			size += sourceSize(name)
 		}
 	}
 	return size
@@ -150,7 +151,7 @@ func (loader *packageLoader) checkPackage(pkg *packages.Package) {
 		return // the caller reports it
 	}
 	selected := loader.selected[pkg]
-	files := loader.parse(pkg)
+	files, parts := loader.parse(pkg)
 	skipped := map[string]bool{}
 	if selected && loader.settled != nil {
 		for _, file := range files {
@@ -167,7 +168,7 @@ func (loader *packageLoader) checkPackage(pkg *packages.Package) {
 		Importer:         packageImporter(pkg.Imports),
 		IgnoreFuncBodies: !selected && !unselectedOwn,
 		Error: func(err error) {
-			if causedBySkipping(err, skipped) {
+			if causedBySkipping(err, skipped) || parts.holds(err) {
 				ignored = true
 				return
 			}
@@ -180,15 +181,7 @@ func (loader *packageLoader) checkPackage(pkg *packages.Package) {
 	}
 	var info *types.Info
 	if selected {
-		info = &types.Info{
-			Types:        make(map[ast.Expr]types.TypeAndValue),
-			Defs:         make(map[*ast.Ident]types.Object),
-			Uses:         make(map[*ast.Ident]types.Object),
-			Implicits:    make(map[ast.Node]types.Object),
-			Instances:    make(map[*ast.Ident]types.Instance),
-			Selections:   make(map[*ast.SelectorExpr]*types.Selection),
-			FileVersions: make(map[*ast.File]string),
-		}
+		info = newTypesInfo()
 		pkg.Syntax, pkg.TypesInfo = files, info
 	}
 	err := types.NewChecker(config, loader.fset, pkg.Types, info).Files(files)
@@ -199,6 +192,15 @@ func (loader *packageLoader) checkPackage(pkg *packages.Package) {
 	for _, imported := range pkg.Imports {
 		pkg.IllTyped = pkg.IllTyped || imported.IllTyped
 	}
+	if parts != nil {
+		pkg.Syntax = slices.DeleteFunc(slices.Clone(files), func(file *ast.File) bool {
+			return slices.ContainsFunc(parts.files, func(part *testPartFile) bool { return part.syntax == file })
+		})
+		parts.moveInfo(info)
+		loader.mu.Lock()
+		loader.split[pkg] = parts
+		loader.mu.Unlock()
+	}
 	if !selected {
 		// Of a position in a dependency only the file matters.
 		releaseLocalScopes(pkg.Types)
@@ -208,24 +210,41 @@ func (loader *packageLoader) checkPackage(pkg *packages.Package) {
 	}
 }
 
-func (loader *packageLoader) parse(pkg *packages.Package) []*ast.File {
-	files := make([]*ast.File, 0, len(pkg.CompiledGoFiles))
+// parse returns the files of pkg, and those whose bodies are to be checked
+// later, if any.
+func (loader *packageLoader) parse(pkg *packages.Package) (files []*ast.File, parts *testParts) {
+	if loader.selected[pkg] && loader.settled != nil && splitsTests(pkg) {
+		parts = &testParts{unused: map[token.Pos]error{}}
+	}
 	for _, name := range pkg.CompiledGoFiles {
-		// Comments are needed for the text of a route handler only.
-		mode := parser.AllErrors | parser.SkipObjectResolution
-		if loader.selected[pkg] {
-			mode |= parser.ParseComments
-		}
-		file, err := parser.ParseFile(loader.fset, name, nil, mode)
+		file, err := loader.parseFile(name, loader.selected[pkg])
 		if err != nil {
 			addPackageError(pkg, err)
 		}
-		if file != nil {
-			file.Comments = nil // a declaration keeps its own
-			files = append(files, file)
+		if file == nil {
+			continue
+		}
+		files = append(files, file)
+		if parts != nil && err == nil && strings.HasSuffix(name, "_test.go") {
+			if part := takeBodies(file, name); part != nil {
+				parts.files = append(parts.files, part)
+			}
 		}
 	}
-	return files
+	return files, parts
+}
+
+func (loader *packageLoader) parseFile(name string, comments bool) (*ast.File, error) {
+	// Comments are needed for the text of a route handler only.
+	mode := parser.AllErrors | parser.SkipObjectResolution
+	if comments {
+		mode |= parser.ParseComments
+	}
+	file, err := parser.ParseFile(loader.fset, name, nil, mode)
+	if file != nil {
+		file.Comments = nil // a declaration keeps its own
+	}
+	return file, err
 }
 
 func addPackageError(pkg *packages.Package, err error) {
