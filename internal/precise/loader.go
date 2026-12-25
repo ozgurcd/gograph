@@ -196,6 +196,13 @@ func (loader *packageLoader) checkPackage(pkg *packages.Package) {
 	for _, imported := range pkg.Imports {
 		pkg.IllTyped = pkg.IllTyped || imported.IllTyped
 	}
+	if !selected {
+		// Of a position in a dependency only the file matters.
+		releaseLocalScopes(pkg.Types)
+		for _, file := range files {
+			loader.fset.File(file.Pos()).SetLines([]int{0})
+		}
+	}
 }
 
 func (loader *packageLoader) parse(pkg *packages.Package) []*ast.File {
