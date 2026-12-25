@@ -28,7 +28,7 @@ const (
 	lowMemoryGCPercent    = 25
 	lowMemoryMinGCPercent = 6
 	// lowMemorySlack is the freed memory a build may keep.
-	lowMemorySlack = 40 << 20
+	lowMemorySlack = 24 << 20
 )
 
 // lowMemoryFloor keeps small builds from collecting garbage all the time.

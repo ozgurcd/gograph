@@ -5,7 +5,9 @@ import (
 	"go/ast"
 	"go/constant"
 	"go/types"
+	"slices"
 	"sort"
+	"strings"
 
 	"github.com/ozgurcd/gograph/internal/graph"
 	"golang.org/x/tools/go/packages"
@@ -18,7 +20,7 @@ import (
 type packageFacts struct {
 	files      *sourceFiles
 	symbols    map[string]bool
-	uses       map[graph.VariableUse]bool
+	uses       []graph.VariableUse // not in the graph yet
 	envs       map[graph.EnvRead]bool
 	namedReads map[string]bool
 	wanted     map[valueRef]bool // the function values among the graph's calls
@@ -44,10 +46,7 @@ func newPackageFacts(g *graph.Graph, files *sourceFiles, symbols map[string]bool
 
 // restart continues with the facts already stored in g.
 func (facts *packageFacts) restart(g *graph.Graph) {
-	facts.uses = make(map[graph.VariableUse]bool, len(g.VariableUses))
-	for _, u := range g.VariableUses {
-		facts.uses[u] = true
-	}
+	facts.uses = nil
 	facts.envs = make(map[graph.EnvRead]bool)
 	facts.namedReads = make(map[string]bool)
 	for _, e := range g.EnvReads {
@@ -57,7 +56,7 @@ func (facts *packageFacts) restart(g *graph.Graph) {
 }
 
 func (facts *packageFacts) add(pkg *packages.Package) {
-	files, symbols, uses, envs, namedReads := facts.files, facts.symbols, facts.uses, facts.envs, facts.namedReads
+	files, symbols, envs, namedReads := facts.files, facts.symbols, facts.envs, facts.namedReads
 	if pkg.Fset == nil || pkg.TypesInfo == nil {
 		return
 	}
@@ -132,11 +131,14 @@ func (facts *packageFacts) add(pkg *packages.Package) {
 			})
 		}
 	}
+	targets := map[types.Object]string{} // symbol IDs, or "" without a symbol
 	for _, file := range pkg.Syntax {
 		rel, selected := files.graphPath(pkg, file)
 		if !selected {
 			continue
 		}
+		// The package itself has given the uses in its production files.
+		repeated := pkg.ForTest != "" && !strings.HasSuffix(rel, "_test.go")
 		for _, decl := range file.Decls {
 			function := "package initializer"
 			if fn, ok := decl.(*ast.FuncDecl); ok {
@@ -147,11 +149,17 @@ func (facts *packageFacts) add(pkg *packages.Package) {
 					v := info.Uses[id]
 					_, variable := v.(*types.Var)
 					_, constant := v.(*types.Const)
-					if (variable || constant) && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
-						target := v.Pkg().Path() + "::" + v.Name()
-						if symbols[target] {
+					if !repeated && (variable || constant) && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
+						target, known := targets[v]
+						if !known {
+							if target = v.Pkg().Path() + "::" + v.Name(); !symbols[target] {
+								target = ""
+							}
+							targets[v] = target
+						}
+						if target != "" {
 							pos := pkg.Fset.Position(id.Pos())
-							uses[graph.VariableUse{SymbolID: target, PackageName: v.Pkg().Name(), Name: v.Name(), Function: function, File: rel, Line: pos.Line, Column: pos.Column}] = true
+							facts.uses = append(facts.uses, graph.VariableUse{SymbolID: target, PackageName: v.Pkg().Name(), Name: v.Name(), Function: function, File: rel, Line: pos.Line, Column: pos.Column})
 						}
 					}
 				}
@@ -188,10 +196,8 @@ func (facts *packageFacts) add(pkg *packages.Package) {
 func (facts *packageFacts) apply(g *graph.Graph, implementers *interfaceImplementers) {
 	applyValueRefs(g, facts.valueRefs, implementers)
 	envs := facts.envs
-	g.VariableUses = make([]graph.VariableUse, 0, len(facts.uses))
-	for u := range facts.uses {
-		g.VariableUses = append(g.VariableUses, u)
-	}
+	g.VariableUses = append(g.VariableUses, facts.uses...)
+	facts.uses = nil
 	sort.Slice(g.VariableUses, func(i, j int) bool {
 		a, b := g.VariableUses[i], g.VariableUses[j]
 		if a.File != b.File {
@@ -205,6 +211,7 @@ func (facts *packageFacts) apply(g *graph.Graph, implementers *interfaceImplemen
 		}
 		return a.SymbolID < b.SymbolID
 	})
+	g.VariableUses = slices.Clip(slices.Compact(g.VariableUses))
 	for _, existing := range g.EnvReads {
 		delete(envs, existing)
 	}

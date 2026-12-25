@@ -93,11 +93,10 @@ func EnrichWithOptions(absRoot string, g *graph.Graph, config buildctx.Config, o
 	return nil
 }
 
-// cloneForPreciseEnrichment shares the calls and test edges, of which
+// cloneForPreciseEnrichment shares the calls, test edges and symbols, of which
 // setCallsAside keeps a copy.
 func cloneForPreciseEnrichment(g *graph.Graph) graph.Graph {
 	enriched := *g
-	enriched.Symbols = append([]graph.SymbolNode(nil), g.Symbols...)
 	enriched.Implements = append([]graph.ImplementsEdge(nil), g.Implements...)
 	enriched.Mutations = append([]graph.MutationEdge(nil), g.Mutations...)
 	enriched.EnvReads = append([]graph.EnvRead(nil), g.EnvReads...)

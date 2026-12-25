@@ -35,6 +35,7 @@ type packageCollector struct {
 	receivers  *routeReceivers
 	factories  *routeFactories
 	settled    *settledBodies
+	parsed     []*token.File
 }
 
 func newPackageCollector(g *graph.Graph, fields *fieldUses, values map[valueRef]bool) *packageCollector {
@@ -87,6 +88,9 @@ func (collector *packageCollector) collectProduction(load *preciseLoad, g *graph
 			)
 			collector.ssa.release(pkg, len(collector.factories.dynamic) > 0)
 		}
+		for _, file := range pkg.Syntax {
+			collector.parsed = append(collector.parsed, load.loader.fset.File(file.Pos()))
+		}
 		releasePackage(pkg)
 	})
 }
@@ -95,6 +99,10 @@ func (collector *packageCollector) collectProduction(load *preciseLoad, g *graph
 func (collector *packageCollector) releaseProduction(g *graph.Graph) {
 	collector.ssa, collector.unfollowed, collector.mutations, collector.receivers, collector.factories = nil, nil, nil, nil, nil
 	collector.facts.restart(g)
+	for _, file := range collector.parsed {
+		file.SetLines([]int{0}) // the lines are in the graph now
+	}
+	collector.parsed = nil
 }
 
 // uncollected are the packages not collected yet, in the same order.

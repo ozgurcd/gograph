@@ -101,36 +101,39 @@ func (copied *setAside[T]) all() ([]T, error) {
 type calledRecords struct {
 	calls     *setAside[graph.CallEdge]
 	testEdges *setAside[graph.TestEdge]
+	symbols   *setAside[graph.SymbolNode]
 	testCalls int // number of the calls in test files
 }
 
-// setCallsAside moves the calls and test edges out of g. Other graphs that
+// setCallsAside moves the calls, test edges and symbols out of g. Other graphs that
 // share them must not change them until wait returns.
 func setCallsAside(g *graph.Graph, disk bool) *calledRecords {
-	records := &calledRecords{calls: setAsideRecords(g.Calls, disk), testEdges: setAsideRecords(g.TestEdges, disk)}
+	records := &calledRecords{calls: setAsideRecords(g.Calls, disk), testEdges: setAsideRecords(g.TestEdges, disk), symbols: setAsideRecords(g.Symbols, disk)}
 	for index := range g.Calls {
 		if inTestFile(&g.Calls[index]) {
 			records.testCalls++
 		}
 	}
-	g.Calls, g.TestEdges = nil, nil
+	g.Calls, g.TestEdges, g.Symbols = nil, nil, nil
 	return records
 }
 
 func (records *calledRecords) wait() error {
-	return errors.Join(records.calls.wait(), records.testEdges.wait())
+	return errors.Join(records.calls.wait(), records.testEdges.wait(), records.symbols.wait())
 }
 
 func (records *calledRecords) close() {
 	records.calls.close()
 	records.testEdges.close()
+	records.symbols.close()
 }
 
 func (records *calledRecords) restore(g *graph.Graph) error {
 	calls, callsErr := records.calls.all()
 	testEdges, testsErr := records.testEdges.all()
-	g.Calls, g.TestEdges = calls, testEdges
-	return errors.Join(callsErr, testsErr)
+	symbols, symbolsErr := records.symbols.all()
+	g.Calls, g.TestEdges, g.Symbols = calls, testEdges, symbols
+	return errors.Join(callsErr, testsErr, symbolsErr)
 }
 
 func inTestFile(call *graph.CallEdge) bool {
