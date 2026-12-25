@@ -3,6 +3,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ozgurcd/gograph/internal/graph"
@@ -72,5 +73,55 @@ func Dispatch(r Runner) { r.Run() }
 	}
 	if len(built.Implements) != 1 || built.Implements[0].Concrete != "Service" {
 		t.Fatalf("precise implementations = %+v", built.Implements)
+	}
+}
+
+func TestOptimizeSelectsTheModeOfEveryCommand(t *testing.T) {
+	t.Setenv(optimizeEnv, "memory")
+	for _, test := range []struct {
+		args []string
+		want memorylimit.Mode
+	}{
+		{[]string{"build", "."}, memorylimit.ModeLow},
+		{[]string{"--optimize=speed", "build", "."}, memorylimit.ModeSpeed},
+		{[]string{"build", ".", "--optimize", "balanced"}, memorylimit.ModeStandard},
+		{[]string{"--optimize=speed", "build", ".", "--memory-mode=low"}, memorylimit.ModeLow},
+	} {
+		options, rest, err := parseProcessOptions(test.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		restore, err := options.apply()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Automatic refreshes, revision graphs, workspaces and MCP start from
+		// the same default.
+		build, err := parseBuildArgs(rest[1:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if build.Memory.Mode != test.want {
+			t.Errorf("%q builds in %s mode, want %s", test.args, build.Memory.Mode, test.want)
+		}
+		restore()
+	}
+	if processMode != memorylimit.ModeStandard {
+		t.Errorf("the process was left in %s mode", processMode)
+	}
+	serving, err := parseMCPArgs([]string{".", "--memory-mode=memory", "--max-memory=1GiB"})
+	if err != nil || serving.Memory.Mode != memorylimit.ModeLow {
+		t.Errorf("MCP options = %+v, %v", serving, err)
+	}
+}
+
+func TestInvalidOptimizeIsRefusedWithItsName(t *testing.T) {
+	for _, test := range []struct{ flag, env, name string }{{"fast", "", "--optimize"}, {"", "fast", optimizeEnv}} {
+		t.Setenv(optimizeEnv, test.env)
+		restore, err := processOptions{optimize: test.flag}.apply()
+		restore()
+		if err == nil || !strings.Contains(err.Error(), test.name) || !strings.Contains(err.Error(), "speed, balanced or memory") {
+			t.Errorf("flag %q, environment %q: %v", test.flag, test.env, err)
+		}
 	}
 }
