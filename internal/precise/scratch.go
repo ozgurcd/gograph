@@ -2,7 +2,6 @@ package precise
 
 import (
 	"bytes"
-	"errors"
 	"io"
 	"os"
 )
@@ -13,6 +12,7 @@ type scratch struct {
 	memory bytes.Buffer
 	file   *os.File
 	size   int64
+	remove string // the file, where an open one cannot be removed
 }
 
 // newScratch returns a scratch in memory if disk is false or no temporary
@@ -23,7 +23,9 @@ func newScratch(disk bool) *scratch {
 		if file, err := os.CreateTemp("", "gograph-build-*"); err == nil {
 			kept.file = file
 			// Where an open file can be removed, none remains after a crash.
-			_ = os.Remove(file.Name())
+			if err := os.Remove(file.Name()); err != nil {
+				kept.remove = file.Name()
+			}
 		}
 	}
 	return kept
@@ -49,8 +51,8 @@ func (kept *scratch) reader() io.Reader {
 func (kept *scratch) close() {
 	if kept.file != nil {
 		_ = kept.file.Close()
-		if err := os.Remove(kept.file.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return // the system cleans its temporary directory
-		}
+	}
+	if kept.remove != "" {
+		_ = os.Remove(kept.remove) // or the system cleans its temporary directory
 	}
 }

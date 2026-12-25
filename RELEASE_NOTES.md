@@ -17,6 +17,8 @@
 - `--optimize speed|balanced|memory`, or `GOGRAPH_OPTIMIZE`, chooses for every command, including automatic rebuilds, `--rev`, workspace builds and `gograph mcp`. The graph and the answers are the same in every mode. `--memory-mode` takes the same names; `standard` and `low` still work, and so does `--max-memory`. See `gograph help memory`.
 - At most two type-checked analyses of large projects run at a time on one machine. Another one says that it waits. `GOGRAPH_MAX_BUILDS` changes the number; 0 removes the limit.
 
+- The functions of dependencies are no longer type-checked, only their declarations. An error inside a function of a dependency therefore no longer turns a precise build into a fallback. Errors anywhere in the repository still do.
+
 **Repeatable answers**
 
 - Precise builds of a repository that uses cgo could differ from run to run in a few test calls. They no longer do.
