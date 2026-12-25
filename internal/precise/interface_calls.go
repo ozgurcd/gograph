@@ -36,22 +36,25 @@ func newInterfaceCallTargets(loaded []*packages.Package, g *graph.Graph) *interf
 	return targets
 }
 
-// testCall is narrow for a call in a test file. A test package has its own
-// copy of the package it tests, whose types differ from those other packages
-// see, so only interfaces declared outside the repository are compared.
-func (targets *interfaceCallTargets) testCall(info *types.Info, expression ast.Expr) []typedTestTarget {
+// outsideInterface is the interface and method that a call in a test file
+// uses, when narrow applies to it. A test package has its own copy of the
+// package it tests, whose types differ from those other packages see, so only
+// interfaces declared outside the repository are compared.
+func (targets *interfaceCallTargets) outsideInterface(info *types.Info, expression ast.Expr) (*types.Interface, *types.Func) {
 	selector, ok := ast.Unparen(expression).(*ast.SelectorExpr)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	method, ok := info.Uses[selector.Sel].(*types.Func)
-	if !ok || method.Pkg() != nil && targets.repository[strings.TrimSuffix(method.Pkg().Path(), "_test")] {
-		return nil
+	if !ok || len(targets.byName[method.Name()]) == 0 ||
+		method.Pkg() != nil && targets.repository[strings.TrimSuffix(method.Pkg().Path(), "_test")] {
+		return nil, nil
 	}
-	iface := interfaceOfMethodValue(info, selector, method)
-	if iface == nil {
-		return nil
-	}
+	return interfaceOfMethodValue(info, selector, method), method
+}
+
+// testCall is narrow for a call in a test file.
+func (targets *interfaceCallTargets) testCall(iface *types.Interface, method *types.Func) []typedTestTarget {
 	ids, ok := targets.narrow(iface, method)
 	if !ok {
 		return nil

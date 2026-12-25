@@ -68,6 +68,24 @@ func (loader *packageLoader) check(pkgs []*packages.Package) {
 	}
 }
 
+// stream checks the packages and passes them to visit one by one, in the given
+// order. It starts at most window packages ahead of visit, so that visit can
+// release each package before many others need memory.
+func (loader *packageLoader) stream(pkgs []*packages.Package, window int, visit func(*packages.Package)) {
+	started := 0
+	for index, pkg := range pkgs {
+		for ; started < min(len(pkgs), index+window); started++ {
+			loader.start(pkgs[started])
+		}
+		<-loader.start(pkg)
+		if loader.ctx.Err() != nil {
+			loader.check(pkgs[:started]) // returns once nothing runs any more
+			return
+		}
+		visit(pkg)
+	}
+}
+
 func (loader *packageLoader) start(pkg *packages.Package) <-chan struct{} {
 	loader.mu.Lock()
 	defer loader.mu.Unlock()

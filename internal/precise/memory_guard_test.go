@@ -45,7 +45,9 @@ func TestBuildRepositorySSAExcludesDependencyBodies(t *testing.T) {
 		t.Fatalf("loaded %d initial packages, want 1", len(initial))
 	}
 
-	prog := buildRepositorySSA(initial)
+	builder := newSSABuilder(loader.fset)
+	builder.create(initial[0]).Build()
+	prog := builder.prog
 	localPackage := prog.Package(initial[0].Types)
 	if localPackage == nil {
 		t.Fatal("repository SSA package is missing")

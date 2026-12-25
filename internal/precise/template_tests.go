@@ -12,31 +12,88 @@ import (
 	"github.com/ozgurcd/gograph/internal/graph"
 )
 
-// addTests links the template text and data that test code supplies: directly
-// to the template packages, or through a parameter of production code that
-// flows there. Tests have no SSA, so text that is not constant at the call is
-// taken to be any constant template text of the same test declaration.
-func (facts *templateFacts) addTests(loaded []*packages.Package, g *graph.Graph, root string) {
+// templateTests links the template text and data that test code supplies:
+// directly to the template packages, or through a parameter of production code
+// that flows there. Tests have no SSA, so text that is not constant at the call
+// is taken to be any constant template text of the same test declaration.
+type templateTests struct {
+	facts  *templateFacts
+	loaded []*packages.Package
+	g      *graph.Graph
+	root   string
+	kept   map[*packages.Package]bool
+}
+
+// testReader is nil when neither production nor test code uses templates.
+func (facts *templateFacts) testReader(loaded []*packages.Package, g *graph.Graph, root string) *templateTests {
 	if len(facts.sites) == 0 && !importsTemplates(loaded) {
+		return nil
+	}
+	return &templateTests{facts: facts, loaded: loaded, g: g, root: root, kept: map[*packages.Package]bool{}}
+}
+
+// keeps reports whether read needs the syntax and type information of pkg.
+// The data may have a type of any package, so read runs after all are checked.
+func (tests *templateTests) keeps(pkg *packages.Package) bool {
+	if tests == nil || pkg.TypesInfo == nil {
+		return false
+	}
+	supplied := func(call *ast.CallExpr) bool {
+		function, _ := typeutil.Callee(pkg.TypesInfo, call).(*types.Func)
+		if function == nil {
+			return false
+		}
+		if _, _, ok := templateOperation(function); ok {
+			return true
+		}
+		id := typesFunctionSymbolID(function.Origin())
+		for index := range call.Args {
+			param := templateParam{function: id, index: index}
+			if len(tests.facts.textParams[param]) > 0 || len(tests.facts.dataParams[param]) > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	found := false
+	for _, file := range pkg.Syntax {
+		if _, ok := repositoryTestPath(tests.root, pkg.Fset.Position(file.Pos()).Filename); ok && !found {
+			ast.Inspect(file, func(node ast.Node) bool {
+				if call, ok := node.(*ast.CallExpr); ok && !found {
+					found = supplied(call)
+				}
+				return !found
+			})
+		}
+	}
+	if found {
+		tests.kept[pkg] = true
+	}
+	return found
+}
+
+// read links the kept packages, in the order they were listed.
+func (tests *templateTests) read() {
+	if tests == nil {
 		return
 	}
 	declarations := map[string][]graph.SymbolNode{}
-	for _, symbol := range g.Symbols {
+	for _, symbol := range tests.g.Symbols {
 		if strings.HasSuffix(symbol.File, "_test.go") {
 			declarations[symbol.File] = append(declarations[symbol.File], symbol)
 		}
 	}
-	lookup := newTemplateTypes(g, loaded)
+	lookup := newTemplateTypes(tests.g, tests.loaded)
 	named := map[string]types.Type{}
 	for _, t := range lookup.named {
 		named[typeObjectID(t.Obj())] = types.NewPointer(t)
 	}
-	for _, pkg := range loaded {
-		if pkg.Fset == nil || pkg.TypesInfo == nil {
+	for _, pkg := range tests.loaded {
+		if !tests.kept[pkg] {
 			continue
 		}
 		for _, file := range pkg.Syntax {
-			rel, ok := repositoryTestPath(root, pkg.Fset.Position(file.Pos()).Filename)
+			rel, ok := repositoryTestPath(tests.root, pkg.Fset.Position(file.Pos()).Filename)
 			if !ok {
 				continue
 			}
@@ -52,10 +109,11 @@ func (facts *templateFacts) addTests(loaded []*packages.Package, g *graph.Graph,
 				if holder == "" {
 					continue
 				}
-				reader := &templateTestReader{facts: facts, pkg: pkg, declaration: declaration, holder: holder, file: filepath.ToSlash(rel), types: lookup, named: named}
+				reader := &templateTestReader{facts: tests.facts, pkg: pkg, declaration: declaration, holder: holder, file: filepath.ToSlash(rel), types: lookup, named: named}
 				reader.read()
 			}
 		}
+		releasePackage(pkg)
 	}
 }
 

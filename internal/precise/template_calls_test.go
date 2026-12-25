@@ -33,15 +33,19 @@ func templateCallsOf(t *testing.T, library, tests string, symbols ...graph.Symbo
 		symbol.ID = "example.com/u::" + symbol.ID
 		g.Symbols = append(g.Symbols, symbol)
 	}
-	load, err := loadPrecisePackages(Options{Context: t.Context()}, root, g, config, nil)
+	load, collector, err := loadPrecisePackages(Options{Context: t.Context()}, root, g, config, nil)
 	requirePreciseEnrich(t, err)
 	if load.all == nil {
 		t.Fatal("test packages were not loaded")
 	}
-	prog := buildRepositorySSA(load.production)
+	prog := collector.ssa.prog
 	facts := collectTemplateCalls(newRepositoryFlow(prog, cha.CallGraph(prog), g, root), load.production, g)
 	load.loader.check(load.all)
-	facts.addTests(load.all, g, root)
+	reader := facts.testReader(load.all, g, root)
+	for _, pkg := range load.all {
+		reader.keeps(pkg)
+	}
+	reader.read()
 	return g, facts.finish(g)
 }
 

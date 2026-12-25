@@ -12,75 +12,104 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
+// routeDeclaration is a function that may return a route handler.
 type routeDeclaration struct {
 	pkg  *packages.Package
 	decl *ast.FuncDecl
+	// literal or target is the only thing the function returns, called tells
+	// that it returns the result of calling target.
+	literal *ast.FuncLit
+	target  *types.Func
+	called  bool
 }
 
-// enrichRouteFactories follows only a single, statically known returned
+// routeFactory is a call written as an argument of a route registration.
+type routeFactory struct {
+	function *types.Func
+	name     string
+}
+
+// routeFactories follows only a single, statically known returned
 // function, never a parameter, mutable variable, or choice between handlers.
-func enrichRouteFactories(packages []*packages.Package, g *graph.Graph) {
-	declarations := make(map[*types.Func]routeDeclaration)
-	for _, pkg := range packages {
-		if pkg.TypesInfo == nil {
-			continue
-		}
-		for _, file := range pkg.Syntax {
-			for _, d := range file.Decls {
-				if fn, ok := d.(*ast.FuncDecl); ok {
-					if obj, ok := pkg.TypesInfo.Defs[fn.Name].(*types.Func); ok {
-						declarations[obj] = routeDeclaration{pkg, fn}
-					}
-				}
+type routeFactories struct {
+	relative     func(string) (string, error)
+	dynamic      map[string]bool // registrations whose handler the parser could not name
+	declarations map[*types.Func]routeDeclaration
+	calls        map[string][]routeFactory
+}
+
+func newRouteFactories(g *graph.Graph) *routeFactories {
+	factories := &routeFactories{
+		relative: relativeSourcePaths(g.Root), dynamic: map[string]bool{},
+		declarations: map[*types.Func]routeDeclaration{}, calls: map[string][]routeFactory{},
+	}
+	for _, routes := range [][]graph.HTTPRoute{g.Routes, g.RouteCandidates} {
+		for _, route := range routes {
+			if route.DynamicHandler {
+				factories.dynamic[routeKey(route.File, route.Line, route.Column)] = true
 			}
 		}
 	}
-	bySite := make(map[string][]int)
-	for i, route := range g.Routes {
-		if route.DynamicHandler {
-			key := fmt.Sprintf("%s:%d:%d", filepath.Clean(route.File), route.Line, route.Column)
-			bySite[key] = append(bySite[key], i)
-		}
+	return factories
+}
+
+func routeKey(file string, line, column int) string {
+	return fmt.Sprintf("%s:%d:%d", filepath.Clean(file), line, column)
+}
+
+// add keeps the declarations of pkg, but not its type information.
+func (factories *routeFactories) add(pkg *packages.Package) {
+	if len(factories.dynamic) == 0 || pkg.TypesInfo == nil {
+		return
 	}
-	relative := relativeSourcePaths(g.Root)
-	for _, pkg := range packages {
-		if pkg.TypesInfo == nil {
-			continue
+	for _, file := range pkg.Syntax {
+		for _, d := range file.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok {
+				if obj, ok := pkg.TypesInfo.Defs[fn.Name].(*types.Func); ok {
+					factories.declarations[obj] = describeRouteDeclaration(pkg, fn)
+				}
+			}
 		}
-		for _, file := range pkg.Syntax {
-			ast.Inspect(file, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok || len(call.Args) < 2 {
-					return true
-				}
-				pos := pkg.Fset.Position(call.Pos())
-				rel, err := relative(pos.Filename)
-				if err != nil {
-					return true
-				}
-				indices := bySite[fmt.Sprintf("%s:%d:%d", filepath.Clean(rel), pos.Line, pos.Column)]
-				if len(indices) == 0 {
-					return true
-				}
-				for _, index := range indices {
-					route := &g.Routes[index]
-					for _, arg := range call.Args[1:] {
-						factory, ok := arg.(*ast.CallExpr)
-						if !ok {
-							continue
-						}
-						obj := routeFunctionObject(pkg, factory.Fun)
-						if obj == nil || route.Handler != obj.Name() && route.Handler != routeExpressionName(factory.Fun) {
-							continue
-						}
-						if handler := returnedRouteHandler(declarations, obj, g, make(map[*types.Func]bool)); handler != nil {
-							route.ReturnedHandler = handler
-							route.DynamicHandler = false
-						}
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) < 2 {
+				return true
+			}
+			pos := pkg.Fset.Position(call.Pos())
+			rel, err := factories.relative(pos.Filename)
+			if err != nil {
+				return true
+			}
+			key := routeKey(rel, pos.Line, pos.Column)
+			if !factories.dynamic[key] {
+				return true
+			}
+			for _, arg := range call.Args[1:] {
+				if factory, ok := arg.(*ast.CallExpr); ok {
+					if obj := routeFunctionObject(pkg, factory.Fun); obj != nil {
+						factories.calls[key] = append(factories.calls[key], routeFactory{obj, routeExpressionName(factory.Fun)})
 					}
 				}
-				return true
-			})
+			}
+			return true
+		})
+	}
+}
+
+func (factories *routeFactories) apply(g *graph.Graph) {
+	for index := range g.Routes {
+		route := &g.Routes[index]
+		if !route.DynamicHandler {
+			continue
+		}
+		for _, factory := range factories.calls[routeKey(route.File, route.Line, route.Column)] {
+			if route.Handler != factory.function.Name() && route.Handler != factory.name {
+				continue
+			}
+			if handler := factories.returnedHandler(factory.function, g, make(map[*types.Func]bool)); handler != nil {
+				route.ReturnedHandler = handler
+				route.DynamicHandler = false
+			}
 		}
 	}
 }
@@ -111,17 +140,13 @@ func routeFunctionObject(pkg *packages.Package, expr ast.Expr) *types.Func {
 	return fn
 }
 
-func returnedRouteHandler(declarations map[*types.Func]routeDeclaration, fn *types.Func, g *graph.Graph, visited map[*types.Func]bool) *graph.RouteHandler {
-	if visited[fn] || len(visited) >= 8 {
-		return nil
-	}
-	visited[fn] = true
-	d, ok := declarations[fn]
-	if !ok || d.decl.Body == nil {
-		return nil
+func describeRouteDeclaration(pkg *packages.Package, decl *ast.FuncDecl) routeDeclaration {
+	described := routeDeclaration{pkg: pkg, decl: decl}
+	if decl.Body == nil {
+		return described
 	}
 	var returns []*ast.ReturnStmt
-	ast.Inspect(d.decl.Body, func(n ast.Node) bool {
+	ast.Inspect(decl.Body, func(n ast.Node) bool {
 		if _, ok := n.(*ast.FuncLit); ok {
 			return false
 		}
@@ -131,28 +156,35 @@ func returnedRouteHandler(declarations map[*types.Func]routeDeclaration, fn *typ
 		return true
 	})
 	if len(returns) != 1 || len(returns[0].Results) != 1 {
+		return described
+	}
+	switch expr := ast.Unparen(returns[0].Results[0]).(type) {
+	case *ast.FuncLit:
+		described.literal = expr
+	case *ast.CallExpr:
+		described.target, described.called = routeFunctionObject(pkg, expr.Fun), true
+	default:
+		described.target = routeFunctionObject(pkg, expr)
+	}
+	return described
+}
+
+func (factories *routeFactories) returnedHandler(fn *types.Func, g *graph.Graph, visited map[*types.Func]bool) *graph.RouteHandler {
+	if visited[fn] || len(visited) >= 8 {
 		return nil
 	}
-	expr := returns[0].Results[0]
-	for {
-		p, ok := expr.(*ast.ParenExpr)
-		if !ok {
-			break
-		}
-		expr = p.X
-	}
-	if literal, ok := expr.(*ast.FuncLit); ok {
-		return describeRouteHandler(d.pkg, literal, literal.Body, fn.Name()+"$returned", g)
-	}
-	if call, ok := expr.(*ast.CallExpr); ok {
-		if target := routeFunctionObject(d.pkg, call.Fun); target != nil {
-			return returnedRouteHandler(declarations, target, g, visited)
-		}
-		return nil
-	}
-	if target := routeFunctionObject(d.pkg, expr); target != nil {
-		if named, ok := declarations[target]; ok && named.decl.Body != nil {
-			return describeRouteHandler(named.pkg, named.decl, named.decl.Body, target.Name(), g)
+	visited[fn] = true
+	d, ok := factories.declarations[fn]
+	switch {
+	case !ok:
+	case d.literal != nil:
+		return describeRouteHandler(d.pkg, d.literal, d.literal.Body, fn.Name()+"$returned", g)
+	case d.target == nil:
+	case d.called:
+		return factories.returnedHandler(d.target, g, visited)
+	default:
+		if named, ok := factories.declarations[d.target]; ok && named.decl.Body != nil {
+			return describeRouteHandler(named.pkg, named.decl, named.decl.Body, d.target.Name(), g)
 		}
 	}
 	return nil

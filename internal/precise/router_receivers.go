@@ -12,40 +12,52 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-func verifyRouteReceivers(packages []*packages.Package, g *graph.Graph) {
-	if g.RouteCandidates == nil {
+// routeReceivers finds the calls that register a route on a router.
+type routeReceivers struct {
+	root     string
+	base     string
+	verified map[string]bool
+	paths    map[string]string
+}
+
+func newRouteReceivers(g *graph.Graph) *routeReceivers {
+	return &routeReceivers{root: g.Root, base: absoluteSourcePath(g.Root, "."), verified: map[string]bool{}, paths: map[string]string{}}
+}
+
+func (routes *routeReceivers) add(pkg *packages.Package) {
+	if pkg.TypesInfo == nil {
 		return
 	}
-	verified := make(map[string]bool)
-	paths := make(map[string]string)
-	for _, pkg := range packages {
-		if pkg.TypesInfo == nil {
-			continue
-		}
-		for _, file := range pkg.Syntax {
-			ast.Inspect(file, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				sel, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok || !typedRouterCall(pkg, sel) {
-					return true
-				}
-				pos := pkg.Fset.Position(call.Pos())
-				rel, err := filepath.Rel(absoluteSourcePath(g.Root, "."), absoluteSourcePath(g.Root, pos.Filename))
-				if err == nil {
-					key := fmt.Sprintf("%s:%d:%d", filepath.Clean(rel), pos.Line, pos.Column)
-					verified[key] = true
-					if len(call.Args) > 0 {
-						if value := pkg.TypesInfo.Types[call.Args[0]].Value; value != nil && value.Kind() == constant.String {
-							paths[key] = constant.StringVal(value)
-						}
+	for _, file := range pkg.Syntax {
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || !typedRouterCall(pkg, sel) {
+				return true
+			}
+			pos := pkg.Fset.Position(call.Pos())
+			rel, err := filepath.Rel(routes.base, absoluteSourcePath(routes.root, pos.Filename))
+			if err == nil {
+				key := fmt.Sprintf("%s:%d:%d", filepath.Clean(rel), pos.Line, pos.Column)
+				routes.verified[key] = true
+				if len(call.Args) > 0 {
+					if value := pkg.TypesInfo.Types[call.Args[0]].Value; value != nil && value.Kind() == constant.String {
+						routes.paths[key] = constant.StringVal(value)
 					}
 				}
-				return true
-			})
-		}
+			}
+			return true
+		})
+	}
+}
+
+func (routes *routeReceivers) apply(g *graph.Graph) {
+	verified, paths := routes.verified, routes.paths
+	if g.RouteCandidates == nil {
+		return
 	}
 	g.Routes = nil
 	for _, route := range g.RouteCandidates {

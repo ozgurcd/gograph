@@ -7,6 +7,7 @@ import (
 	"go/types"
 	"maps"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"sort"
 	"strings"
@@ -18,7 +19,6 @@ import (
 	"golang.org/x/tools/go/callgraph/cha"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
-	"golang.org/x/tools/go/ssa/ssautil"
 )
 
 // Enrich applies type-checked precision to the graph.
@@ -43,6 +43,15 @@ func EnrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config) er
 type Options struct {
 	LowMemory bool
 	Context   context.Context
+}
+
+// window is how many packages may hold their syntax and type information at
+// the same time.
+func (options Options) window() int {
+	if options.LowMemory {
+		return min(4, runtime.GOMAXPROCS(0))
+	}
+	return runtime.GOMAXPROCS(0)
 }
 
 // EnrichWithOptions applies precise enrichment transactionally. The selective
@@ -102,14 +111,15 @@ func enrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config, op
 	if err := scanner.ValidateMaskedSourceLinks(absRoot, links); err != nil {
 		return fmt.Errorf("refusing precise analysis of unsafe repository or Go tool input: %w", err)
 	}
-	load, err := loadPrecisePackages(options, analysisRoot, g, config, flags)
+	load, collector, err := loadPrecisePackages(options, analysisRoot, g, config, flags)
 	if err != nil {
 		return err
 	}
-	templates, err := enrichProductionWithConfig(options.Context, absRoot, analysisRoot, g, load.production, links)
+	templates, err := enrichProductionWithConfig(options.Context, absRoot, analysisRoot, g, load.production, collector, links)
 	if err != nil {
 		return err
 	}
+	collector.releaseProduction(g)
 	// The production package/type/SSA graph is now out of scope. In low-memory
 	// mode, reclaim it before the separate test-package type load so their peak
 	// heaps do not overlap unnecessarily.
@@ -121,7 +131,8 @@ func enrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config, op
 	if err := options.Context.Err(); err != nil {
 		return err
 	}
-	testResolution, testResolutionErr := enrichTypedTestCalls(options.Context, analysisRoot, g, config, flags, load, templates)
+	testResolution, testResolutionErr := enrichTypedTestCalls(options.Context, analysisRoot, g, config, flags, load, collector, templates, options.window())
+	collector.fields.apply(g)
 	if err := options.Context.Err(); err != nil {
 		return err
 	}
@@ -182,45 +193,47 @@ func listPrecisePackages(ctx context.Context, analysisRoot string, g *graph.Grap
 	return load, nil
 }
 
-// loadPrecisePackages type-checks the production packages. The test packages
-// of the same listing share their imports and types; the caller has them
-// checked once it no longer needs the production analysis.
-func loadPrecisePackages(options Options, analysisRoot string, g *graph.Graph, config buildctx.Config, flags []string) (*preciseLoad, error) {
-	attempt := func(tests bool) (*preciseLoad, error) {
+// loadPrecisePackages type-checks the production packages and collects what
+// the analysis needs from each of them. The test packages of the same listing
+// share their imports and types; the caller has them checked once it no longer
+// needs the production analysis.
+func loadPrecisePackages(options Options, analysisRoot string, g *graph.Graph, config buildctx.Config, flags []string) (*preciseLoad, *packageCollector, error) {
+	attempt := func(tests bool) (*preciseLoad, *packageCollector, error) {
 		load, err := listPrecisePackages(options.Context, analysisRoot, g, config, flags, tests)
 		if err != nil {
-			return nil, fmt.Errorf("packages.Load failed: %w", err)
+			return nil, nil, fmt.Errorf("packages.Load failed: %w", err)
 		}
-		load.loader.check(load.production)
+		collector := newPackageCollector(g, &fieldUses{})
+		collector.collectProduction(load, g, options.window())
 		if err := options.Context.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := packageLoadErrorIn(load.production, analysisRoot, config.Environment()); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return load, validatePackageCoverage(analysisRoot, load.production, g)
+		return load, collector, validatePackageCoverage(analysisRoot, load.production, g)
 	}
-	load, err := attempt(true)
+	load, collector, err := attempt(true)
 	if err == nil || options.Context.Err() != nil {
-		return load, err
+		return load, collector, err
 	}
 	// If a test import or a driver interfered with production loading, retry
 	// without tests so production diagnostics stay independent.
 	return attempt(false)
 }
 
-func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot string, g *graph.Graph, initial []*packages.Package, links []string) (*templateFacts, error) {
+func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot string, g *graph.Graph, initial []*packages.Package, collector *packageCollector, links []string) (*templateFacts, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if err := validateLoadedSourcePaths(analysisRoot, initial); err != nil {
 		return nil, err
 	}
-	enrichPackageFacts(initial, g, nil)
+	collector.facts.apply(g, &interfaceImplementers{loaded: initial, symbols: collector.symbols})
 	g.UnfollowedCalls = nil
-	collectUnfollowedCalls(initial, g, false)
+	collector.unfollowed.apply(initial, g)
 
-	// Build SSA. ssa.InstantiateGenerics monomorphises generic functions
+	// The SSA was built package by package. ssa.InstantiateGenerics monomorphises generic functions
 	// and methods so CHA can see their call sites with source positions
 	// (Bug 9.B). Without it, every call into or out of a generic body
 	// produces a synthetic edge with edge.Site == nil — which the CHA
@@ -235,7 +248,7 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 	// dependency wrappers into unrelated same-signature repository methods.
 	// Local interface dispatch and promoted forwarding are protected by the
 	// precise call and promoted-wrapper integration tests below this package.
-	prog := buildRepositorySSA(initial)
+	prog := collector.ssa.prog
 
 	// 1. Precise Interface Satisfaction
 	var interfaces []*types.Interface
@@ -594,10 +607,9 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 	// 3b. Indirect mutations through mutating-method calls.
 	indirect := collectIndirectMutations(prog, analysisRoot, userMutators)
 	g.Mutations = append(g.Mutations, indirect...)
-	enrichMutationTypes(initial, g)
-	collectFieldUses(initial, g)
-	verifyRouteReceivers(initial, g)
-	enrichRouteFactories(initial, g)
+	collector.mutations.apply(g)
+	collector.receivers.apply(g)
+	collector.factories.apply(g)
 	flow := newRepositoryFlow(prog, cg, g, analysisRoot)
 	addUnfollowedCalls(g, collectCallbackCalls(flow))
 	templates := collectTemplateCalls(flow, initial, g)
@@ -609,17 +621,6 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 	}
 
 	return templates, nil
-}
-
-// buildRepositorySSA constructs bodies only for the packages selected from the
-// repository. Dependencies still have SSA package/type stubs so local calls can
-// refer to them, but their function bodies are deliberately absent. Building
-// dependency bodies increases precise-analysis memory and introduces
-// source-less dependency-wrapper edges that are not repository facts.
-func buildRepositorySSA(initial []*packages.Package) *ssa.Program {
-	prog, _ := ssautil.Packages(initial, ssa.InstantiateGenerics)
-	prog.Build()
-	return prog
 }
 
 func validateLoadedSourcePaths(root string, initial []*packages.Package) error {

@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -17,41 +18,59 @@ import (
 // reflection, may call repository methods. Dependencies have no bodies in the
 // call graph, so such calls have no edge.
 type unfollowedCollector struct {
+	files      *sourceFiles
+	tests      bool
 	symbols    map[string]bool // repository symbol IDs
 	repository map[string]bool // repository import paths
-	concretes  []types.Type    // package-level non-interface types
 	// protocols are, per outside package, the interfaces its functions look
 	// for in a value passed as any.
 	protocols map[*types.Package][]*types.Interface
-	// implementers holds the methods callable through each interface type,
-	// by the name records refer to it with.
-	implementers map[string][]string
+	// passed holds the interface values passed to outside code, by the name
+	// records refer to the methods callable through them with.
+	passed map[string]passedInterface
 	// concrete caches the methods found in a non-interface value passed as
 	// any, by type and package.
 	concrete map[string][]string
-	pointers []types.Type // to the concretes
+	pointers []types.Type // to the package-level non-interface types
 	sets     map[types.Type]*types.MethodSet
 	calls    []graph.UnfollowedCall
 }
 
-// collectUnfollowedCalls records the unfollowed calls of the loaded files:
-// the test files when tests is set, the others otherwise.
-func collectUnfollowedCalls(loaded []*packages.Package, g *graph.Graph, tests bool) {
-	collector := &unfollowedCollector{
-		symbols: make(map[string]bool, len(g.Symbols)), repository: map[string]bool{},
-		protocols: map[*types.Package][]*types.Interface{}, implementers: map[string][]string{}, concrete: map[string][]string{},
+// passedInterface is a value of an interface type passed to a function that
+// may call the methods of the called interfaces on it.
+type passedInterface struct {
+	value  types.Type
+	called []*types.Interface
+}
+
+// newUnfollowedCollector records the unfollowed calls of the files added to
+// it: the test files when tests is set, the others otherwise.
+func newUnfollowedCollector(files *sourceFiles, symbols, repository map[string]bool, tests bool) *unfollowedCollector {
+	return &unfollowedCollector{
+		files: files, symbols: symbols, repository: repository, tests: tests,
+		protocols: map[*types.Package][]*types.Interface{}, passed: map[string]passedInterface{}, concrete: map[string][]string{},
 		sets: map[types.Type]*types.MethodSet{},
 	}
-	for _, symbol := range g.Symbols {
-		collector.symbols[symbol.ID] = true
-		if path, _, ok := strings.Cut(symbol.ID, "::"); ok {
-			collector.repository[path] = true
+}
+
+func (c *unfollowedCollector) add(pkg *packages.Package) {
+	if pkg.Fset == nil || pkg.TypesInfo == nil {
+		return
+	}
+	for _, file := range pkg.Syntax {
+		rel, selected := c.files.graphPath(pkg, file)
+		if !selected || strings.HasSuffix(filepath.ToSlash(rel), "_test.go") != c.tests {
+			continue
+		}
+		for _, declaration := range file.Decls {
+			c.declaration(pkg, declaration, rel)
 		}
 	}
-	files := make(map[string]string, len(g.Files))
-	for _, file := range g.Files {
-		files[absoluteSourcePath(g.Root, file.Path)] = file.Path
-	}
+}
+
+// apply adds the records to the graph. An interface value passed to outside
+// code may hold a type of any of the loaded packages.
+func (c *unfollowedCollector) apply(loaded []*packages.Package, g *graph.Graph) {
 	for _, pkg := range loaded {
 		if pkg.Types == nil {
 			continue
@@ -63,35 +82,36 @@ func collectUnfollowedCalls(loaded []*packages.Package, g *graph.Graph, tests bo
 				continue
 			}
 			if named, ok := object.Type().(*types.Named); !ok || named.TypeParams().Len() == 0 {
-				collector.concretes = append(collector.concretes, object.Type())
+				// The pointer's method set also holds the methods of the value.
+				c.pointers = append(c.pointers, types.NewPointer(object.Type()))
 			}
 		}
 	}
-	for _, pkg := range loaded {
-		if pkg.Fset == nil || pkg.TypesInfo == nil {
-			continue
-		}
-		for _, file := range pkg.Syntax {
-			rel, selected := files[filepath.Clean(pkg.Fset.Position(file.Pos()).Filename)]
-			if !selected || strings.HasSuffix(filepath.ToSlash(rel), "_test.go") != tests {
-				continue
-			}
-			for _, declaration := range file.Decls {
-				collector.declaration(pkg, declaration, rel)
-			}
-		}
-	}
-	names := make([]string, 0, len(collector.implementers))
-	for name, targets := range collector.implementers {
-		if len(targets) > 0 {
-			names = append(names, name)
-		}
+	names := make([]string, 0, len(c.passed))
+	for name := range c.passed {
+		names = append(names, name)
 	}
 	sort.Strings(names)
+	nothing := map[string]bool{}
+	var implementers []graph.UnfollowedCall
 	for _, name := range names {
-		collector.calls = append(collector.calls, graph.UnfollowedCall{Kind: graph.UnfollowedImplementers, Method: name, Targets: collector.implementers[name]})
+		if targets := c.implementersOf(c.passed[name]); len(targets) > 0 {
+			implementers = append(implementers, graph.UnfollowedCall{Kind: graph.UnfollowedImplementers, Method: name, Targets: targets})
+		} else {
+			nothing[name] = true
+		}
 	}
-	addUnfollowedCalls(g, collector.calls)
+	kept := c.calls[:0]
+	for _, call := range c.calls {
+		if call.Kind == graph.UnfollowedExternal {
+			call.Targets = slices.DeleteFunc(call.Targets, func(target string) bool { return nothing[target] })
+			if len(call.Targets) == 0 {
+				continue
+			}
+		}
+		kept = append(kept, call)
+	}
+	addUnfollowedCalls(g, append(kept, implementers...))
 }
 
 // addUnfollowedCalls adds the records of one pass to the graph. Records of
@@ -313,9 +333,10 @@ func (c *unfollowedCollector) externalTargets(info *types.Info, call *ast.CallEx
 			if accepted.NumMethods() == 0 {
 				name = types.TypeString(value, nil) + " in " + function.Pkg().Path()
 			}
-			if len(c.implementersOf(name, value, called)) > 0 {
-				found[name] = true
+			if _, known := c.passed[name]; !known {
+				c.passed[name] = passedInterface{value, called}
 			}
+			found[name] = true
 			continue
 		}
 		if accepted.NumMethods() > 0 {
@@ -411,21 +432,12 @@ func isErrorType(value types.Type) bool {
 	return types.Identical(value, types.Universe.Lookup("error").Type())
 }
 
-// implementersOf records under name the methods of every repository type a
-// value of the interface type value can hold.
-func (c *unfollowedCollector) implementersOf(name string, value types.Type, called []*types.Interface) []string {
-	if known, ok := c.implementers[name]; ok {
-		return known
-	}
+// implementersOf lists the methods of every repository type the passed value
+// can hold.
+func (c *unfollowedCollector) implementersOf(passed passedInterface) []string {
+	called := passed.called
 	found := map[string]bool{}
-	held, _ := value.Underlying().(*types.Interface)
-	if c.pointers == nil {
-		// The pointer's method set also holds the methods of the value.
-		c.pointers = make([]types.Type, len(c.concretes))
-		for i, concrete := range c.concretes {
-			c.pointers[i] = types.NewPointer(concrete)
-		}
-	}
+	held, _ := passed.value.Underlying().(*types.Interface)
 	for _, candidate := range c.pointers {
 		if held == nil || c.methodSet(candidate).Len() == 0 || !c.named(candidate, held) {
 			continue
@@ -439,8 +451,7 @@ func (c *unfollowedCollector) implementersOf(name string, value types.Type, call
 			}
 		}
 	}
-	c.implementers[name] = sortedKeys(found)
-	return c.implementers[name]
+	return sortedKeys(found)
 }
 
 func (c *unfollowedCollector) methodSet(value types.Type) *types.MethodSet {
