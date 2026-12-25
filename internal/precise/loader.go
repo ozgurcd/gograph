@@ -1,0 +1,200 @@
+package precise
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/scanner"
+	"go/token"
+	"go/types"
+	"os"
+	"runtime"
+	"strings"
+	"sync"
+
+	"golang.org/x/tools/go/packages"
+)
+
+// packageLoader type-checks the packages of one package listing on request.
+// packages.Load can do the same, but only for all packages at once: it checks
+// the function bodies of every dependency and holds the syntax and the type
+// maps of the whole build at the same time, which is most of the memory a
+// precise build needs. This loader checks function bodies only in the selected
+// packages, never keeps the syntax of a dependency, and leaves the caller to
+// decide when a selected package is checked and released.
+//
+// All packages of a loader share one set of types.
+type packageLoader struct {
+	ctx      context.Context
+	fset     *token.FileSet
+	selected map[*packages.Package]bool
+	running  chan struct{} // holds one entry for every package being checked
+	mu       sync.Mutex
+	checked  map[*packages.Package]chan struct{} // closed when checked
+}
+
+// listMode is what the package listing itself must provide.
+const listMode = packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
+	packages.NeedImports | packages.NeedDeps | packages.NeedModule | packages.NeedForTest | packages.NeedTypesSizes
+
+// listPackages lists the packages matching patterns and everything they
+// import, without reading any source.
+func listPackages(cfg *packages.Config, patterns []string) (*packageLoader, []*packages.Package, error) {
+	cfg.Mode = listMode
+	selected, err := packages.Load(cfg, patterns...)
+	if err != nil {
+		return nil, nil, err
+	}
+	loader := &packageLoader{
+		ctx: cfg.Context, fset: token.NewFileSet(), selected: make(map[*packages.Package]bool, len(selected)),
+		running: make(chan struct{}, runtime.GOMAXPROCS(0)), checked: map[*packages.Package]chan struct{}{},
+	}
+	for _, pkg := range selected {
+		loader.selected[pkg] = true
+	}
+	return loader, selected, nil
+}
+
+// check type-checks the given packages, after the packages they import. A
+// package is checked once, also when it is asked for again.
+func (loader *packageLoader) check(pkgs []*packages.Package) {
+	for _, pkg := range pkgs {
+		loader.start(pkg)
+	}
+	for _, pkg := range pkgs {
+		<-loader.start(pkg)
+	}
+}
+
+func (loader *packageLoader) start(pkg *packages.Package) <-chan struct{} {
+	loader.mu.Lock()
+	defer loader.mu.Unlock()
+	if done := loader.checked[pkg]; done != nil {
+		return done
+	}
+	done := make(chan struct{})
+	loader.checked[pkg] = done
+	go func() {
+		defer close(done)
+		var imports []<-chan struct{}
+		for _, imported := range pkg.Imports {
+			imports = append(imports, loader.start(imported))
+		}
+		for _, imported := range imports {
+			<-imported
+		}
+		loader.running <- struct{}{}
+		defer func() { <-loader.running }()
+		loader.checkPackage(pkg)
+	}()
+	return done
+}
+
+// checkPackage follows the loader of go/packages, whose errors the messages
+// of a failed precise build show.
+func (loader *packageLoader) checkPackage(pkg *packages.Package) {
+	pkg.Fset = loader.fset
+	if pkg.PkgPath == "unsafe" {
+		pkg.Types = types.Unsafe
+		return
+	}
+	pkg.Types = types.NewPackage(pkg.PkgPath, pkg.Name)
+	if loader.ctx.Err() != nil {
+		return // the caller reports it
+	}
+	selected := loader.selected[pkg]
+	files := loader.parse(pkg)
+	config := &types.Config{
+		Importer:         packageImporter(pkg.Imports),
+		IgnoreFuncBodies: !selected,
+		Error:            func(err error) { addPackageError(pkg, err) },
+		Sizes:            pkg.TypesSizes,
+	}
+	if pkg.Module != nil && pkg.Module.GoVersion != "" {
+		config.GoVersion = "go" + pkg.Module.GoVersion
+	}
+	var info *types.Info
+	if selected {
+		info = &types.Info{
+			Types:        make(map[ast.Expr]types.TypeAndValue),
+			Defs:         make(map[*ast.Ident]types.Object),
+			Uses:         make(map[*ast.Ident]types.Object),
+			Implicits:    make(map[ast.Node]types.Object),
+			Instances:    make(map[*ast.Ident]types.Instance),
+			Selections:   make(map[*ast.SelectorExpr]*types.Selection),
+			FileVersions: make(map[*ast.File]string),
+		}
+		pkg.Syntax, pkg.TypesInfo = files, info
+	}
+	err := types.NewChecker(config, loader.fset, pkg.Types, info).Files(files)
+	if err != nil && len(pkg.Errors) == 0 {
+		addPackageError(pkg, err)
+	}
+	pkg.IllTyped = len(pkg.Errors) > 0
+	for _, imported := range pkg.Imports {
+		pkg.IllTyped = pkg.IllTyped || imported.IllTyped
+	}
+}
+
+func (loader *packageLoader) parse(pkg *packages.Package) []*ast.File {
+	files := make([]*ast.File, 0, len(pkg.CompiledGoFiles))
+	for _, name := range pkg.CompiledGoFiles {
+		// Comments are needed for the text of a route handler only.
+		mode := parser.AllErrors | parser.SkipObjectResolution
+		if loader.selected[pkg] {
+			mode |= parser.ParseComments
+		}
+		file, err := parser.ParseFile(loader.fset, name, nil, mode)
+		if err != nil {
+			addPackageError(pkg, err)
+		}
+		if file != nil {
+			file.Comments = nil // a declaration keeps its own
+			files = append(files, file)
+		}
+	}
+	return files
+}
+
+func addPackageError(pkg *packages.Package, err error) {
+	var path *os.PathError
+	var list scanner.ErrorList
+	var typed types.Error
+	switch {
+	case errors.As(err, &path):
+		pkg.Errors = append(pkg.Errors, packages.Error{Pos: path.Path + ":1", Msg: path.Err.Error(), Kind: packages.ParseError})
+	case errors.As(err, &list):
+		for _, problem := range list {
+			pkg.Errors = append(pkg.Errors, packages.Error{Pos: problem.Pos.String(), Msg: problem.Msg, Kind: packages.ParseError})
+		}
+	case errors.As(err, &typed):
+		pkg.Errors = append(pkg.Errors, packages.Error{Pos: typed.Fset.Position(typed.Pos).String(), Msg: typed.Msg, Kind: packages.TypeError})
+	default:
+		pkg.Errors = append(pkg.Errors, packages.Error{Pos: "-", Msg: err.Error(), Kind: packages.UnknownError})
+	}
+	// A go command newer than the one that built gograph may select files
+	// that gograph's own parser and type checker do not understand.
+	var built, required int
+	if _, scanErr := fmt.Sscanf(runtime.Version(), "go1.%d", &built); scanErr != nil || pkg.Module == nil {
+		return
+	}
+	if _, scanErr := fmt.Sscanf(pkg.Module.GoVersion, "1.%d", &required); scanErr == nil && built < required && !strings.Contains(pkg.Errors[len(pkg.Errors)-1].Msg, "gograph was built") {
+		pkg.Errors = append(pkg.Errors, packages.Error{Pos: "-", Kind: packages.UnknownError,
+			Msg: fmt.Sprintf("gograph was built with go1.%d and the module requires go1.%d; use a gograph built with a newer Go", built, required)})
+	}
+}
+
+type packageImporter map[string]*packages.Package
+
+func (imports packageImporter) Import(path string) (*types.Package, error) {
+	if path == "unsafe" {
+		return types.Unsafe, nil
+	}
+	pkg := imports[path]
+	if pkg == nil || pkg.Types == nil || !pkg.Types.Complete() {
+		return nil, fmt.Errorf("no metadata for %s", path)
+	}
+	return pkg.Types, nil
+}

@@ -33,13 +33,11 @@ func TestBuildRepositorySSAExcludesDependencyBodies(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	initial, err := packages.Load(&packages.Config{
-		Mode: packages.LoadAllSyntax,
-		Dir:  root,
-	}, "./...")
+	loader, initial, err := listPackages(&packages.Config{Context: t.Context(), Dir: root}, []string{"./..."})
 	if err != nil {
-		t.Fatalf("packages.Load: %v", err)
+		t.Fatalf("listPackages: %v", err)
 	}
+	loader.check(initial)
 	if err := packageLoadError(initial); err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +45,6 @@ func TestBuildRepositorySSAExcludesDependencyBodies(t *testing.T) {
 		t.Fatalf("loaded %d initial packages, want 1", len(initial))
 	}
 
-	releaseDependencySyntax(initial)
 	prog := buildRepositorySSA(initial)
 	localPackage := prog.Package(initial[0].Types)
 	if localPackage == nil {

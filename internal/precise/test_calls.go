@@ -31,36 +31,27 @@ type testCallSite struct {
 // fallback. Successful packages enrich exact and bounded-possible test call
 // targets; omitted or ill-typed tests leave their parser edges unresolved and
 // produce typed_partial capability metadata.
-func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, config buildctx.Config, flags []string, loaded []*packages.Package, templates *templateFacts) (graph.TestCallResolutionMode, error) {
+func enrichTypedTestCalls(ctx context.Context, absRoot string, g *graph.Graph, config buildctx.Config, flags []string, load *preciseLoad, templates *templateFacts) (graph.TestCallResolutionMode, error) {
 	if err := ctx.Err(); err != nil {
 		return graph.TestCallResolutionPartial, err
 	}
 	if g == nil {
 		return graph.TestCallResolutionPartial, fmt.Errorf("cannot resolve test calls in a nil graph")
 	}
-	if loaded == nil {
-		cfg := &packages.Config{
-			Context: ctx,
-			Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
-				packages.NeedImports | packages.NeedDeps | packages.NeedTypes |
-				packages.NeedTypesInfo | packages.NeedSyntax,
-			Dir:        absRoot,
-			Env:        config.Environment(),
-			BuildFlags: flags,
-			Tests:      true,
-		}
-		patterns, err := packagePatterns(g, config)
-		if err != nil {
-			return graph.TestCallResolutionPartial, err
-		}
-		loaded, err = packages.Load(cfg, patterns...)
-		if err := ctx.Err(); err != nil {
-			return graph.TestCallResolutionPartial, err
+	if load.all == nil {
+		var err error
+		load, err = listPrecisePackages(ctx, absRoot, g, config, flags, true)
+		if ctx.Err() != nil {
+			return graph.TestCallResolutionPartial, ctx.Err()
 		}
 		if err != nil {
 			return graph.TestCallResolutionPartial, fmt.Errorf("load test packages: %w", err)
 		}
-		releaseDependencySyntax(loaded)
+	}
+	loaded := load.all
+	load.loader.check(loaded)
+	if err := ctx.Err(); err != nil {
+		return graph.TestCallResolutionPartial, err
 	}
 
 	symbolIDs := make(map[string]struct{}, len(g.Symbols))
