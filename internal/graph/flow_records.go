@@ -12,6 +12,7 @@ import (
 	"iter"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // FlowRecords holds the flow functions of a graph, compressed by source file.
@@ -54,14 +55,23 @@ func PackFlow(functions []FlowFunction) FlowRecords {
 	return records
 }
 
+// compressors holds idle compressors: each needs more than a megabyte.
+var compressors = sync.Pool{New: func() any {
+	compressor, err := flate.NewWriter(io.Discard, flate.BestSpeed)
+	if err != nil {
+		panic(err) // the level is valid
+	}
+	return compressor
+}}
+
 // compressed panics when write fails: it only encodes strings and integers
 // into memory.
 func compressed(write func(io.Writer) error) []byte {
 	var data bytes.Buffer
-	compressor, err := flate.NewWriter(&data, flate.BestSpeed)
-	if err == nil {
-		err = errors.Join(write(compressor), compressor.Close())
-	}
+	compressor := compressors.Get().(*flate.Writer)
+	defer compressors.Put(compressor)
+	compressor.Reset(&data)
+	err := errors.Join(write(compressor), compressor.Close())
 	if err != nil {
 		panic(fmt.Sprintf("graph: compress flow records: %v", err))
 	}
@@ -260,8 +270,12 @@ func (records FlowRecords) MarshalJSONTo(encoder *jsontext.Encoder) error {
 	return encoder.WriteToken(jsontext.EndArray)
 }
 
+// maxPendingFlowText is the uncompressed text UnmarshalJSONFrom collects
+// before it compresses it.
+const maxPendingFlowText = 8 << 20
+
 // UnmarshalJSONFrom reads a JSON array of functions and compresses it while
-// reading, holding one package at a time.
+// reading, holding at most one package and maxPendingFlowText at a time.
 func (records *FlowRecords) UnmarshalJSONFrom(decoder *jsontext.Decoder) error {
 	*records = nil
 	if decoder.PeekKind() == 'n' {
@@ -278,7 +292,9 @@ func (records *FlowRecords) UnmarshalJSONFrom(decoder *jsontext.Decoder) error {
 	}
 	var open []*pending
 	byFile := map[string]*pending{}
+	size := 0
 	flush := func() {
+		size = 0
 		for _, held := range open {
 			held.text.WriteByte(']')
 			held.block.data = compressed(func(w io.Writer) error { _, err := w.Write(held.text.Bytes()); return err })
@@ -298,7 +314,7 @@ func (records *FlowRecords) UnmarshalJSONFrom(decoder *jsontext.Decoder) error {
 			return err
 		}
 		pkg, _, _ := strings.Cut(id, "::")
-		if pkg != current {
+		if pkg != current || size > maxPendingFlowText {
 			flush()
 			current = pkg
 		}
@@ -318,6 +334,7 @@ func (records *FlowRecords) UnmarshalJSONFrom(decoder *jsontext.Decoder) error {
 		held.block.count++
 		held.block.facts += facts
 		held.text.Write(value)
+		size += len(value)
 	}
 	flush()
 	_, err := decoder.ReadToken()
