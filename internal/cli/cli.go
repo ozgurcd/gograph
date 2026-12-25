@@ -1244,6 +1244,7 @@ func runBuildWithPrevious(args []string, snapshot graphSnapshot) int {
 	}
 	snapshot = snapshot.current(absRoot)
 	previous := snapshot.g
+	// The snapshot is summarized below: its records must not outlive the parse.
 	if waitedForBuild && configErr == nil && previous != nil &&
 		concurrentBuildFits(previous, options.Precise, search.StaleWithConfig(previous, absRoot, buildConfig).IsStale) {
 		fmt.Printf("  reused the graph the concurrent build just published: %s\n", filepath.Join(absRoot, graphFile))
@@ -1262,6 +1263,8 @@ func runBuildWithPrevious(args []string, snapshot graphSnapshot) int {
 	parsed := startPhase("source parse", "")
 	g, err := buildGraphWithConfig(absRoot, buildConfig, configErr, previous)
 	parsed()
+	previous = nil
+	snapshot = snapshot.summary()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error building graph: %v\n", err)
 		return 1
@@ -3785,7 +3788,7 @@ func loadGraph(root string) (*graph.Graph, error) {
 	if err != nil {
 		return nil, err
 	}
-	return refreshStaleLoadedGraph(g, info), nil
+	return refreshStaleLoadedGraph(g, info)
 }
 
 // loadGraphIgnoringRev loads the persisted graph of root without applying --rev.

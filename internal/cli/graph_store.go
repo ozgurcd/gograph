@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -67,10 +66,8 @@ func preciseFromStore(absRoot string, ast *graph.Graph, config buildctx.Config, 
 		return ast, false, nil
 	}
 	if storedKey, ok := graphstore.Key(ast, graph.PrecisionPrecise, analyzer); ok && storedKey == key {
-		if data, err := json.Marshal(ast); err == nil {
-			if err := store.Save(key, data); err != nil {
-				fmt.Fprintf(os.Stderr, "warning: could not store the precise graph for other checkouts: %v\n", err)
-			}
+		if err := store.Save(key, ast.Encode); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not store the precise graph for other checkouts: %v\n", err)
 		}
 	}
 	return ast, false, nil

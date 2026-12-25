@@ -2,6 +2,7 @@ package graphstore
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,7 +20,7 @@ func TestStoreReadsLegacyAndBoundsCompressedGraphs(t *testing.T) {
 	if g, ok := s.Load("key"); !ok || g.Version != "legacy" {
 		t.Fatal("legacy graph did not load")
 	}
-	if err := s.Save("key", data); err != nil {
+	if err := s.Save("key", func(w io.Writer) error { _, err := w.Write(data); return err }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(old); !os.IsNotExist(err) {

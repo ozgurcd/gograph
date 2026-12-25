@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/gofrs/flock"
 	"github.com/ozgurcd/gograph/internal/graph"
+	"github.com/ozgurcd/gograph/internal/graphstore"
 	"github.com/ozgurcd/gograph/internal/report"
 	"github.com/ozgurcd/gograph/internal/search"
 )
@@ -37,9 +39,11 @@ const (
 	refreshArtifactPublication
 )
 
+// artifactPayload writes one artifact. Artifacts are rendered one at a time
+// while they are staged, so their contents never share memory.
 type artifactPayload struct {
 	relPath string
-	data    []byte
+	write   func(io.Writer) error
 }
 
 type stagedArtifact struct {
@@ -75,6 +79,29 @@ func publishGraphArtifactsWithFreshnessContext(parent context.Context, root stri
 type graphSnapshot struct {
 	g    *graph.Graph
 	info os.FileInfo
+	// summarized marks g as a summary holding only what publication compares;
+	// baseline is then the full graph's baseline.
+	summarized bool
+	baseline   *graph.GraphBaseline
+}
+
+// summary drops the records of the decoded graph, which is as large as the
+// graph being built, and keeps what publication needs of it.
+func (s graphSnapshot) summary() graphSnapshot {
+	if s.g == nil || s.summarized {
+		return s
+	}
+	s.baseline = graphBaseline(s.g)
+	s.summarized = true
+	files := make([]graph.FileNode, len(s.g.Files))
+	for i, file := range s.g.Files {
+		files[i] = graph.FileNode{Path: file.Path, PackageName: file.PackageName, ContentDigest: file.ContentDigest}
+	}
+	s.g = &graph.Graph{
+		Root: s.g.Root, GeneratedAt: s.g.GeneratedAt, Files: files, Build: s.g.Build,
+		InactiveFiles: inactiveDigestsOnly(s.g.InactiveFiles),
+	}
+	return s
 }
 
 func (s graphSnapshot) current(root string) graphSnapshot {
@@ -135,22 +162,22 @@ func publishWithPrevious(parent context.Context, root string, candidate *graph.G
 		return keepForRefresh || keepPreciseAfterFailedManualRetry
 	}
 	snapshot = snapshot.current(absRoot)
-	previous := snapshot.g
-	if keepPrevious(previous) {
+	if keepPrevious(snapshot.g) {
+		if !snapshot.summarized {
+			return graphPublication{Graph: snapshot.g}, nil
+		}
+		previous, err := loadGraph(absRoot)
+		if err != nil {
+			return graphPublication{}, fmt.Errorf("reading the graph to keep: %w", err)
+		}
 		return graphPublication{Graph: previous}, nil
 	}
-	candidate.Baseline = graphBaseline(previous)
+	snapshot = snapshot.summary()
+	candidate.Baseline = snapshot.baseline
 	if err := parent.Err(); err != nil {
 		return graphPublication{}, err
 	}
-	payloads, err := renderGraphArtifacts(candidate)
-	if err != nil {
-		return graphPublication{}, err
-	}
-	if err := parent.Err(); err != nil {
-		return graphPublication{}, err
-	}
-	staged, err := stageGraphArtifacts(absRoot, payloads)
+	staged, err := stageGraphArtifacts(parent, absRoot, graphArtifacts(candidate))
 	if err != nil {
 		return graphPublication{}, err
 	}
@@ -300,35 +327,49 @@ func graphPrecisionRank(g *graph.Graph) int {
 	}
 }
 
-func renderGraphArtifacts(g *graph.Graph) ([]artifactPayload, error) {
-	graphJSON, err := json.Marshal(g)
-	if err != nil {
-		return nil, fmt.Errorf("encoding graph.json: %w", err)
-	}
-	if int64(len(graphJSON)) > graph.MaxArtifactBytes {
-		return nil, fmt.Errorf("encoding graph.json: artifact size %d bytes exceeds safety limit %d bytes; %s", len(graphJSON), graph.MaxArtifactBytes, artifactLimitHint())
+func graphArtifacts(g *graph.Graph) []artifactPayload {
+	text := func(generate func(*graph.Graph) string) func(io.Writer) error {
+		return func(w io.Writer) error {
+			_, err := io.WriteString(w, generate(g))
+			return err
+		}
 	}
 	// Keep graph.json last: consumers use it as the commit marker for the
 	// preceding derived reports.
 	return []artifactPayload{
-		{relPath: reportFile, data: []byte(report.GenerateIndex(g))},
-		{relPath: symFile, data: []byte(report.GenerateSymbols(g))},
-		{relPath: depsFile, data: []byte(report.GenerateDeps(g))},
-		{relPath: routesFile, data: []byte(report.GenerateRoutes(g))},
-		{relPath: sqlFile, data: []byte(report.GenerateSQL(g))},
-		{relPath: errorsFile, data: []byte(report.GenerateErrors(g))},
-		{relPath: configFile, data: []byte(report.GenerateConfig(g))},
-		{relPath: concFile, data: []byte(report.GenerateConcurrency(g))},
-		{relPath: testsFile, data: []byte(report.GenerateTests(g))},
-		{relPath: graphFile, data: graphJSON},
-	}, nil
+		{relPath: reportFile, write: text(report.GenerateIndex)},
+		{relPath: symFile, write: text(report.GenerateSymbols)},
+		{relPath: depsFile, write: text(report.GenerateDeps)},
+		{relPath: routesFile, write: text(report.GenerateRoutes)},
+		{relPath: sqlFile, write: text(report.GenerateSQL)},
+		{relPath: errorsFile, write: text(report.GenerateErrors)},
+		{relPath: configFile, write: text(report.GenerateConfig)},
+		{relPath: concFile, write: text(report.GenerateConcurrency)},
+		{relPath: testsFile, write: text(report.GenerateTests)},
+		{relPath: graphFile, write: func(w io.Writer) error { return writeGraphJSON(w, g) }},
+	}
 }
 
-func stageGraphArtifacts(root string, payloads []artifactPayload) ([]stagedArtifact, error) {
+func writeGraphJSON(w io.Writer, g *graph.Graph) error {
+	limited := &graphstore.LimitWriter{W: w, Max: graph.MaxArtifactBytes}
+	if err := g.Encode(limited); err != nil {
+		return fmt.Errorf("encoding graph.json: %w", err)
+	}
+	if limited.Size > limited.Max {
+		return fmt.Errorf("encoding graph.json: artifact size %d bytes exceeds safety limit %d bytes; %s", limited.Size, limited.Max, artifactLimitHint())
+	}
+	return nil
+}
+
+func stageGraphArtifacts(ctx context.Context, root string, payloads []artifactPayload) ([]stagedArtifact, error) {
 	staged := make([]stagedArtifact, 0, len(payloads))
 	for _, payload := range payloads {
+		if err := ctx.Err(); err != nil {
+			cleanupStagedArtifacts(staged)
+			return nil, err
+		}
 		finalPath := filepath.Join(root, payload.relPath)
-		tempPath, err := stageBytes(finalPath, payload.data, 0o640)
+		tempPath, err := stageFile(finalPath, payload.write, 0o640)
 		if err != nil {
 			cleanupStagedArtifacts(staged)
 			return nil, fmt.Errorf("staging %s: %w", filepath.Base(finalPath), err)
@@ -347,6 +388,13 @@ func cleanupStagedArtifacts(staged []stagedArtifact) {
 }
 
 func stageBytes(path string, data []byte, mode os.FileMode) (string, error) {
+	return stageFile(path, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	}, mode)
+}
+
+func stageFile(path string, write func(io.Writer) error, mode os.FileMode) (string, error) {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*.tmp")
 	if err != nil {
@@ -363,7 +411,7 @@ func stageBytes(path string, data []byte, mode os.FileMode) (string, error) {
 	if err := tmp.Chmod(mode); err != nil {
 		return "", err
 	}
-	if _, err := tmp.Write(data); err != nil {
+	if err := write(tmp); err != nil {
 		return "", err
 	}
 	if err := tmp.Sync(); err != nil {

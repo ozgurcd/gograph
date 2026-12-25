@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -505,26 +506,28 @@ func TestGraphSnapshotReuseTracksReplacement(t *testing.T) {
 }
 
 func TestRenderGraphArtifactsKeepsGraphJSONLast(t *testing.T) {
-	payloads, err := renderGraphArtifacts(&graph.Graph{Version: graph.Version})
-	if err != nil {
-		t.Fatal(err)
-	}
+	payloads := graphArtifacts(&graph.Graph{Version: graph.Version})
 	if len(payloads) != graphReportCount+1 {
 		t.Fatalf("artifact count = %d, want %d", len(payloads), graphReportCount+1)
 	}
 	if got := payloads[len(payloads)-1].relPath; got != graphFile {
 		t.Fatalf("last artifact = %q, want %q", got, graphFile)
 	}
-	if bytes.ContainsRune(payloads[len(payloads)-1].data, '\n') {
+	var data bytes.Buffer
+	if err := payloads[len(payloads)-1].write(&data); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.ContainsRune(data.Bytes(), '\n') {
 		t.Fatal("graph.json should be compact")
 	}
 }
 
 func TestStageGraphArtifactsCleansTempsAfterFailure(t *testing.T) {
 	root := t.TempDir()
-	if _, err := stageGraphArtifacts(root, []artifactPayload{
-		{relPath: "first.txt", data: []byte("first")},
-		{relPath: filepath.Join("missing", "second.txt"), data: []byte("second")},
+	write := func(w io.Writer) error { _, err := io.WriteString(w, "text"); return err }
+	if _, err := stageGraphArtifacts(t.Context(), root, []artifactPayload{
+		{relPath: "first.txt", write: write},
+		{relPath: filepath.Join("missing", "second.txt"), write: write},
 	}); err == nil {
 		t.Fatal("stageGraphArtifacts succeeded with a missing directory")
 	}

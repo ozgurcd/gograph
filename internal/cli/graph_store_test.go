@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -135,7 +136,10 @@ func TestStoredGraphIsRejectedWhenItDoesNotMatchTheCheckout(t *testing.T) {
 func TestGraphStoreEvictsLeastRecentlyUsedEntriesAndStaysUnderItsCap(t *testing.T) {
 	dir := t.TempDir()
 	store := &graphstore.Store{Dir: dir, Max: 1024}
-	data := []byte(`{"version":"` + strings.Repeat("x", 4096) + `"}`)
+	data := func(w io.Writer) error {
+		_, err := io.WriteString(w, `{"version":"`+strings.Repeat("x", 4096)+`"}`)
+		return err
+	}
 	for _, key := range []string{"a", "b", "c"} {
 		if err := store.Save(key, data); err != nil {
 			t.Fatal(err)
