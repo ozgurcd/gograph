@@ -53,11 +53,11 @@ func TestFlowCustomSourcesSinksAndSanitizers(t *testing.T) {
 	    {"function": "mcpio.Validate", "for": ["mcp_response"], "argument": 0}
 	  ]
 	}`)
-	g := &graph.Graph{Root: root, FlowFunctions: []graph.FlowFunction{
+	g := &graph.Graph{Root: root, FlowFunctions: graph.PackFlow([]graph.FlowFunction{
 		relayFunction("Relay", 10, ""),
 		relayFunction("RelayEscaped", 20, "return"),
 		relayFunction("RelayValidated", 30, "argument"),
-	}}
+	})}
 	results, err := search.Flow(g, search.FlowOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func TestFlowPolicyValidation(t *testing.T) {
 	} {
 		root := t.TempDir()
 		writeFlowPolicy(t, root, policy)
-		g := &graph.Graph{Root: root, FlowFunctions: []graph.FlowFunction{relayFunction("Relay", 1, "")}}
+		g := &graph.Graph{Root: root, FlowFunctions: graph.PackFlow([]graph.FlowFunction{relayFunction("Relay", 1, "")})}
 		if _, err := search.Flow(g, search.FlowOptions{}); err == nil {
 			t.Errorf("accepted invalid policy %s", policy)
 		}
@@ -105,12 +105,12 @@ func TestFlowPolicyValidation(t *testing.T) {
 
 func TestFlowPackageScopeTopWorkAndParameterOnly(t *testing.T) {
 	source := graph.FlowFact{Kind: "source", Target: "request", SourceKind: "http_request", Detail: "request", Line: 1}
-	g := &graph.Graph{Root: t.TempDir(), FlowFunctions: []graph.FlowFunction{
+	g := &graph.Graph{Root: t.TempDir(), FlowFunctions: graph.PackFlow([]graph.FlowFunction{
 		{ID: "example.com/app/api::Git", Name: "Git", File: "api/git.go", Facts: []graph.FlowFact{source,
 			{Kind: "sink", Inputs: []string{"request"}, SinkKind: "process_execution", ParameterOnly: true, Detail: `exec.Command("git", request)`, Line: 2}}},
 		{ID: "example.com/app/internal/run::Shell", Name: "Shell", File: "internal/run/shell.go", Facts: []graph.FlowFact{source,
 			{Kind: "sink", Inputs: []string{"request"}, SinkKind: "process_execution", Detail: `exec.Command("sh", "-c", request)`, Line: 2}}},
-	}}
+	})}
 	results, err := search.Flow(g, search.FlowOptions{})
 	if err != nil {
 		t.Fatal(err)

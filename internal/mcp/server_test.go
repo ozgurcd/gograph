@@ -1198,13 +1198,13 @@ func TestGographErrorFlow(t *testing.T) {
 }
 
 func TestGographFlowStructured(t *testing.T) {
-	g := &graph.Graph{Root: t.TempDir(), FlowFunctions: []graph.FlowFunction{{
+	g := &graph.Graph{Root: t.TempDir(), FlowFunctions: graph.PackFlow([]graph.FlowFunction{{
 		ID: "example.com/app::Run", Name: "Run", File: "run.go",
 		Facts: []graph.FlowFact{
 			{Kind: "source", Target: "command", SourceKind: "environment", Detail: "os.Getenv(RUN_COMMAND)", Line: 4},
 			{Kind: "sink", Inputs: []string{"command"}, Callee: "exec.Command", SinkKind: "process_execution", Detail: "exec.Command(command)", Line: 5},
 		},
-	}}}
+	}})}
 	handler := setupHandlers(t, g)["gograph_flow"]
 	if handler == nil {
 		t.Fatal("gograph_flow handler not found")

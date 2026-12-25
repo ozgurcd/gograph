@@ -61,7 +61,7 @@ type Graph struct {
 	Mutations       []MutationEdge    `json:"mutations,omitempty"`
 	Literals        []LiteralEdge     `json:"literals,omitempty"`
 	HTTPCalls       []HTTPCallEdge    `json:"http_calls,omitempty"`
-	FlowFunctions   []FlowFunction    `json:"flow_functions,omitempty"`
+	FlowFunctions   FlowRecords       `json:"flow_functions,omitempty"`
 	Baseline        *GraphBaseline    `json:"baseline,omitempty"`
 	Build           *BuildMetadata    `json:"build,omitempty"`
 	// MakeCalls are make(...) calls whose size or capacity is not a literal,

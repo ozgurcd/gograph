@@ -220,9 +220,7 @@ type FlowReport struct {
 func DefaultFlowWork(g *graph.Graph) int {
 	facts := 0
 	if g != nil {
-		for _, function := range g.FlowFunctions {
-			facts += len(function.Facts)
-		}
+		facts = g.FlowFunctions.Facts()
 	}
 	work := facts * flowWorkPerFact
 	if work < flowMinWork {
@@ -270,11 +268,14 @@ func FlowWithReport(g *graph.Graph, options FlowOptions) (FlowReport, error) {
 	if sinks := config.sinkKinds(); options.Sink != "" && !sinks[options.Sink] {
 		return FlowReport{}, fmt.Errorf("unsupported flow sink %q (valid: %s)", options.Sink, sortedKinds(sinks))
 	}
-	if len(g.FlowFunctions) == 0 {
+	if g.FlowFunctions.Len() == 0 {
 		return FlowReport{}, fmt.Errorf("graph contains no security-flow facts; run `gograph build .` to refresh it")
 	}
 
-	analyzer := newFlowAnalyzer(g, options, config)
+	analyzer, err := newFlowAnalyzer(g, options, config)
+	if err != nil {
+		return FlowReport{}, err
+	}
 	analyzer.propagate()
 	completeness := FlowCompleteness{
 		Complete: !analyzer.exhausted, Work: analyzer.work,
@@ -599,7 +600,7 @@ func flowPackageSelected(id string, packages []string) bool {
 	return false
 }
 
-func newFlowAnalyzer(g *graph.Graph, options FlowOptions, config FlowConfig) *flowAnalyzer {
+func newFlowAnalyzer(g *graph.Graph, options FlowOptions, config FlowConfig) (*flowAnalyzer, error) {
 	analyzer := &flowAnalyzer{
 		options:       options,
 		config:        config,
@@ -624,9 +625,10 @@ func newFlowAnalyzer(g *graph.Graph, options FlowOptions, config FlowConfig) *fl
 	if analyzer.contextDepth == 0 {
 		analyzer.contextDepth = DefaultFlowContextDepth
 	}
-	for _, function := range g.FlowFunctions {
-		if !options.IncludeTests && isTestFile(function.File) {
-			continue
+	selected := func(file string) bool { return options.IncludeTests || !isTestFile(file) }
+	for function, err := range g.FlowFunctions.All(selected) {
+		if err != nil {
+			return nil, fmt.Errorf("read security-flow facts: %w", err)
 		}
 		if !flowPackageSelected(function.ID, options.Packages) {
 			continue
@@ -710,7 +712,7 @@ func newFlowAnalyzer(g *graph.Graph, options FlowOptions, config FlowConfig) *fl
 		}
 		sort.Ints(analyzer.callers[target])
 	}
-	return analyzer
+	return analyzer, nil
 }
 
 func (a *flowAnalyzer) internFrame(frame string) int {

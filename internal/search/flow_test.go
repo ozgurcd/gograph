@@ -13,7 +13,7 @@ import (
 func securityFlowGraph(root string) *graph.Graph {
 	return &graph.Graph{
 		Root: root,
-		FlowFunctions: []graph.FlowFunction{
+		FlowFunctions: graph.PackFlow([]graph.FlowFunction{
 			{
 				ID: "example.com/app::Handle", Name: "Handle", File: "handler.go",
 				Params: []graph.FlowParameter{{Name: "request", Type: "*http.Request"}},
@@ -52,7 +52,7 @@ func securityFlowGraph(root string) *graph.Graph {
 					{Kind: "sink", Inputs: []string{"target"}, Callee: "os.Remove", SinkKind: "filesystem", Detail: "os.Remove(target)", Line: 6},
 				},
 			},
-		},
+		}),
 		Calls: []graph.CallEdge{{
 			CallerSymbolID: "example.com/app::Handle", CallerName: "Handle",
 			CalleeRaw: "writeFile", CalleeSymbolID: "example.com/app::writeFile",
@@ -122,7 +122,7 @@ func TestFlowSanitizerIsSinkScoped(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".gograph", "flow.json"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	g := &graph.Graph{Root: root, FlowFunctions: []graph.FlowFunction{{
+	g := &graph.Graph{Root: root, FlowFunctions: graph.PackFlow([]graph.FlowFunction{{
 		ID: "example.com/app::Handle", Name: "Handle", File: "handler.go",
 		Facts: []graph.FlowFact{
 			{Kind: "source", Target: "request", SourceKind: "http_request", Detail: "request", Line: 1},
@@ -131,7 +131,7 @@ func TestFlowSanitizerIsSinkScoped(t *testing.T) {
 			{Kind: "sink", Inputs: []string{"clean"}, Callee: "os.WriteFile", SinkKind: "filesystem", Detail: "os.WriteFile(clean, data, 0600)", Line: 3},
 			{Kind: "sink", Inputs: []string{"clean"}, Callee: "http.Get", SinkKind: "outbound_http", Detail: "http.Get(clean)", Line: 4},
 		},
-	}}}
+	}})}
 
 	results, err := search.Flow(g, search.FlowOptions{})
 	if err != nil {
@@ -148,7 +148,7 @@ func TestFlowResolvesImportedFunctionsWithoutPreciseGraph(t *testing.T) {
 		Imports: []graph.ImportEdge{{
 			FromFile: "api/handler.go", ImportPath: "example.com/app/storage", Alias: "storage",
 		}},
-		FlowFunctions: []graph.FlowFunction{
+		FlowFunctions: graph.PackFlow([]graph.FlowFunction{
 			{
 				ID: "example.com/app/api::Handle", Name: "Handle", File: "api/handler.go",
 				Facts: []graph.FlowFact{
@@ -165,7 +165,7 @@ func TestFlowResolvesImportedFunctionsWithoutPreciseGraph(t *testing.T) {
 				ID: "example.com/app/other::Save", Name: "Save", File: "other/save.go",
 				Params: []graph.FlowParameter{{Name: "path", Type: "string"}},
 			},
-		},
+		}),
 	}
 
 	results, err := search.Flow(g, search.FlowOptions{})
@@ -181,7 +181,7 @@ func TestFlowResolvesImportedFunctionsWithoutPreciseGraph(t *testing.T) {
 }
 
 func TestFlowLowersConfidenceAcrossUnresolvedExternalCall(t *testing.T) {
-	g := &graph.Graph{Root: t.TempDir(), FlowFunctions: []graph.FlowFunction{{
+	g := &graph.Graph{Root: t.TempDir(), FlowFunctions: graph.PackFlow([]graph.FlowFunction{{
 		ID: "example.com/app::Handle", Name: "Handle", File: "handler.go",
 		Facts: []graph.FlowFact{
 			{Kind: "source", Target: "request", SourceKind: "http_request", Detail: "request", Line: 1},
@@ -189,7 +189,7 @@ func TestFlowLowersConfidenceAcrossUnresolvedExternalCall(t *testing.T) {
 			{Kind: "transfer", Target: "path", Inputs: []string{"$call:2:1"}, Detail: "path := strings.TrimSpace(request.URL.Path)", Line: 2},
 			{Kind: "sink", Inputs: []string{"path"}, Callee: "os.ReadFile", SinkKind: "filesystem", Detail: "os.ReadFile(path)", Line: 3},
 		},
-	}}}
+	}})}
 
 	results, err := search.Flow(g, search.FlowOptions{})
 	if err != nil {
@@ -204,7 +204,7 @@ func TestFlowDoesNotResolveExternalCallToSameNamedLocalFunction(t *testing.T) {
 	g := &graph.Graph{
 		Root:    t.TempDir(),
 		Imports: []graph.ImportEdge{{FromFile: "handler.go", ImportPath: "strings"}},
-		FlowFunctions: []graph.FlowFunction{
+		FlowFunctions: graph.PackFlow([]graph.FlowFunction{
 			{
 				ID: "example.com/app::Handle", Name: "Handle", File: "handler.go",
 				Facts: []graph.FlowFact{
@@ -217,7 +217,7 @@ func TestFlowDoesNotResolveExternalCallToSameNamedLocalFunction(t *testing.T) {
 				Params: []graph.FlowParameter{{Name: "path", Type: "string"}},
 				Facts:  []graph.FlowFact{{Kind: "sink", Inputs: []string{"path"}, Callee: "os.ReadFile", SinkKind: "filesystem", Detail: "os.ReadFile(path)", Line: 8}},
 			},
-		},
+		}),
 	}
 
 	results, err := search.Flow(g, search.FlowOptions{})
@@ -230,7 +230,7 @@ func TestFlowDoesNotResolveExternalCallToSameNamedLocalFunction(t *testing.T) {
 }
 
 func TestFlowKeepsMultipleReturnValuesSeparate(t *testing.T) {
-	g := &graph.Graph{Root: t.TempDir(), FlowFunctions: []graph.FlowFunction{
+	g := &graph.Graph{Root: t.TempDir(), FlowFunctions: graph.PackFlow([]graph.FlowFunction{
 		{
 			ID: "example.com/app::Handle", Name: "Handle", File: "handler.go",
 			Facts: []graph.FlowFact{
@@ -247,7 +247,7 @@ func TestFlowKeepsMultipleReturnValuesSeparate(t *testing.T) {
 			Params: []graph.FlowParameter{{Name: "path", Type: "string"}},
 			Facts:  []graph.FlowFact{{Kind: "return", Target: "$return:1", Inputs: []string{"path"}, Detail: "return value, errorFor(path)", Line: 8}},
 		},
-	}}
+	})}
 
 	results, err := search.Flow(g, search.FlowOptions{})
 	if err != nil {
@@ -261,7 +261,7 @@ func TestFlowKeepsMultipleReturnValuesSeparate(t *testing.T) {
 func TestFlowDoesNotReturnTaintToUnrelatedCaller(t *testing.T) {
 	g := &graph.Graph{
 		Root: t.TempDir(),
-		FlowFunctions: []graph.FlowFunction{
+		FlowFunctions: graph.PackFlow([]graph.FlowFunction{
 			{
 				ID: "example.com/app::TaintedCaller", Name: "TaintedCaller", File: "tainted.go",
 				Facts: []graph.FlowFact{
@@ -282,7 +282,7 @@ func TestFlowDoesNotReturnTaintToUnrelatedCaller(t *testing.T) {
 				Params: []graph.FlowParameter{{Name: "value", Type: "string"}},
 				Facts:  []graph.FlowFact{{Kind: "return", Target: "$return:0", Inputs: []string{"value"}, Detail: "return value", Line: 8}},
 			},
-		},
+		}),
 		Calls: []graph.CallEdge{
 			{CallerSymbolID: "example.com/app::TaintedCaller", CalleeRaw: "identity", CalleeSymbolID: "example.com/app::identity", File: "tainted.go", Line: 2},
 			{CallerSymbolID: "example.com/app::SafeCaller", CalleeRaw: "identity", CalleeSymbolID: "example.com/app::identity", File: "safe.go", Line: 4},

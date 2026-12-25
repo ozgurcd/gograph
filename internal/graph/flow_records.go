@@ -1,0 +1,321 @@
+package graph
+
+import (
+	"bytes"
+	"compress/flate"
+	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"iter"
+	"slices"
+	"strings"
+)
+
+// FlowRecords holds the flow functions of a graph, compressed by source file.
+// They are half of a graph's text and only flow analysis reads them, so
+// keeping them decoded would double the memory of every build and server.
+// The zero value is empty; records of several files are joined with append.
+type FlowRecords []flowBlock
+
+type flowBlock struct {
+	pkg   string // import path, the part of every ID before "::"
+	file  string
+	count int
+	facts int
+	data  []byte // compressed JSON array of FlowFunction
+}
+
+// PackFlow compresses functions.
+func PackFlow(functions []FlowFunction) FlowRecords {
+	var records FlowRecords
+	grouped := map[[2]string][]FlowFunction{}
+	for _, function := range functions {
+		pkg, _, _ := strings.Cut(function.ID, "::")
+		key := [2]string{pkg, function.File}
+		if grouped[key] == nil {
+			records = append(records, flowBlock{pkg: pkg, file: function.File})
+		}
+		grouped[key] = append(grouped[key], function)
+	}
+	for index := range records {
+		block := &records[index]
+		held := grouped[[2]string{block.pkg, block.file}]
+		block.count = len(held)
+		for _, function := range held {
+			block.facts += len(function.Facts)
+		}
+		block.data = compressed(func(w io.Writer) error {
+			return jsonv2.MarshalWrite(w, held, json.DefaultOptionsV1())
+		})
+	}
+	return records
+}
+
+// compressed panics when write fails: it only encodes strings and integers
+// into memory.
+func compressed(write func(io.Writer) error) []byte {
+	var data bytes.Buffer
+	compressor, err := flate.NewWriter(&data, flate.BestSpeed)
+	if err == nil {
+		err = errors.Join(write(compressor), compressor.Close())
+	}
+	if err != nil {
+		panic(fmt.Sprintf("graph: compress flow records: %v", err))
+	}
+	return bytes.Clone(data.Bytes())
+}
+
+// Len is the number of functions.
+func (records FlowRecords) Len() int {
+	count := 0
+	for _, block := range records {
+		count += block.count
+	}
+	return count
+}
+
+// Facts is the number of facts of all functions.
+func (records FlowRecords) Facts() int {
+	count := 0
+	for _, block := range records {
+		count += block.facts
+	}
+	return count
+}
+
+// ByFile returns the records of each source file.
+func (records FlowRecords) ByFile() map[string]FlowRecords {
+	files := map[string]FlowRecords{}
+	for _, block := range records {
+		files[block.file] = append(files[block.file], block)
+	}
+	return files
+}
+
+// All decodes the functions one package at a time, in the order of their IDs.
+// It leaves out the files that keep rejects; a nil keep selects every file.
+func (records FlowRecords) All(keep func(file string) bool) iter.Seq2[FlowFunction, error] {
+	return func(yield func(FlowFunction, error) bool) {
+		for _, blocks := range records.packages() {
+			raw, err := unpack(blocks, keep)
+			if err != nil {
+				yield(FlowFunction{}, err)
+				return
+			}
+			for _, record := range raw {
+				var function FlowFunction
+				err := jsonv2.Unmarshal(record.value, &function, json.DefaultOptionsV1())
+				if !yield(function, err) || err != nil {
+					return
+				}
+			}
+		}
+	}
+}
+
+// packages groups the blocks so that the IDs of one group all come before
+// those of the next.
+func (records FlowRecords) packages() []FlowRecords {
+	ordered := slices.Clone(records)
+	slices.SortStableFunc(ordered, func(a, b flowBlock) int { return strings.Compare(a.pkg+"::", b.pkg+"::") })
+	var groups []FlowRecords
+	for start := 0; start < len(ordered); {
+		end := start + 1
+		for end < len(ordered) && ordered[end].pkg == ordered[start].pkg {
+			end++
+		}
+		groups = append(groups, ordered[start:end])
+		start = end
+	}
+	return groups
+}
+
+type rawFlow struct {
+	id, file string
+	value    jsontext.Value
+}
+
+func unpack(blocks FlowRecords, keep func(file string) bool) ([]rawFlow, error) {
+	var raw []rawFlow
+	for _, block := range blocks {
+		if keep != nil && !keep(block.file) {
+			continue
+		}
+		data, err := io.ReadAll(flate.NewReader(bytes.NewReader(block.data)))
+		if err != nil {
+			return nil, fmt.Errorf("decompress flow records: %w", err)
+		}
+		decoder := jsontext.NewDecoder(bytes.NewBuffer(data))
+		if _, err := decoder.ReadToken(); err != nil {
+			return nil, err
+		}
+		for decoder.PeekKind() == '{' {
+			start := decoder.InputOffset()
+			if err := decoder.SkipValue(); err != nil {
+				return nil, err
+			}
+			value := jsontext.Value(bytes.TrimLeft(data[start:decoder.InputOffset()], ","))
+			id, _, err := flowIdentity(value)
+			if err != nil {
+				return nil, err
+			}
+			raw = append(raw, rawFlow{id: id, file: block.file, value: value})
+		}
+	}
+	slices.SortStableFunc(raw, func(a, b rawFlow) int {
+		if order := strings.Compare(a.id, b.id); order != 0 {
+			return order
+		}
+		return strings.Compare(a.file, b.file)
+	})
+	return raw, nil
+}
+
+// flowIdentity reads the ID and the file of an encoded function without
+// decoding its facts, which follow them.
+func flowIdentity(value jsontext.Value) (id, file string, err error) {
+	decoder := jsontext.NewDecoder(bytes.NewBuffer(value))
+	if _, err := decoder.ReadToken(); err != nil {
+		return "", "", err
+	}
+	for decoder.PeekKind() == '"' {
+		token, err := decoder.ReadToken()
+		if err != nil {
+			return "", "", err
+		}
+		name := token.String()
+		if name != "id" && name != "file" {
+			if err := decoder.SkipValue(); err != nil {
+				return "", "", err
+			}
+			continue
+		}
+		if token, err = decoder.ReadToken(); err != nil {
+			return "", "", err
+		}
+		if name == "file" {
+			return id, token.String(), nil
+		}
+		id = token.String()
+	}
+	return id, "", nil
+}
+
+// MarshalJSONTo writes the functions as a JSON array in the order of All.
+func (records FlowRecords) MarshalJSONTo(encoder *jsontext.Encoder) error {
+	if records == nil {
+		return encoder.WriteToken(jsontext.Null)
+	}
+	if err := encoder.WriteToken(jsontext.BeginArray); err != nil {
+		return err
+	}
+	for _, blocks := range records.packages() {
+		raw, err := unpack(blocks, nil)
+		if err != nil {
+			return err
+		}
+		for _, record := range raw {
+			if err := encoder.WriteValue(record.value); err != nil {
+				return err
+			}
+		}
+	}
+	return encoder.WriteToken(jsontext.EndArray)
+}
+
+// UnmarshalJSONFrom reads a JSON array of functions and compresses it while
+// reading, holding one package at a time.
+func (records *FlowRecords) UnmarshalJSONFrom(decoder *jsontext.Decoder) error {
+	*records = nil
+	if decoder.PeekKind() == 'n' {
+		return decoder.SkipValue()
+	}
+	if token, err := decoder.ReadToken(); err != nil {
+		return err
+	} else if token.Kind() != '[' {
+		return fmt.Errorf("flow functions are not a JSON array")
+	}
+	type pending struct {
+		block flowBlock
+		text  bytes.Buffer
+	}
+	var open []*pending
+	byFile := map[string]*pending{}
+	flush := func() {
+		for _, held := range open {
+			held.text.WriteByte(']')
+			held.block.data = compressed(func(w io.Writer) error { _, err := w.Write(held.text.Bytes()); return err })
+			*records = append(*records, held.block)
+		}
+		open = open[:0]
+		clear(byFile)
+	}
+	current := ""
+	for decoder.PeekKind() != ']' {
+		value, err := decoder.ReadValue()
+		if err != nil {
+			return err
+		}
+		id, file, err := flowIdentity(value)
+		if err != nil {
+			return err
+		}
+		pkg, _, _ := strings.Cut(id, "::")
+		if pkg != current {
+			flush()
+			current = pkg
+		}
+		held := byFile[file]
+		if held == nil {
+			held = &pending{block: flowBlock{pkg: strings.Clone(pkg), file: strings.Clone(file)}}
+			byFile[file] = held
+			open = append(open, held)
+			held.text.WriteByte('[')
+		} else {
+			held.text.WriteByte(',')
+		}
+		facts, err := flowFactCount(value)
+		if err != nil {
+			return err
+		}
+		held.block.count++
+		held.block.facts += facts
+		held.text.Write(value)
+	}
+	flush()
+	_, err := decoder.ReadToken()
+	return err
+}
+
+func flowFactCount(value jsontext.Value) (int, error) {
+	decoder := jsontext.NewDecoder(bytes.NewBuffer(value))
+	if _, err := decoder.ReadToken(); err != nil {
+		return 0, err
+	}
+	for decoder.PeekKind() == '"' {
+		name, err := decoder.ReadToken()
+		if err != nil {
+			return 0, err
+		}
+		if name.String() != "facts" || decoder.PeekKind() != '[' {
+			if err := decoder.SkipValue(); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		if _, err := decoder.ReadToken(); err != nil {
+			return 0, err
+		}
+		count := 0
+		for ; decoder.PeekKind() != ']'; count++ {
+			if err := decoder.SkipValue(); err != nil {
+				return 0, err
+			}
+		}
+		return count, nil
+	}
+	return 0, nil
+}

@@ -74,13 +74,13 @@ func main() { _ = Work() }
 		Mutations:   []graph.MutationEdge{{TypeName: "Config", Field: "Root", Function: "Work", File: "main.go", Line: 4}},
 		Literals:    []graph.LiteralEdge{{TypeName: "Config", Function: "NewConfig", File: "main.go", Line: 4}},
 		HTTPCalls:   []graph.HTTPCallEdge{{SourceFile: "main.go", SourceLine: 4, FunctionName: "Work", Method: "GET", URL: "https://example.test/work"}},
-		FlowFunctions: []graph.FlowFunction{{
+		FlowFunctions: graph.PackFlow([]graph.FlowFunction{{
 			ID: "example.com/audit::Work", Name: "Work", File: "main.go",
 			Facts: []graph.FlowFact{
 				{Kind: "source", Target: "token", SourceKind: "environment", Detail: "os.Getenv(AUDIT_TOKEN)", Line: 4},
 				{Kind: "sink", Inputs: []string{"token"}, Callee: "os.WriteFile", SinkKind: "filesystem", Detail: "os.WriteFile(token, nil, 0600)", Line: 4},
 			},
-		}},
+		}}),
 	}
 	data, err := json.Marshal(g)
 	if err != nil {

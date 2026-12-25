@@ -148,6 +148,18 @@ func resetOutputGraph() {
 	outputGraph.Unlock()
 }
 
+// loadPreviousGraph loads the graph a build starts from. No output describes
+// that graph, so it is not remembered: it would stay in memory for the build.
+func loadPreviousGraph(root string) (*graph.Graph, error) {
+	g, err := loadGraph(root)
+	outputGraph.Lock()
+	defer outputGraph.Unlock()
+	if g != nil && outputGraph.graph == g {
+		outputGraph.graph, outputGraph.stale = nil, nil
+	}
+	return g, err
+}
+
 func rememberOutputGraph(g *graph.Graph) {
 	outputGraph.Lock()
 	outputGraph.graph = g

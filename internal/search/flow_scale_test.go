@@ -16,14 +16,14 @@ func flowLatticeGraph(root string, levels int) *graph.Graph {
 	g := &graph.Graph{Root: root}
 	name := func(level, side int) string { return fmt.Sprintf("f%d_%d", level, side) }
 	id := func(level, side int) string { return "example.com/app::" + name(level, side) }
-	g.FlowFunctions = append(g.FlowFunctions, graph.FlowFunction{
+	g.FlowFunctions = append(g.FlowFunctions, graph.PackFlow([]graph.FlowFunction{{
 		ID: "example.com/app::Handle", Name: "Handle", File: "handler.go",
 		Facts: []graph.FlowFact{
 			{Kind: "source", Target: "request", SourceKind: "http_request", Detail: "request", Line: 1},
 			{Kind: "call", Target: "$call:2:1", Inputs: []string{"request"}, Arguments: [][]string{{"request"}}, Callee: name(0, 0), Detail: name(0, 0) + "(request)", Line: 2, Column: 1},
 			{Kind: "call", Target: "$call:3:1", Inputs: []string{"request"}, Arguments: [][]string{{"request"}}, Callee: name(0, 1), Detail: name(0, 1) + "(request)", Line: 3, Column: 1},
 		},
-	})
+	}})...)
 	g.Calls = append(g.Calls,
 		graph.CallEdge{CallerSymbolID: "example.com/app::Handle", CalleeRaw: name(0, 0), CalleeSymbolID: id(0, 0), File: "handler.go", Line: 2},
 		graph.CallEdge{CallerSymbolID: "example.com/app::Handle", CalleeRaw: name(0, 1), CalleeSymbolID: id(0, 1), File: "handler.go", Line: 3},
@@ -47,7 +47,7 @@ func flowLatticeGraph(root string, levels int) *graph.Graph {
 					g.Calls = append(g.Calls, graph.CallEdge{CallerSymbolID: id(level, side), CalleeRaw: name(level+1, next), CalleeSymbolID: id(level+1, next), File: file, Line: line})
 				}
 			}
-			g.FlowFunctions = append(g.FlowFunctions, function)
+			g.FlowFunctions = append(g.FlowFunctions, graph.PackFlow([]graph.FlowFunction{function})...)
 		}
 	}
 	return g
@@ -98,7 +98,7 @@ func TestFlowReportsExhaustedBudgetAsIncomplete(t *testing.T) {
 func flowWrapperGraph(root string, depth int) *graph.Graph {
 	g := &graph.Graph{Root: root}
 	wrapper := func(level int) string { return fmt.Sprintf("wrap%d", level) }
-	g.FlowFunctions = append(g.FlowFunctions,
+	g.FlowFunctions = append(g.FlowFunctions, graph.PackFlow([]graph.FlowFunction{
 		graph.FlowFunction{
 			ID: "example.com/app::Handle", Name: "Handle", File: "handler.go",
 			Facts: []graph.FlowFact{
@@ -116,7 +116,7 @@ func flowWrapperGraph(root string, depth int) *graph.Graph {
 				{Kind: "sink", Inputs: []string{"path"}, Callee: "os.ReadFile", SinkKind: "filesystem", Detail: "os.ReadFile(path)", Line: 3},
 			},
 		},
-	)
+	})...)
 	g.Calls = append(g.Calls,
 		graph.CallEdge{CallerSymbolID: "example.com/app::Handle", CalleeRaw: wrapper(0), CalleeSymbolID: "example.com/app::" + wrapper(0), File: "handler.go", Line: 2},
 		graph.CallEdge{CallerSymbolID: "example.com/app::Safe", CalleeRaw: wrapper(0), CalleeSymbolID: "example.com/app::" + wrapper(0), File: "safe.go", Line: 2},
@@ -136,7 +136,7 @@ func flowWrapperGraph(root string, depth int) *graph.Graph {
 			}
 			g.Calls = append(g.Calls, graph.CallEdge{CallerSymbolID: function.ID, CalleeRaw: wrapper(level + 1), CalleeSymbolID: "example.com/app::" + wrapper(level+1), File: file, Line: 1})
 		}
-		g.FlowFunctions = append(g.FlowFunctions, function)
+		g.FlowFunctions = append(g.FlowFunctions, graph.PackFlow([]graph.FlowFunction{function})...)
 	}
 	return g
 }

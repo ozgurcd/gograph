@@ -109,7 +109,7 @@ func (s graphSnapshot) current(root string) graphSnapshot {
 	if s.g != nil && s.g.Root == root && info != nil && !graphArtifactChanged(s.info, info) {
 		return s
 	}
-	g, _ := loadGraph(root)
+	g, _ := loadPreviousGraph(root)
 	return graphSnapshot{g: g, info: info}
 }
 

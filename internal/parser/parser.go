@@ -39,6 +39,9 @@ type FileResult struct {
 	MakeCalls     []graph.MakeCall
 	HTTPCalls     []graph.HTTPCallEdge
 	FlowFunctions []graph.FlowFunction
+	// PackedFlow holds the flow functions of a file taken from an earlier
+	// graph instead of FlowFunctions.
+	PackedFlow graph.FlowRecords
 }
 
 // ParseFile parses a single .go file and extracts its nodes.

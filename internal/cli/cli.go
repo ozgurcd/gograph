@@ -1265,6 +1265,7 @@ func runBuildWithPrevious(args []string, snapshot graphSnapshot) int {
 	parsed()
 	previous = nil
 	snapshot = snapshot.summary()
+	resetOutputGraph() // an automatic refresh has remembered the graph it replaces
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error building graph: %v\n", err)
 		return 1
@@ -1340,7 +1341,7 @@ func buildGraphWithTagsContext(ctx context.Context, absRoot string, tags []strin
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	previous, _ := loadGraph(absRoot)
+	previous, _ := loadPreviousGraph(absRoot)
 	return buildGraphWithConfigContext(ctx, absRoot, buildConfig, configErr, previous)
 }
 
@@ -1496,7 +1497,26 @@ func buildGraphWithConfigContext(ctx context.Context, absRoot string, buildConfi
 		}
 	}
 
-	fset := token.NewFileSet()
+	var changed []selectedSource
+	for _, item := range selected {
+		if !reuseEligible || changedDirs[item.dir] || reusableResults[item.rel] == nil {
+			changed = append(changed, item)
+		}
+	}
+	parseCtx, stopParsing := context.WithCancel(ctx)
+	defer stopParsing()
+	nextParsed := parseFiles(parseCtx, len(changed), func(index int) (*parser.FileResult, error) {
+		item := changed[index]
+		source, err := sourceReader.ReadFile(item.rel)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", item.rel, err)
+		}
+		result, err := parser.ParseSource(token.NewFileSet(), item.path, source, item.rel, dirToImportPath[item.dir])
+		if err == nil {
+			result.PackedFlow, result.FlowFunctions = graph.PackFlow(result.FlowFunctions), nil
+		}
+		return result, err
+	})
 	for _, item := range selected {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -1512,13 +1532,7 @@ func buildGraphWithConfigContext(ctx context.Context, absRoot string, buildConfi
 				continue
 			}
 		}
-		source, err := sourceReader.ReadFile(item.rel)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "  warning: read %s: %v\n", item.rel, err)
-			buildMetadata.Failures = append(buildMetadata.Failures, graph.BuildFailure{File: item.rel, Error: err.Error()})
-			continue
-		}
-		result, err := parser.ParseSource(fset, item.path, source, item.rel, pkgImportPath)
+		result, err := nextParsed()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "  warning: %v\n", err)
 			buildMetadata.Failures = append(buildMetadata.Failures, graph.BuildFailure{File: item.rel, Error: err.Error()})
@@ -1588,7 +1602,7 @@ func appendFileResult(g *graph.Graph, result *parser.FileResult) {
 	g.Subtests = append(g.Subtests, result.Subtests...)
 	g.MakeCalls = append(g.MakeCalls, result.MakeCalls...)
 	g.HTTPCalls = append(g.HTTPCalls, result.HTTPCalls...)
-	g.FlowFunctions = append(g.FlowFunctions, result.FlowFunctions...)
+	g.FlowFunctions = append(g.FlowFunctions, result.PackedFlow...)
 }
 
 func addPackageFile(packages map[string]*graph.PackageNode, dir, importPath, packageName, rel string) {
@@ -1734,9 +1748,9 @@ func indexReusableFileAnalysis(previous *graph.Graph) map[string]*parser.FileRes
 			result.HTTPCalls = append(result.HTTPCalls, edge)
 		}
 	}
-	for _, item := range previous.FlowFunctions {
-		if result := lookup(item.File); result != nil {
-			result.FlowFunctions = append(result.FlowFunctions, item)
+	for file, records := range previous.FlowFunctions.ByFile() {
+		if result := lookup(file); result != nil {
+			result.PackedFlow = append(result.PackedFlow, records...)
 		}
 	}
 	return results
@@ -1811,7 +1825,7 @@ func buildPreciseGraphWithMemoryAndTagsContext(ctx context.Context, absRoot stri
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	previous, _ := loadGraph(absRoot)
+	previous, _ := loadPreviousGraph(absRoot)
 	g, err := buildGraphWithConfigContext(ctx, absRoot, buildConfig, configErr, previous)
 	if err != nil {
 		return nil, err
@@ -4209,7 +4223,13 @@ func sortGraph(g *graph.Graph) {
 		if g.Mutations[i].Field != g.Mutations[j].Field {
 			return g.Mutations[i].Field < g.Mutations[j].Field
 		}
-		return g.Mutations[i].Via < g.Mutations[j].Via
+		if g.Mutations[i].Via != g.Mutations[j].Via {
+			return g.Mutations[i].Via < g.Mutations[j].Via
+		}
+		if g.Mutations[i].TypeName != g.Mutations[j].TypeName {
+			return g.Mutations[i].TypeName < g.Mutations[j].TypeName
+		}
+		return !g.Mutations[i].Precise && g.Mutations[j].Precise
 	})
 	sort.Slice(g.Literals, func(i, j int) bool {
 		if g.Literals[i].File != g.Literals[j].File {
@@ -4231,12 +4251,6 @@ func sortGraph(g *graph.Graph) {
 			return g.HTTPCalls[i].Method < g.HTTPCalls[j].Method
 		}
 		return g.HTTPCalls[i].URL < g.HTTPCalls[j].URL
-	})
-	sort.Slice(g.FlowFunctions, func(i, j int) bool {
-		if g.FlowFunctions[i].ID != g.FlowFunctions[j].ID {
-			return g.FlowFunctions[i].ID < g.FlowFunctions[j].ID
-		}
-		return g.FlowFunctions[i].File < g.FlowFunctions[j].File
 	})
 }
 

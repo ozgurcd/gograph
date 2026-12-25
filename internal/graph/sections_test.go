@@ -13,7 +13,7 @@ func TestSectionsDecodeLikeTheWholeGraph(t *testing.T) {
 		Files:         []FileNode{{Path: "a.go", ContentDigest: "d"}},
 		Symbols:       []SymbolNode{{ID: "p::A", Name: "A", Doc: "quotes \" and <tags> \u2028 {\"calls\":["}},
 		Calls:         []CallEdge{{CallerSymbolID: "p::A", CalleeRaw: "b"}},
-		FlowFunctions: []FlowFunction{{ID: "p::A"}},
+		FlowFunctions: PackFlow([]FlowFunction{{ID: "p::A"}}),
 		Build:         &BuildMetadata{Complete: true},
 	}
 	compact, err := json.Marshal(g)
