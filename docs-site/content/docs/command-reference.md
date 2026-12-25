@@ -445,6 +445,7 @@ declarations with the exact case (`Memory.key`) selects only those; one that
 matches none exactly (`memory.KEY`) covers every case variant and lists them.
 - On AST graphs, a method call whose receiver type is spelled in the calling function (the receiver, a typed parameter or `var`, a composite literal or `new(T)`, then struct fields such as `c.clock.now()`), or that is called directly on `T{}`, `&T{}`, `new(T)` or `x.(T)`, is not matched to a same-name method of another type, and a receiver of a package outside the graph (such as `bytes.Buffer`) matches no repository method; `tests`, `plan`, `review` and `coverage` apply the same rule. Interface values, call results, shadowed names and structs with embedded types stay candidates. Graphs built before this need `gograph build .` (incremental builds re-parse automatically).
 - On precise graphs, a call through a func-typed field, variable or parameter (`d.start()` where `start func() error` is a field) is stored with resolution `func_value` and never counts as a call of a method or function that shares the name, whatever the receiver expression (call results, range variables, embedding). Calls inside methods nothing calls are resolved too.
+- A function or method named as a value (`r.Use(m.Handler)`, `f := m.Handler`, a struct field, a table a loop ranges over, a return value) is a caller row of `m.Handler`, not of the call that receives it. On precise graphs a method value of an interface has one `cha_possible_target` row for each repository type implementing it.
 - `pkg.Name` matches whole identifiers of a package path: `exec.Command` selects `os/exec::Command` but neither `exec.CommandContext` nor `Command` of a package such as `example.com/myexec`.
 - Interface-qualified names such as `Repository.Delete`, including methods inherited from embedded interfaces, resolve through every recorded precise implementer. If several targets correspond to one invocation, the source expression is returned once. Records with a known column report it as well as the line; records without a column remain line-only.
 - **Flags**:
@@ -921,12 +922,18 @@ the tests of the functions that use it: its methods (exact), functions that conv
 assert it (`x.(T)`, type switch cases) (exact), functions whose
 signatures name it and composite literals of it (possible), and, on precise
 graphs, its field uses (exact); its root reports `users`. A changed variable or
-constant selects the tests of its uses on precise graphs only; on AST graphs it
+constant selects the tests of its uses, and of the users of what is made from it, on precise graphs only; on AST graphs it
 is reported under `unselected` with a `--precise` hint. When a change reaches
 the `main` function of a package, that package's tests that start a process
 (`exec.Command`/`exec.CommandContext`, directly or through a helper) are
 added as possible: they usually run the built binary. Tests in other packages
-that run a binary are not linked. New functions missing from a stale graph are
+that run a binary are not linked. On precise graphs a method that constant
+`text/template` or `html/template` text names (`{{.UseLine}}`) selects the tests
+reaching that text, as possible and one call deep, when the template can receive
+a value of its type. A function that `init` or other code puts in a
+package-level variable is selected, as possible, by the tests reaching the call
+of what the variable holds. `impact`, `callers`, `plan`, `review` and `untested`
+follow neither. New functions missing from a stale graph are
 reported under `unselected` (status `partial`). When every path to some selected
 tests is possible (interface dispatch, a signature or literal naming a type, or
 a package-level variable such as a registry whose initializer stores the
@@ -936,6 +943,45 @@ satisfies a common interface (`Error`, `String`) is a possible target of every
 call through that interface. `--max-depth N` keeps tests whose shortest call path is at
 most N, `--exact-only` drops paths through dynamic dispatch. `--json` returns
 `gograph.test_selection.v1`.
+
+**What the status means.** `status` in `--json` and MCP is one of:
+
+- `complete`: every changed or named declaration was found, and every call
+  gograph can follow was followed. It does not promise that no other test
+  reaches the change: `unfollowed_notes` lists the places that might.
+- `partial`: a declaration could not be used (`unselected`), or outside code
+  known by name may call a changed method itself from a place that unselected
+  tests reach, as `fmt.Fprint` calls `String` (`unfollowed`). A call through a
+  type parameter counts too when a package or test does not type-check, because
+  its type arguments are then not all known. Tests may be missing; run the
+  package's tests, or more.
+- `empty`: no Go declaration changed.
+
+`unfollowed_notes` holds the vaguer cases and never changes the status:
+reflection, templates whose text or data is known only at run time, and outside
+code that may reach the change only through one of its callers.
+`unfollowed_places` counts their places. Both lists are always present, empty
+when there is nothing to report; an entry has the symbol, the method called
+(`via`), `kind`, `reason`, `file`, `line` and `unselected_tests`. The text report
+then says `Status: complete for the calls gograph can follow; N places could not
+be followed`, and `--format go-test` says it on stderr, so stdout holds only
+commands. The status never changes the exit code.
+
+Calls of `testing` and of assertion helpers are not listed, because they format
+values only for failure messages. Not detected at all: a method called only
+because its value sits in a field of an outside struct
+(`http.Server{Handler: h}`), and two such calls in a row. An AST index detects
+only templates; build with `--precise`. `impact`, `callers`, `plan` and `review`
+do not report these places and do not follow templates yet.
+
+**Exact and possible.** The text report lists the `exact` and the `possible`
+tests of each package, and JSON has `exact_count` and `possible_count` for the
+selection and for each package. A test is `exact` when every call on its path
+has one known target. It is `possible` when a step is a guess: a call through an
+interface or a type parameter, a template, or a name match on an AST index. On
+precise graphs a call through a type parameter reaches the methods of the type
+arguments the repository and its tests use, not of every type that would fit. `--exact-only` and
+`--max-depth` leave tests out on request, which never makes a selection partial.
 
 Default mode lists direct attributed test edges for compatibility and accepts
 `Receiver.Method` (including pointer-receiver stable targets) or a full stable

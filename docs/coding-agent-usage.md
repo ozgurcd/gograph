@@ -400,7 +400,8 @@ executed.
 To run only what a change needs, `gograph tests --uncommitted --format go-test
 --max-depth 3` prints the commands; stderr notes when part of the selection is
 possible only (interface dispatch, or a signature naming a type) and what
-`--exact-only` keeps. `gograph tests --uncommitted --skip-passed --run` also
+`--exact-only` keeps. A `partial` selection, or a note that places could not be
+followed, means that tests may be missing: run the package's tests as well. `gograph tests --uncommitted --skip-passed --run` also
 skips tests that already passed on identical inputs in any worktree; on a
 `--precise` graph only the tests that may reach a process start, unnamed
 environment read or service connection are refused (`gograph help

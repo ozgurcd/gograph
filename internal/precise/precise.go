@@ -106,7 +106,8 @@ func enrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config, op
 	if err != nil {
 		return err
 	}
-	if err := enrichProductionWithConfig(options.Context, absRoot, analysisRoot, g, initial, links); err != nil {
+	templates, err := enrichProductionWithConfig(options.Context, absRoot, analysisRoot, g, initial, links)
+	if err != nil {
 		return err
 	}
 	// The production package/type/SSA graph is now out of scope. In low-memory
@@ -120,10 +121,11 @@ func enrichWithConfig(absRoot string, g *graph.Graph, config buildctx.Config, op
 	if err := options.Context.Err(); err != nil {
 		return err
 	}
-	testResolution, testResolutionErr := enrichTypedTestCalls(options.Context, analysisRoot, g, config, flags, tests)
+	testResolution, testResolutionErr := enrichTypedTestCalls(options.Context, analysisRoot, g, config, flags, tests, templates)
 	if err := options.Context.Err(); err != nil {
 		return err
 	}
+	addUnfollowedCalls(g, templates.finish(g))
 	if g.Build != nil {
 		g.Build.TestCallResolution = testResolution
 		if testResolutionErr != nil {
@@ -220,14 +222,16 @@ func releaseDependencySyntax(roots []*packages.Package) {
 	})
 }
 
-func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot string, g *graph.Graph, initial []*packages.Package, links []string) error {
+func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot string, g *graph.Graph, initial []*packages.Package, links []string) (*templateFacts, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := validateLoadedSourcePaths(analysisRoot, initial); err != nil {
-		return err
+		return nil, err
 	}
-	enrichPackageFacts(initial, g)
+	enrichPackageFacts(initial, g, nil)
+	g.UnfollowedCalls = nil
+	collectUnfollowedCalls(initial, g, false)
 
 	// Build SSA. ssa.InstantiateGenerics monomorphises generic functions
 	// and methods so CHA can see their call sites with source positions
@@ -335,6 +339,10 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 		astSiteIndices := make(map[string][]int) // callee + exact source site → all edges
 		syntheticEdges := make(map[string]struct{})
 		for i, edge := range g.Calls {
+			if edge.FunctionValue {
+				// Not a call: applyValueRefs has resolved it already.
+				continue
+			}
 			key := preciseCallKey(edge.CallerName, edge.CalleeRaw, edge.File, edge.Line, edge.Column)
 			astEdgeIdx[key] = i
 			astEdgeIndices[key] = append(astEdgeIndices[key], i)
@@ -414,7 +422,7 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 					continue
 				}
 
-				pos := prog.Fset.Position(edge.Site.Pos())
+				pos := prog.Fset.Position(callSitePos(edge.Site))
 				if pos.Filename == "" || !pathWithinRoot(pos.Filename, analysisRoot) {
 					continue
 				}
@@ -557,7 +565,7 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 			}
 		}
 		g.Calls = materializeInvokeCalls(g.Calls, invokeGroups)
-		markCallSitesOutsideCHA(prog, cg, g, analysisRoot)
+		markCallSitesOutsideCHA(prog, cg, g, analysisRoot, newInterfaceCallTargets(initial, g))
 	}
 
 	// 3. Indirect mutations via mutating-method calls (Bug 17/28).
@@ -603,14 +611,17 @@ func enrichProductionWithConfig(ctx context.Context, absRoot, analysisRoot strin
 	collectFieldUses(initial, g)
 	verifyRouteReceivers(initial, g)
 	enrichRouteFactories(initial, g)
+	flow := newRepositoryFlow(prog, cg, g, analysisRoot)
+	addUnfollowedCalls(g, collectCallbackCalls(flow))
+	templates := collectTemplateCalls(flow, initial, g)
 	if err := scanner.ValidateMaskedSourceLinks(absRoot, links); err != nil {
-		return fmt.Errorf("repository source became unsafe during precise analysis: %w", err)
+		return nil, fmt.Errorf("repository source became unsafe during precise analysis: %w", err)
 	}
 	if err := validateLoadedSourcePaths(analysisRoot, initial); err != nil {
-		return fmt.Errorf("repository source became unsafe during precise analysis: %w", err)
+		return nil, fmt.Errorf("repository source became unsafe during precise analysis: %w", err)
 	}
 
-	return nil
+	return templates, nil
 }
 
 // buildRepositorySSA constructs bodies only for the packages selected from the
@@ -724,6 +735,24 @@ func validatePackageCoverage(absRoot string, initial []*packages.Package, g *gra
 		message += fmt.Sprintf(", and %d more", remaining)
 	}
 	return fmt.Errorf("precise package loading omitted %d indexed production file(s): %s", len(missing), message)
+}
+
+// relativeSourcePaths returns a function giving the path of a source file
+// below root. It resolves symbolic links once per file name.
+func relativeSourcePaths(root string) func(string) (string, error) {
+	type result struct {
+		path string
+		err  error
+	}
+	base, known := absoluteSourcePath(root, "."), map[string]result{}
+	return func(name string) (string, error) {
+		found, ok := known[name]
+		if !ok {
+			found.path, found.err = filepath.Rel(base, absoluteSourcePath(root, name))
+			known[name] = found
+		}
+		return found.path, found.err
+	}
 }
 
 func absoluteSourcePath(root, path string) string {
@@ -1127,14 +1156,15 @@ func formatReceiverType(t types.Type) string {
 		prefix = "*"
 		s = s[1:]
 	}
-	if i := strings.LastIndex(s, "."); i >= 0 {
-		s = s[i+1:]
-	}
 	// Strip generic instantiation suffix ("[int]", "[T]" etc.) so methods
 	// on List[int] and List[string] map to the same symbol ID — matches
 	// the parser's behaviour (Bug 9 mitigation is intentional here too).
+	// It goes first: a type argument can hold a package path.
 	if i := strings.Index(s, "["); i >= 0 {
 		s = s[:i]
+	}
+	if i := strings.LastIndex(s, "."); i >= 0 {
+		s = s[i+1:]
 	}
 	return prefix + s
 }

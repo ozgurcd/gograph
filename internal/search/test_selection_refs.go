@@ -24,8 +24,15 @@ func (snapshot *Snapshot) DeclarationUseCount(symbol graph.SymbolNode) int {
 //   - composite literals of the type (possible: recorded by bare name) and
 //     signatures that spell the type (possible: matched by name).
 //
-// AST graphs record no variable or constant uses, so those select nothing.
+// A package variable, constant or type made from a changed variable or
+// constant passes on its own users. AST graphs record no variable or constant
+// uses, so those select nothing.
 func (snapshot *Snapshot) declarationUsers(symbol graph.SymbolNode) map[string]string {
+	return snapshot.usersThrough(symbol, map[string]bool{symbol.ID: true})
+}
+
+// usersThrough is declarationUsers without the declarations in visited.
+func (snapshot *Snapshot) usersThrough(symbol graph.SymbolNode, visited map[string]bool) map[string]string {
 	g := snapshot.g
 	users := map[string]string{}
 	add := func(id, resolution string) {
@@ -92,12 +99,44 @@ func (snapshot *Snapshot) declarationUsers(symbol graph.SymbolNode) map[string]s
 		}
 	case graph.KindVar, graph.KindConst:
 		for _, use := range g.VariableUses {
-			if use.SymbolID == symbol.ID {
-				add(functions[use.File+"\x00"+use.Function], "exact")
+			if use.SymbolID != symbol.ID {
+				continue
+			}
+			user := functions[use.File+"\x00"+use.Function]
+			if user == "" {
+				user = enclosingDeclarationID(g, use.File, use.Line)
+			}
+			if user != "" {
+				add(user, "exact")
+				continue
+			}
+			for _, made := range packageDeclarationsAt(g, use.File, use.Line) {
+				if visited[made.ID] {
+					continue
+				}
+				visited[made.ID] = true
+				for id, resolution := range snapshot.usersThrough(made, visited) {
+					add(id, resolution)
+				}
 			}
 		}
 	}
 	return users
+}
+
+// packageDeclarationsAt lists the variables, constants and types declared at
+// a line.
+func packageDeclarationsAt(g *graph.Graph, file string, line int) []graph.SymbolNode {
+	var found []graph.SymbolNode
+	for _, symbol := range g.Symbols {
+		switch symbol.Kind {
+		case graph.KindVar, graph.KindConst, graph.KindStruct, graph.KindInterface, graph.KindType:
+			if symbol.File == file && symbol.Line <= line && line <= max(symbol.Line, symbol.EndLine) {
+				found = append(found, symbol)
+			}
+		}
+	}
+	return found
 }
 
 // functionIndex maps "file\x00name" to a function or method ID. Uses name

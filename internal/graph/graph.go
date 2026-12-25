@@ -28,7 +28,7 @@ const CurrentSourcePolicyVersion = 2
 // CurrentAnalysisCacheVersion identifies graphs whose file-level records can
 // be decomposed back into parser output and safely reused by an incremental
 // build. Bump this whenever parser/precise provenance changes.
-const CurrentAnalysisCacheVersion = 16
+const CurrentAnalysisCacheVersion = 20
 
 // CurrentWorkspaceFactsVersion identifies repository graphs that carry the
 // local module and interaction facts required by workspace resolution. It is
@@ -77,7 +77,61 @@ type Graph struct {
 	// Only their declarations are kept: they are found by name, never by
 	// call graph, test selection or impact.
 	InactiveFiles []InactiveFile `json:"inactive_files,omitempty"`
+	// TemplateCalls are methods named by constant text/template or
+	// html/template text. Only precise builds record them, and only test
+	// selection follows them.
+	TemplateCalls []TemplateCall `json:"template_calls,omitempty"`
+	// UnfollowedCalls are places where code outside the call graph may call
+	// repository methods. Test selection follows the callback kind and warns
+	// about the others; no other query treats them as calls. Only precise
+	// graphs record them.
+	UnfollowedCalls []UnfollowedCall `json:"unfollowed_calls,omitempty"`
 }
+
+// TemplateCall links the declaration that holds a constant template text (a
+// function, or a package-level variable) to a repository method the text
+// names on the data the template may be executed with. The template package
+// makes the call through reflection, and only when the branch naming it runs.
+type TemplateCall struct {
+	FromSymbolID string `json:"from"`
+	ToSymbolID   string `json:"to"`
+	File         string `json:"file"`
+	Line         int    `json:"line"`
+}
+
+// UnfollowedCall is one place from which repository methods may be called
+// without a recorded call edge.
+type UnfollowedCall struct {
+	// Kind is external (a value handed to a function outside the
+	// repository), reflection, template, callback (a function kept in the
+	// package-level variable Detail names) or generic (a call through a type
+	// parameter whose type arguments are not all known). An implementers
+	// record is no place: it lists once, under the name in Method, the Targets that other
+	// records refer to by that name.
+	Kind           string `json:"kind"`
+	CallerSymbolID string `json:"caller"`
+	File           string `json:"file"`
+	Line           int    `json:"line"`
+	// Detail names the function called or the reason, for display.
+	Detail string `json:"detail"`
+	// Targets are the symbol IDs that may be called, or names of
+	// implementers records.
+	Targets []string `json:"targets,omitempty"`
+	// AnyMethod is set when the receiver is unknown: every exported method
+	// may be called, or every one named Method.
+	AnyMethod bool   `json:"any_method,omitempty"`
+	Method    string `json:"method,omitempty"`
+}
+
+// Kinds of UnfollowedCall.
+const (
+	UnfollowedExternal     = "external"
+	UnfollowedReflection   = "reflection"
+	UnfollowedTemplate     = "template"
+	UnfollowedCallback     = "callback"
+	UnfollowedGeneric      = "generic"
+	UnfollowedImplementers = "implementers"
+)
 
 // InactiveFile is one Go file excluded by build constraints, with the
 // declarations it would contribute on its own platform.
@@ -621,6 +675,10 @@ type CallEdge struct {
 	// assignment. BuildGraph resolves these candidates against repository
 	// function and method symbols before serializing the graph.
 	Potential bool `json:"-"`
+	// FunctionValue marks a function or method named as a value: passed as an
+	// argument, assigned, stored or returned. It may share the position of the
+	// call that receives it, so that call's target is never its target.
+	FunctionValue bool `json:"function_value,omitempty"`
 }
 
 type CallResolution string
@@ -631,8 +689,8 @@ const (
 	CallResolutionSynthetic CallResolution = "synthetic_wrapper"
 	// CallResolutionFuncValue marks a call the type checker proves is a call
 	// through a function value (a func-typed field, variable or parameter),
-	// not a call of a declared function or method. It never matches a
-	// declaration by name; the function values stored there are recorded as
+	// not a call of a declared function or method, or an interface call that
+	// no repository type can receive. It never matches a declaration by name; the function values stored there are recorded as
 	// references where they are assigned.
 	CallResolutionFuncValue CallResolution = "func_value"
 )

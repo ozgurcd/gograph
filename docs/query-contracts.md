@@ -169,6 +169,18 @@ and `symbols` return the same `gograph.test_selection.v1`: `roots` holds the tes
 count of each symbol, and unresolved names are in `unselected` with status
 `partial`. The call fails only when no name resolves.
 
+In `gograph.test_selection.v1`, `status` is `complete` when every declaration
+was found and every call gograph can follow was followed. It is `partial` when a
+declaration is in `unselected`, or when `unfollowed` names, at a place unselected
+tests reach, outside code that may call a changed method itself, or a call
+through a type parameter whose type arguments are not all known because a
+package or test does not type-check (`kind` is `generic`).
+`unfollowed_notes` lists vaguer places (reflection, templates known only at run
+time, outside calls that reach a caller of the change) and leaves the status as
+it is; `unfollowed_places` counts them. Both lists are always present. A machine
+gate that must not miss a test should require `complete` and
+`unfollowed_places == 0`. The status does not change the exit code.
+
 A CLI graph query whose persisted graph is stale for the same build context
 rebuilds it once before answering (as `gograph build` would, with the graph's
 recorded precision, build tags and excluded directories) and reports that on

@@ -954,7 +954,8 @@ sql [term] [--table T] [--verb V] [--access read|write|ddl] [--function F]
 tests [sym] [--transitive] [--exact-only] [--package <name>]
 tests <sym...> --format go-test
                      : tests to run for one or several symbols; one index load, one merged
-                       selection, unresolved symbols listed as unselected
+                       selection, unresolved symbols listed as unselected. Status partial
+                       or unfollowed_places above 0: tests may be missing, run the package
                      : direct attributed test calls by default; Receiver.Method and stable IDs
                        are accepted. --transitive returns every
                        test with an exact/possible stable-ID path to one product symbol.
@@ -1859,6 +1860,7 @@ func filterPotentialCalls(g *graph.Graph) {
 		if call.Potential && !callables[potentialCallName(call.CalleeRaw)] {
 			continue
 		}
+		call.FunctionValue = call.FunctionValue || call.Potential
 		call.Potential = false
 		filtered = append(filtered, call)
 	}
@@ -2811,10 +2813,12 @@ func printTestSelection(selection search.TestSelection, format string) int {
 			}
 		}
 		if testMemory.run {
+			printUnfollowedNotes(selection)
 			return runSelectedTests(selection, testMemory)
 		}
 	}
 	if filesOnlyMode {
+		printUnfollowedNotes(selection)
 		seen := make(map[string]bool)
 		var files []string
 		for _, pkg := range selection.Packages {
@@ -2845,6 +2849,7 @@ func printTestSelection(selection search.TestSelection, format string) int {
 		for _, unselected := range selection.Unselected {
 			fmt.Fprintf(os.Stderr, "unselected: %s: %s\n", unselectedLabel(unselected), unselected.Reason)
 		}
+		printUnfollowedNotes(selection)
 		if len(selection.Packages) == 0 && len(selection.Unselected) == 0 && len(selection.PreviouslyPassed) == 0 {
 			if selection.MaxDepth > 0 {
 				fmt.Fprintf(os.Stderr, "gograph tests: no test reaches %s within --max-depth %d; drop --max-depth to search every caller\n", selection.Selector, selection.MaxDepth)
@@ -2860,11 +2865,13 @@ func printTestSelection(selection search.TestSelection, format string) int {
 	}
 	fmt.Printf("Tests for %s: %d tests in %d packages (exact %d, possible %d) from %d symbols.\n",
 		selection.Selector, selection.TestCount, len(selection.Packages), selection.ExactCount, selection.PossibleCount, len(selection.Roots))
+	fmt.Printf("Status: %s.\n", selectionStatusText(selection))
 	for _, pkg := range selection.Packages {
 		fmt.Printf("\n%s\n", pkg.ImportPath)
 		if pkg.RunAll {
 			fmt.Println("  every test in the package is selected (no -run filter)")
 		}
+		printTestResolutions(pkg)
 		for _, pattern := range pkg.RunPatterns {
 			fmt.Printf("  -run '%s'\n", pattern)
 		}
@@ -2878,12 +2885,103 @@ func printTestSelection(selection search.TestSelection, format string) int {
 			fmt.Printf("  %s: %s\n", unselectedLabel(unselected), unselected.Reason)
 		}
 	}
+	if len(selection.Unfollowed) > 0 {
+		fmt.Printf("\nNot followed (%d), so tests may be missing:\n", len(selection.Unfollowed))
+		for _, line := range unfollowedLines(selection.Unfollowed) {
+			fmt.Printf("  %s\n", line)
+		}
+	}
+	if len(selection.UnfollowedNotes) > 0 {
+		fmt.Printf("\nCould not be followed (%s), and might reach the change:\n", countedPlaces(selection.UnfollowedPlaces))
+		for _, line := range unfollowedLines(selection.UnfollowedNotes) {
+			fmt.Printf("  %s\n", line)
+		}
+	}
 	if len(selection.Packages) > 0 {
 		fmt.Println("\nnext: add --format go-test to print runnable go test commands")
 	}
 	printDistantSelectionHint(selection)
 	printPossibleSelectionHint(selection)
 	return 0
+}
+
+// maxNamedTests bounds the names printed for the larger of a package's two
+// groups of tests; the -run pattern beside it holds every name.
+const maxNamedTests = 20
+
+// printTestResolutions tells which selected tests of a package are exact and
+// which only possible.
+func printTestResolutions(pkg search.TestPackageSelection) {
+	names := map[string][]string{}
+	for _, test := range pkg.Tests {
+		names[test.Resolution] = append(names[test.Resolution], test.Name)
+	}
+	for _, resolution := range []string{"exact", "possible"} {
+		group := names[resolution]
+		if len(group) == 0 {
+			continue
+		}
+		listed := strings.Join(group, ", ")
+		others := len(pkg.Tests) - len(group)
+		if others == 0 {
+			listed = "all"
+		} else if len(group) > maxNamedTests && len(group) >= others {
+			listed = "the others"
+		}
+		fmt.Printf("  %s (%d): %s\n", resolution, len(group), listed)
+	}
+}
+
+// maxUnfollowedLines bounds the unfollowed calls printed as text; JSON output
+// lists all of them.
+const maxUnfollowedLines = 10
+
+// selectionStatusText is the status as text. A selection with places gograph
+// could not follow never reads as simply complete.
+func selectionStatusText(selection search.TestSelection) string {
+	if selection.UnfollowedPlaces == 0 {
+		return selection.Status
+	}
+	status := selection.Status
+	if status == "complete" {
+		status = "complete for the calls gograph can follow"
+	}
+	return status + "; " + countedPlaces(selection.UnfollowedPlaces) + " could not be followed"
+}
+
+func countedPlaces(count int) string {
+	if count == 1 {
+		return "1 place"
+	}
+	return fmt.Sprintf("%d places", count)
+}
+
+func unfollowedLines(paths []search.UnfollowedPath) []string {
+	var lines []string
+	for i, path := range paths {
+		if i == maxUnfollowedLines {
+			lines = append(lines, fmt.Sprintf("%d more: --json lists them", len(paths)-i))
+			break
+		}
+		place := fmt.Sprintf("%s:%d", path.File, path.Line)
+		if path.Places > 1 {
+			place += fmt.Sprintf(" and %d more", path.Places-1)
+		}
+		lines = append(lines, fmt.Sprintf("%s: %s (%s); %d unselected test(s) reach that place",
+			path.StableID[strings.LastIndex(path.StableID, "/")+1:], path.Reason, place, path.UnselectedTests))
+	}
+	return lines
+}
+
+// printUnfollowedNotes keeps the warnings off stdout, which holds only
+// commands, files or go test output in the formats that call it.
+func printUnfollowedNotes(selection search.TestSelection) {
+	for _, line := range unfollowedLines(selection.Unfollowed) {
+		fmt.Fprintf(os.Stderr, "not followed: %s\n", line)
+	}
+	if len(selection.UnfollowedNotes) > 0 {
+		fmt.Fprintf(os.Stderr, "note: %s; --format run lists them\n", selectionStatusText(selection))
+	}
 }
 
 // printPossibleSelectionHint tells how much of a selection rests only on
@@ -4737,11 +4835,10 @@ EXTRACTION
                              selected tests of that package; --path F only the changes in F.
                              A declaration the change deleted selects the tests that reached
                              it in the compared revision.
-                             Without --max-depth, a note on stderr counts tests reached only
-                             through more than 3 call levels; an empty selection says so.
-                             Another note counts tests selected only through possible paths
-                             (interface dispatch, a signature naming a type) and what
-                             --exact-only keeps.
+                             Notes on stderr count tests reached only through over 3 calls
+                             or possible paths, and places gograph cannot follow. Status
+                             partial: code outside the repository may call a changed
+                             method, so tests may be missing.
                              Direct lookup accepts Receiver.Method, (*T).M, stable IDs and
                              pkg::Name; when it finds none, it counts the reaching tests.
                              Test memory (skip tests that passed on identical inputs, in

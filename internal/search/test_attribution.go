@@ -1,6 +1,7 @@
 package search
 
 import (
+	"go/types"
 	"math/bits"
 	"path"
 	"sort"
@@ -424,7 +425,7 @@ func (snapshot *Snapshot) TransitiveTests(query, packageName string, exactOnly b
 	report.Status = "exact"
 	target := report.MatchedSymbols[0]
 
-	attribution, best := snapshot.reverseTestReach(target.StableID)
+	attribution, best := snapshot.reverseSelectionReach(target.StableID)
 
 	for id, state := range best {
 		symbol, ok := attribution.tests[id]
@@ -460,7 +461,12 @@ func (snapshot *Snapshot) TransitiveTests(query, packageName string, exactOnly b
 // that reaches it. Traversal stops at test entry points other than targetID.
 func (snapshot *Snapshot) reverseTestReach(targetID string) (attributionGraphData, map[string]reverseAttributionState) {
 	attribution, reverse := snapshot.attributionIndex()
+	return attribution, reverseReach(targetID, attribution, reverse, nil)
+}
 
+// reverseReach is the walk of reverseTestReach over the links of reverse and,
+// for test selection, those of extra.
+func reverseReach(targetID string, attribution attributionGraphData, reverse, extra map[string][]attributionLink) map[string]reverseAttributionState {
 	best := map[string]reverseAttributionState{
 		targetID: {id: targetID, resolution: "exact"},
 	}
@@ -483,15 +489,17 @@ func (snapshot *Snapshot) reverseTestReach(targetID string) (attributionGraphDat
 		if _, isTest := attribution.tests[state.id]; state.id != targetID && isTest {
 			continue
 		}
-		for _, link := range reverse[state.id] {
-			resolution := state.resolution
-			if link.resolution == "possible" {
-				resolution = "possible"
+		for _, links := range [][]attributionLink{reverse[state.id], extra[state.id]} {
+			for _, link := range links {
+				resolution := state.resolution
+				if link.resolution == "possible" {
+					resolution = "possible"
+				}
+				enqueue(reverseAttributionState{id: link.from, resolution: resolution, depth: state.depth + 1, next: state.id})
 			}
-			enqueue(reverseAttributionState{id: link.from, resolution: resolution, depth: state.depth + 1, next: state.id})
 		}
 	}
-	return attribution, best
+	return best
 }
 
 func betterAttributionPath(resolution string, depth int, previousResolution string, previousDepth int) bool {
@@ -629,7 +637,7 @@ func buildAttributionGraph(g *graph.Graph) attributionGraphData {
 	}
 	for _, edge := range g.TestEdges {
 		fromIDs := testsBySite[edge.TestFunc+"\x00"+path.Clean(edge.File)]
-		if len(fromIDs) == 0 {
+		if len(fromIDs) == 0 || edge.Resolution == graph.CallResolutionFuncValue {
 			continue
 		}
 		resolution := callResolution(edge.Resolution)
@@ -867,6 +875,10 @@ func (index *unresolvedTargetIndex) receiverTargetIDs(raw, callerPackage, qualif
 		if !matched && symbol.Name == name {
 			matched = strings.Contains(raw, ".") || symbol.PackageName == callerPackage
 		}
+		// raw is Go source, where case matters: string(x) calls no String.
+		if matched && (!strings.Contains(raw, symbol.Name) || symbol.Kind == graph.KindMethod && index.predeclaredCall(raw, file)) {
+			matched = false
+		}
 		if matched && file != "" && strings.Contains(symbol.ID, "::") {
 			matched = index.qualifierMayCall(raw, file, symbol)
 		}
@@ -885,6 +897,17 @@ func (index *unresolvedTargetIndex) receiverTargetIDs(raw, callerPackage, qualif
 	}
 	sort.Strings(ids)
 	return ids
+}
+
+// predeclaredCall reports whether an unresolved call spelled raw in file is a
+// builtin call or a conversion such as len(x) or string(x). The parser spells
+// a method call on a call result, open().len(), the same way; only where types
+// were known is an unresolved one certain not to be a method.
+func (index *unresolvedTargetIndex) predeclaredCall(raw, file string) bool {
+	if types.Universe.Lookup(raw) == nil || index.g.Build.EffectivePrecision() != graph.PrecisionPrecise {
+		return false
+	}
+	return file != "" && (!strings.HasSuffix(file, "_test.go") || index.g.Build.TestCallResolution == graph.TestCallResolutionTyped)
 }
 
 // FilterUntested excludes repository-relative source paths using path.Match

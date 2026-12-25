@@ -3,7 +3,6 @@ package precise
 import (
 	"go/ast"
 	"go/types"
-	"path/filepath"
 	"strings"
 
 	"github.com/ozgurcd/gograph/internal/graph"
@@ -24,6 +23,7 @@ func enrichMutationTypes(pkgs []*packages.Package, g *graph.Graph) {
 	for i, m := range g.Mutations {
 		indices[site{m.File, m.Line, m.Field}] = append(indices[site{m.File, m.Line, m.Field}], i)
 	}
+	relative := relativeSourcePaths(g.Root)
 	for _, pkg := range pkgs {
 		if pkg.TypesInfo == nil {
 			continue
@@ -35,7 +35,7 @@ func enrichMutationTypes(pkgs []*packages.Package, g *graph.Graph) {
 					return true
 				}
 				pos := pkg.Fset.Position(a.Pos())
-				rel, err := filepath.Rel(absoluteSourcePath(g.Root, "."), absoluteSourcePath(g.Root, pos.Filename))
+				rel, err := relative(pos.Filename)
 				if err != nil {
 					return true
 				}

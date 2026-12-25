@@ -102,8 +102,10 @@ Packaged and generated registrations keep refresh persistence off by default.
    `symbols=[...]` with `select=true` (CLI `gograph tests A B --format go-test`).
    CLI `gograph tests --uncommitted
    --skip-passed --run` also skips tests that already passed on identical
-   inputs (`gograph help test-memory`). Still run the repository's required
-   checks before finishing.
+   inputs (`gograph help test-memory`). If `status` is
+   `partial` or `unfollowed_places` is above 0, tests may be missing: run the
+   package's tests too. Still run the repository's required checks before
+   finishing.
 
 MCP responses are compact JSON text, sent once; graph provenance is in
 `_meta.gograph_graph_state`, and a stale or degraded graph is also named in the

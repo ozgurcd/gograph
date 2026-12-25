@@ -1,5 +1,55 @@
 # Release Notes
 
+## Unreleased
+
+**Methods passed as values**
+
+- On precise graphs, test files recorded the wrong target for a method passed to a repository function: in `r.Use(m.Handler)`, `m.Handler` pointed at `Use`. `tests`, `impact`, `plan` and `review` therefore missed the method, and `callers Use` listed the value as a second call. The value now has its own target. Tests that install middleware or callbacks this way are selected, as `exact`.
+- Values in a table a `range` loop reads (`for _, c := range []T{{F: m.Handler}}`) and in a literal used directly (`T{F: m.Handler}.Run()`) are followed too.
+- A method value of an interface (`r.Use(d.Do)`) is a `possible` use of `Do` on every repository type that implements the interface, and no longer matches a same-named method of another type.
+- The first query after an upgrade rebuilds an index whose analysis is older, and says so on stderr. Before, an unchanged repository kept the old index until the next edit. `--no-refresh` turns this off.
+
+**Calls in generic code**
+
+- On precise graphs, a method call on a type parameter (`v.Render(x)` with `v` of type `V`), or on an interface that uses one (`interface{ Render(T) string }`), reaches the methods of every type argument the repository and its tests use, also through aliases and through generic code that uses other generic code. Before, it had only the types that production code itself ran, and one of them counted as `exact`. These calls are `possible` now.
+- A type that fits a constraint but is never a type argument is not a target. If a package or test does not type-check, type arguments may be unknown: the selection is then `partial` and names the call.
+- An interface call also reaches the generic types that implement the interface, the unexported types that only tests put in it, and the fakes declared in test files.
+- A generic function passed as a value with its type argument (`Convert(s, parse[int])`) counts as used, and a direct call on a type whose type argument comes from a package (`Named[pkg.Item]`) keeps its target.
+- `tests`, `callers`, `impact`, `plan` and `review` all use these calls.
+
+**Methods called by templates**
+
+- On precise graphs, test selection follows `text/template` and `html/template`. When the text is a constant in the Go code, a method it names (`{{.UseLine}}`) selects the tests that reach the text. The text and the data are traced through parameters, results, fields and variables, and a method counts only on the types the template can receive.
+- These tests are `possible`: which names a template evaluates depends on its data. `--exact-only` leaves them out, and a template call counts as one call for `--max-depth`. A method named in a widely used template, such as a command's usage text, can select many tests.
+- Only `tests` selections and `tests --transitive` follow templates. `impact`, `callers`, `plan`, `review` and `untested` do not yet.
+
+**Changed variables and constants**
+
+- On precise graphs, a variable, constant or type made from a changed variable or constant passes on its own users: with `var matcher = regexp.MustCompile(pattern)`, a change of `pattern` selects the tests that reach `matcher`. Before, such a change selected nothing, or only the tests of the functions that read the constant itself.
+- A use in one of several same-named methods of a file is no longer lost.
+
+**Callbacks kept in package-level variables**
+
+- On precise graphs, test selection follows a function kept in a package-level variable, such as a list or map that `init` functions add to: the tests that reach the place calling it are selected for what it calls, as `possible`. A list that many tests run through, such as the one holding the template functions of Hugo, can select many tests. `--exact-only` leaves them out. `impact`, `callers`, `plan`, `review` and `untested` do not follow these calls yet.
+
+**Tests of deleted functions**
+
+- `tests --uncommitted` and `tests --since` select the tests that reached a deleted function in the compared revision, as documented. They selected none before, with status `complete`.
+
+**Calls gograph cannot follow**
+
+- A test selection no longer reads as simply `complete` when a test may be missing. If outside code known by name may call a changed method itself (`fmt.Fprint` calling `String`, `json.Marshal` calling `MarshalJSON`) and an unselected test reaches that place, the status is `partial` and `unfollowed` names the method, the reason and the place.
+- Vaguer cases keep the status and are listed in the new JSON field `unfollowed_notes`, counted by `unfollowed_places`: reflection, templates known only at run time, and outside code that may reach the change only through one of its callers. The text report then says `complete for the calls gograph can follow; N places could not be followed`.
+- Scripts and MCP clients that compare `status` with `complete` will see `partial` more often. No exit code changes. `--format go-test` prints only commands on stdout; warnings and notes go to stderr.
+- The text report lists the `exact` and the `possible` tests of each package, and JSON has both counts per package. `--package` also subtracts the benchmarks it drops from the totals.
+- `impact`, `callers`, `plan` and `review` do not report these places yet.
+
+**Calls matched by name only**
+
+- On precise graphs, deferred and `go` calls are resolved like any other call. They were matched by name before.
+- A call is matched with a declaration only in the exact case, so `string(x)` is no call of a method `String`. On precise graphs `len(x)` or `close(ch)` is never a call of a method with that name.
+- In tests, a call of a method outside the repository, and a call through an interface that no repository type implements, is no longer matched with a repository method of the same name. Selections, `callers`, `impact`, `plan` and `review` lose such false links.
+
 ## v1.7.40 — 2026-12-23
 
 **Choose the project, the size limit and see where time goes**

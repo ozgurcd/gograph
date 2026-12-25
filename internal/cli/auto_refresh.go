@@ -63,9 +63,17 @@ func reportAutoRefresh(message string) {
 	fmt.Fprintln(os.Stderr, "gograph: "+message)
 }
 
-// refreshStaleLoadedGraph rebuilds a stale graph once per invocation and
-// returns the reloaded graph, or g unchanged when refresh is off, the graph
-// is current, its build context changed (other tags or GOOS), another
+// analysisOutdated reports a graph an earlier gograph version wrote: the
+// source may be unchanged, but this version's analysis records other facts.
+// A graph of a later version is left alone, so two installed versions do not
+// rebuild each other's graph on every query.
+func analysisOutdated(g *graph.Graph) bool {
+	return g.Build != nil && g.Build.AnalysisCacheVersion > 0 && g.Build.AnalysisCacheVersion < graph.CurrentAnalysisCacheVersion
+}
+
+// refreshStaleLoadedGraph rebuilds a stale or outdated graph once per
+// invocation and returns the reloaded graph, or g unchanged when refresh is
+// off, the graph is current, its build context changed (other tags or GOOS), another
 // caller's session refuses writes, or the rebuild fails. A graph that is
 // still stale afterwards keeps the usual stale warning.
 func refreshStaleLoadedGraph(g *graph.Graph, info os.FileInfo) *graph.Graph {
@@ -74,7 +82,8 @@ func refreshStaleLoadedGraph(g *graph.Graph, info os.FileInfo) *graph.Graph {
 	}
 	autoRefresh.done = true
 	stale := loadedGraphStale(g)
-	if !stale.IsStale || stale.BuildContextChanged {
+	outdated := analysisOutdated(g)
+	if !stale.IsStale && !outdated || stale.BuildContextChanged {
 		return g
 	}
 	root := graphRoot(g)
@@ -96,6 +105,8 @@ func refreshStaleLoadedGraph(g *graph.Graph, info os.FileInfo) *graph.Graph {
 		files = fmt.Sprintf("%d changed file(s)", count)
 	} else if count := len(stale.InactiveFilesChanged); count > 0 {
 		files = fmt.Sprintf("%d changed file(s) excluded by build constraints", count)
+	} else if !stale.IsStale {
+		files = "written by an earlier gograph version"
 	}
 	action := "rebuilt the stale graph"
 	if lastBuildReusedGraph {

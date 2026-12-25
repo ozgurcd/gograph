@@ -26,11 +26,21 @@ type TestSelection struct {
 	BuildTags          []string                     `json:"build_tags"`
 	Roots              []SelectionRoot              `json:"roots"`
 	Unselected         []UnselectedRoot             `json:"unselected"`
-	Packages           []TestPackageSelection       `json:"packages"`
-	TestCount          int                          `json:"test_count"`
-	ExactCount         int                          `json:"exact_count"`
-	PossibleCount      int                          `json:"possible_count"`
-	Limitations        []string                     `json:"limitations"`
+	// Unfollowed lists the changed methods that named code outside the
+	// repository may call from a place unselected tests reach. An entry makes
+	// the status partial.
+	Unfollowed []UnfollowedPath `json:"unfollowed"`
+	// UnfollowedNotes lists the vaguer cases: reflection, templates known
+	// only at run time, and calls that may reach the change only through one
+	// of its callers. They leave the status as it is. UnfollowedPlaces counts
+	// their distinct places.
+	UnfollowedNotes  []UnfollowedPath       `json:"unfollowed_notes"`
+	UnfollowedPlaces int                    `json:"unfollowed_places"`
+	Packages         []TestPackageSelection `json:"packages"`
+	TestCount        int                    `json:"test_count"`
+	ExactCount       int                    `json:"exact_count"`
+	PossibleCount    int                    `json:"possible_count"`
+	Limitations      []string               `json:"limitations"`
 	// PreviouslyPassed lists selected tests left out because they already
 	// passed on identical inputs (tests --skip-passed).
 	PreviouslyPassed []PreviouslyPassedTest `json:"previously_passed,omitempty"`
@@ -64,6 +74,9 @@ type TestPackageSelection struct {
 	ImportPath string         `json:"import_path"`
 	Dir        string         `json:"dir"`
 	Tests      []SelectedTest `json:"tests"`
+	// ExactCount and PossibleCount count Tests by resolution.
+	ExactCount    int `json:"exact_count"`
+	PossibleCount int `json:"possible_count"`
 	// RunAll is true when every test, fuzz and example function of the
 	// package is selected; the package then runs without -run.
 	RunAll bool `json:"run_all"`
@@ -124,6 +137,8 @@ func (snapshot *Snapshot) SelectTestsWithBase(selector string, roots []Selection
 		BuildTags:          []string{},
 		Roots:              []SelectionRoot{},
 		Unselected:         []UnselectedRoot{},
+		Unfollowed:         []UnfollowedPath{},
+		UnfollowedNotes:    []UnfollowedPath{},
 		Packages:           []TestPackageSelection{},
 		Limitations: []string{
 			"Static test attribution is not runtime or branch coverage proof.",
@@ -160,17 +175,22 @@ func (snapshot *Snapshot) SelectTestsWithBase(selector string, roots []Selection
 		}
 	}
 	tests := make(map[string]chosen)
+	// reaching also holds the tests exactOnly and maxDepth leave out: a test
+	// dropped on request is not one the graph failed to find.
+	reaching := make(map[string]bool)
+	unfollowed := snapshot.newUnfollowedFinder(symbols)
 	consider := func(symbol graph.SymbolNode, state reverseAttributionState) bool {
+		key := testKey(symbol)
+		if deleted[key] {
+			return false
+		}
+		reaching[key] = true
 		if exactOnly && state.resolution != "exact" {
 			return false
 		}
 		if maxDepth > 0 && state.depth > maxDepth {
 			return false
 		}
-		if deleted[symbol.ID+"\x00"+path.Clean(symbol.File)] {
-			return false
-		}
-		key := symbol.ID + "\x00" + path.Clean(symbol.File)
 		if previous, ok := tests[key]; !ok || betterAttributionPath(state.resolution, state.depth, previous.state.resolution, previous.state.depth) {
 			tests[key] = chosen{symbol: symbol, state: state}
 		}
@@ -191,6 +211,7 @@ func (snapshot *Snapshot) SelectTestsWithBase(selector string, roots []Selection
 		return count
 	}
 
+	var former *formerTests
 	seenRoot := make(map[string]bool)
 	for _, root := range roots {
 		key := root.StableID + "\x00" + root.Change
@@ -204,7 +225,10 @@ func (snapshot *Snapshot) SelectTestsWithBase(selector string, roots []Selection
 		}
 		matches := symbols[root.StableID]
 		if root.Change == string(ChangeDeleted) && root.StableID != "" && len(matches) == 0 && base != nil {
-			if count, ok := snapshot.considerFormerTests(base, root, symbols, consider); ok {
+			if former == nil {
+				former = newFormerTests(base)
+			}
+			if count, ok := former.consider(root, symbols, consider); ok {
 				selection.Roots = append(selection.Roots, SelectionRoot{
 					StableID: root.StableID, Name: root.Name, File: root.File, Change: root.Change, Tests: count,
 				})
@@ -237,7 +261,8 @@ func (snapshot *Snapshot) SelectTestsWithBase(selector string, roots []Selection
 			sort.Strings(ids)
 			count := 0
 			for _, id := range ids {
-				attribution, best := snapshot.reverseTestReach(id)
+				attribution, best := snapshot.reverseSelectionReach(id)
+				unfollowed.collect(symbol, best)
 				for testID, state := range best {
 					test, ok := attribution.tests[testID]
 					if !ok {
@@ -289,7 +314,8 @@ func (snapshot *Snapshot) SelectTestsWithBase(selector string, roots []Selection
 				count++
 			}
 		}
-		attribution, best := snapshot.reverseTestReach(root.StableID)
+		attribution, best := snapshot.reverseSelectionReach(root.StableID)
+		unfollowed.collect(symbol, best)
 		for id, state := range best {
 			test, ok := attribution.tests[id]
 			if !ok {
@@ -332,8 +358,10 @@ func (snapshot *Snapshot) SelectTestsWithBase(selector string, roots []Selection
 		selection.TestCount++
 		if entry.state.resolution == "exact" {
 			selection.ExactCount++
+			pkg.ExactCount++
 		} else {
 			selection.PossibleCount++
+			pkg.PossibleCount++
 		}
 	}
 	importPaths := make([]string, 0, len(byPackage))
@@ -367,10 +395,20 @@ func (snapshot *Snapshot) SelectTestsWithBase(selector string, roots []Selection
 		selection.Packages = append(selection.Packages, *pkg)
 	}
 
+	notePlaces := make(map[string]bool)
+	paths, notes := unfollowed.report(reaching, deleted, notePlaces)
+	selection.Unfollowed = append(selection.Unfollowed, paths...)
+	selection.UnfollowedNotes = append(selection.UnfollowedNotes, notes...)
+	if former != nil {
+		paths, notes = former.unfollowed.report(reaching, former.missing(symbols, deleted), notePlaces)
+		selection.Unfollowed = append(selection.Unfollowed, paths...)
+		selection.UnfollowedNotes = append(selection.UnfollowedNotes, notes...)
+	}
+	selection.UnfollowedPlaces = len(notePlaces)
 	switch {
 	case len(selection.Roots) == 0 && len(selection.Unselected) == 0:
 		selection.Status = "empty"
-	case len(selection.Unselected) > 0:
+	case len(selection.Unselected) > 0 || len(selection.Unfollowed) > 0:
 		selection.Status = "partial"
 	}
 	return selection
@@ -497,29 +535,62 @@ func SelectionInputsFromChanges(changes *ChangesResult) []SelectionInput {
 	return inputs
 }
 
-// considerFormerTests passes consider each test that reached the deleted root
-// in base and still exists in the current graph, with its base call depth.
-// ok is false when base does not hold the root.
-func (snapshot *Snapshot) considerFormerTests(base *graph.Graph, root SelectionInput, current map[string][]graph.SymbolNode, consider func(graph.SymbolNode, reverseAttributionState) bool) (int, bool) {
-	baseSnapshot := NewSnapshot(base)
-	found := false
+// formerTests finds, in the graph of the compared revision, the tests that
+// reached deleted declarations.
+type formerTests struct {
+	snapshot   *Snapshot
+	symbols    map[string][]graph.SymbolNode
+	unfollowed *unfollowedFinder
+}
+
+func newFormerTests(base *graph.Graph) *formerTests {
+	former := &formerTests{snapshot: NewSnapshot(base), symbols: make(map[string][]graph.SymbolNode, len(base.Symbols))}
 	for _, symbol := range base.Symbols {
-		if symbol.ID == root.StableID {
-			found = true
-			break
+		former.symbols[symbol.ID] = append(former.symbols[symbol.ID], symbol)
+	}
+	former.unfollowed = former.snapshot.newUnfollowedFinder(former.symbols)
+	return former
+}
+
+// missing returns the keys of the former tests that can no longer be run.
+func (former *formerTests) missing(current map[string][]graph.SymbolNode, deleted map[string]bool) map[string]bool {
+	existing := make(map[string]bool)
+	for _, symbols := range current {
+		for _, symbol := range symbols {
+			if isTestEntrySymbol(symbol) {
+				existing[testKey(symbol)] = true
+			}
 		}
 	}
-	if !found {
+	missing := make(map[string]bool)
+	for _, symbols := range former.symbols {
+		for _, symbol := range symbols {
+			if key := testKey(symbol); isTestEntrySymbol(symbol) && (deleted[key] || !existing[key]) {
+				missing[key] = true
+			}
+		}
+	}
+	return missing
+}
+
+// consider passes consider each test that reached the deleted root and still
+// exists in the current graph, with its former call depth. ok is false when
+// the compared revision does not hold the root.
+func (former *formerTests) consider(root SelectionInput, current map[string][]graph.SymbolNode, consider func(graph.SymbolNode, reverseAttributionState) bool) (int, bool) {
+	matches := former.symbols[root.StableID]
+	if len(matches) == 0 {
 		return 0, false
 	}
-	attribution, best := baseSnapshot.reverseTestReach(root.StableID)
+	attribution, best := former.snapshot.reverseSelectionReach(root.StableID)
+	former.unfollowed.collect(matches[0], best)
 	count := 0
 	for id, state := range best {
-		if _, ok := attribution.tests[id]; !ok {
+		former, ok := attribution.tests[id]
+		if !ok {
 			continue
 		}
-		for _, test := range current[id] {
-			if isTestEntrySymbol(test) && consider(test, state) {
+		for _, test := range current[former.ID] {
+			if isTestEntrySymbol(test) && test.PackageName == former.PackageName && consider(test, state) {
 				count++
 			}
 		}
