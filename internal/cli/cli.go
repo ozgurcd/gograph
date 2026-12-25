@@ -1466,10 +1466,8 @@ func buildGraphWithConfigContext(ctx context.Context, absRoot string, buildConfi
 		previous.Build.AnalysisCacheVersion == graph.CurrentAnalysisCacheVersion &&
 		previous.Build.BuildContextFingerprint == selectionFingerprint
 	previousFiles := make(map[string]graph.FileNode)
-	var reusableResults map[string]*parser.FileResult
 	changedDirs := make(map[string]bool)
 	if reuseEligible {
-		reusableResults = indexReusableFileAnalysis(previous)
 		for _, file := range previous.Files {
 			rel := graphFileRelative(absRoot, file.Path)
 			previousFiles[rel] = file
@@ -1498,10 +1496,16 @@ func buildGraphWithConfigContext(ctx context.Context, absRoot string, buildConfi
 	}
 
 	var changed []selectedSource
+	reused := make(map[string]bool)
 	for _, item := range selected {
-		if !reuseEligible || changedDirs[item.dir] || reusableResults[item.rel] == nil {
+		if _, known := previousFiles[item.rel]; known && !changedDirs[item.dir] {
+			reused[item.rel] = true
+		} else {
 			changed = append(changed, item)
 		}
+	}
+	if len(reused) > 0 {
+		appendFileRecords(g, reuseFileAnalysis(previous, reused))
 	}
 	parseCtx, stopParsing := context.WithCancel(ctx)
 	defer stopParsing()
@@ -1522,15 +1526,14 @@ func buildGraphWithConfigContext(ctx context.Context, absRoot string, buildConfi
 			return nil, err
 		}
 		pkgImportPath := dirToImportPath[item.dir]
-		if reuseEligible && !changedDirs[item.dir] {
-			if result, exists := reusableResults[item.rel]; exists {
-				result.File.ContentDigest = item.digest
-				appendFileResult(g, result)
-				buildMetadata.ParsedFiles++
-				buildMetadata.ReusedFiles++
-				addPackageFile(pkgMap, item.dir, pkgImportPath, result.File.PackageName, item.rel)
-				continue
-			}
+		if reused[item.rel] {
+			file := previousFiles[item.rel]
+			file.ID, file.Path, file.ContentDigest = item.rel, item.rel, item.digest
+			g.Files = append(g.Files, file)
+			buildMetadata.ParsedFiles++
+			buildMetadata.ReusedFiles++
+			addPackageFile(pkgMap, item.dir, pkgImportPath, file.PackageName, item.rel)
+			continue
 		}
 		result, err := nextParsed()
 		if err != nil {
@@ -1582,27 +1585,40 @@ func buildGraphWithConfigContext(ctx context.Context, absRoot string, buildConfi
 
 func appendFileResult(g *graph.Graph, result *parser.FileResult) {
 	g.Files = append(g.Files, result.File)
-	g.Symbols = append(g.Symbols, result.Symbols...)
-	g.Imports = append(g.Imports, result.Imports...)
-	g.Calls = append(g.Calls, result.Calls...)
-	g.EnvReads = append(g.EnvReads, result.Env...)
-	g.RouteCandidates = append(g.RouteCandidates, result.Routes...)
+	appendFileRecords(g, result)
+}
+
+func appendFileRecords(g *graph.Graph, result *parser.FileResult) {
+	g.Symbols = joinRecords(g.Symbols, result.Symbols)
+	g.Imports = joinRecords(g.Imports, result.Imports)
+	g.Calls = joinRecords(g.Calls, result.Calls)
+	g.EnvReads = joinRecords(g.EnvReads, result.Env)
 	for _, route := range result.Routes {
 		if route.ReceiverVerified || route.ReceiverUnresolved {
 			g.Routes = append(g.Routes, route)
 		}
 	}
-	g.SQLs = append(g.SQLs, result.SQLs...)
-	g.Errors = append(g.Errors, result.Errors...)
-	g.Concurrency = append(g.Concurrency, result.Concurrency...)
-	g.TestEdges = append(g.TestEdges, result.TestEdges...)
-	g.Mutations = append(g.Mutations, result.Mutations...)
-	g.Literals = append(g.Literals, result.Literals...)
-	g.TypeRefs = append(g.TypeRefs, result.TypeRefs...)
-	g.Subtests = append(g.Subtests, result.Subtests...)
-	g.MakeCalls = append(g.MakeCalls, result.MakeCalls...)
-	g.HTTPCalls = append(g.HTTPCalls, result.HTTPCalls...)
-	g.FlowFunctions = append(g.FlowFunctions, result.PackedFlow...)
+	g.RouteCandidates = joinRecords(g.RouteCandidates, result.Routes)
+	g.SQLs = joinRecords(g.SQLs, result.SQLs)
+	g.Errors = joinRecords(g.Errors, result.Errors)
+	g.Concurrency = joinRecords(g.Concurrency, result.Concurrency)
+	g.TestEdges = joinRecords(g.TestEdges, result.TestEdges)
+	g.Mutations = joinRecords(g.Mutations, result.Mutations)
+	g.Literals = joinRecords(g.Literals, result.Literals)
+	g.TypeRefs = joinRecords(g.TypeRefs, result.TypeRefs)
+	g.Subtests = joinRecords(g.Subtests, result.Subtests)
+	g.MakeCalls = joinRecords(g.MakeCalls, result.MakeCalls)
+	g.HTTPCalls = joinRecords(g.HTTPCalls, result.HTTPCalls)
+	g.FlowFunctions = joinRecords(g.FlowFunctions, result.PackedFlow)
+}
+
+// joinRecords appends further to records, and takes it over when there are
+// none yet.
+func joinRecords[S ~[]T, T any](records, further S) S {
+	if len(records) == 0 && len(further) > 0 {
+		return further
+	}
+	return append(records, further...)
 }
 
 func addPackageFile(packages map[string]*graph.PackageNode, dir, importPath, packageName, rel string) {
@@ -1626,23 +1642,25 @@ func graphFileRelative(root, path string) string {
 	return filepath.Clean(path)
 }
 
-// indexReusableFileAnalysis reconstructs parser-owned records in one linear
-// pass. Precise-only records are intentionally omitted; precise enrichment is
-// subsequently recomputed across the complete repository graph.
-func indexReusableFileAnalysis(previous *graph.Graph) map[string]*parser.FileResult {
-	results := make(map[string]*parser.FileResult, len(previous.Files))
-	for _, file := range previous.Files {
-		rel := filepath.Clean(file.Path)
-		file.ID = rel
-		file.Path = rel
-		results[rel] = &parser.FileResult{File: file}
+// reuseFileAnalysis reconstructs the parser-owned records of the reused files,
+// by clean path, in one linear pass. Repeated per-file scans would make
+// incremental builds quadratic on large repositories.
+func reuseFileAnalysis(previous *graph.Graph, reused map[string]bool) *parser.FileResult {
+	calls, testEdges := 0, 0
+	for index := range previous.Calls {
+		if edge := &previous.Calls[index]; !edge.Precise && reused[filepath.Clean(edge.File)] {
+			calls++
+		}
 	}
-	lookup := func(path string) *parser.FileResult {
-		return results[filepath.Clean(path)]
+	for index := range previous.TestEdges {
+		if edge := &previous.TestEdges[index]; !edge.Precise && reused[filepath.Clean(edge.File)] {
+			testEdges++
+		}
 	}
+	// A little room for the records of the changed files.
+	result := &parser.FileResult{Calls: make([]graph.CallEdge, 0, calls+calls/16), TestEdges: make([]graph.TestEdge, 0, testEdges+testEdges/16)}
 	for _, symbol := range previous.Symbols {
-		result := lookup(symbol.File)
-		if result == nil {
+		if !reused[filepath.Clean(symbol.File)] {
 			continue
 		}
 		symbol.InterfaceMethods = cloneStringMap(symbol.DeclaredInterfaceMethods)
@@ -1650,12 +1668,12 @@ func indexReusableFileAnalysis(previous *graph.Graph) map[string]*parser.FileRes
 		result.Symbols = append(result.Symbols, symbol)
 	}
 	for _, edge := range previous.Imports {
-		if result := lookup(edge.FromFile); result != nil {
+		if reused[filepath.Clean(edge.FromFile)] {
 			result.Imports = append(result.Imports, edge)
 		}
 	}
 	for _, edge := range previous.Calls {
-		if result := lookup(edge.File); result != nil && !edge.Precise {
+		if reused[filepath.Clean(edge.File)] && !edge.Precise {
 			edge.CalleeSymbolID = ""
 			edge.Synthetic = false
 			edge.Resolution = ""
@@ -1663,7 +1681,7 @@ func indexReusableFileAnalysis(previous *graph.Graph) map[string]*parser.FileRes
 		}
 	}
 	for _, edge := range previous.EnvReads {
-		if result := lookup(edge.File); result != nil && !edge.Precise {
+		if reused[filepath.Clean(edge.File)] && !edge.Precise {
 			result.Env = append(result.Env, edge)
 		}
 	}
@@ -1672,7 +1690,7 @@ func indexReusableFileAnalysis(previous *graph.Graph) map[string]*parser.FileRes
 		routes = previous.Routes
 	}
 	for _, edge := range routes {
-		if result := lookup(edge.File); result != nil {
+		if reused[filepath.Clean(edge.File)] {
 			if edge.ReturnedHandler != nil {
 				edge.ReturnedHandler = nil
 				edge.DynamicHandler = true
@@ -1681,17 +1699,17 @@ func indexReusableFileAnalysis(previous *graph.Graph) map[string]*parser.FileRes
 		}
 	}
 	for _, edge := range previous.SQLs {
-		if result := lookup(edge.File); result != nil {
+		if reused[filepath.Clean(edge.File)] {
 			result.SQLs = append(result.SQLs, edge)
 		}
 	}
 	for _, edge := range previous.Errors {
-		if result := lookup(edge.File); result != nil {
+		if reused[filepath.Clean(edge.File)] {
 			result.Errors = append(result.Errors, edge)
 		}
 	}
 	for _, edge := range previous.Concurrency {
-		if result := lookup(edge.File); result != nil {
+		if reused[filepath.Clean(edge.File)] {
 			result.Concurrency = append(result.Concurrency, edge)
 		}
 	}
@@ -1704,7 +1722,7 @@ func indexReusableFileAnalysis(previous *graph.Graph) map[string]*parser.FileRes
 	}
 	seenParserTestEdges := make(map[parserTestEdgeKey]struct{}, len(previous.TestEdges))
 	for _, edge := range previous.TestEdges {
-		if result := lookup(edge.File); result != nil && !edge.Precise {
+		if reused[filepath.Clean(edge.File)] && !edge.Precise {
 			edge.TargetSymbolID = ""
 			edge.Resolution = ""
 			key := parserTestEdgeKey{edge.TestFunc, edge.Target, filepath.Clean(edge.File), edge.Line, edge.Column}
@@ -1719,41 +1737,41 @@ func indexReusableFileAnalysis(previous *graph.Graph) map[string]*parser.FileRes
 		}
 	}
 	for _, edge := range previous.Mutations {
-		if result := lookup(edge.File); result != nil && !edge.Precise {
+		if reused[filepath.Clean(edge.File)] && !edge.Precise {
 			result.Mutations = append(result.Mutations, edge)
 		}
 	}
 	for _, edge := range previous.Literals {
-		if result := lookup(edge.File); result != nil {
+		if reused[filepath.Clean(edge.File)] {
 			result.Literals = append(result.Literals, edge)
 		}
 	}
 	for _, ref := range previous.TypeRefs {
-		if result := lookup(ref.File); result != nil {
+		if reused[filepath.Clean(ref.File)] {
 			result.TypeRefs = append(result.TypeRefs, ref)
 		}
 	}
 	for _, subtest := range previous.Subtests {
-		if result := lookup(subtest.File); result != nil {
+		if reused[filepath.Clean(subtest.File)] {
 			result.Subtests = append(result.Subtests, subtest)
 		}
 	}
 	for _, call := range previous.MakeCalls {
-		if result := lookup(call.File); result != nil {
+		if reused[filepath.Clean(call.File)] {
 			result.MakeCalls = append(result.MakeCalls, call)
 		}
 	}
 	for _, edge := range previous.HTTPCalls {
-		if result := lookup(edge.SourceFile); result != nil {
+		if reused[filepath.Clean(edge.SourceFile)] {
 			result.HTTPCalls = append(result.HTTPCalls, edge)
 		}
 	}
 	for file, records := range previous.FlowFunctions.ByFile() {
-		if result := lookup(file); result != nil {
+		if reused[filepath.Clean(file)] {
 			result.PackedFlow = append(result.PackedFlow, records...)
 		}
 	}
-	return results
+	return result
 }
 
 func cloneStringMap(source map[string]string) map[string]string {
