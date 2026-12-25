@@ -42,6 +42,7 @@ func enrichRouteFactories(packages []*packages.Package, g *graph.Graph) {
 			bySite[key] = append(bySite[key], i)
 		}
 	}
+	relative := relativeSourcePaths(g.Root)
 	for _, pkg := range packages {
 		if pkg.TypesInfo == nil {
 			continue
@@ -53,7 +54,7 @@ func enrichRouteFactories(packages []*packages.Package, g *graph.Graph) {
 					return true
 				}
 				pos := pkg.Fset.Position(call.Pos())
-				rel, err := filepath.Rel(absoluteSourcePath(g.Root, "."), absoluteSourcePath(g.Root, pos.Filename))
+				rel, err := relative(pos.Filename)
 				if err != nil {
 					return true
 				}

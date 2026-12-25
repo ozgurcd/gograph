@@ -29,6 +29,8 @@ type unfollowedCollector struct {
 	// concrete caches the methods found in a non-interface value passed as
 	// any, by type and package.
 	concrete map[string][]string
+	pointers []types.Type // to the concretes
+	sets     map[types.Type]*types.MethodSet
 	calls    []graph.UnfollowedCall
 }
 
@@ -38,6 +40,7 @@ func collectUnfollowedCalls(loaded []*packages.Package, g *graph.Graph, tests bo
 	collector := &unfollowedCollector{
 		symbols: make(map[string]bool, len(g.Symbols)), repository: map[string]bool{},
 		protocols: map[*types.Package][]*types.Interface{}, implementers: map[string][]string{}, concrete: map[string][]string{},
+		sets: map[types.Type]*types.MethodSet{},
 	}
 	for _, symbol := range g.Symbols {
 		collector.symbols[symbol.ID] = true
@@ -416,10 +419,23 @@ func (c *unfollowedCollector) implementersOf(name string, value types.Type, call
 	}
 	found := map[string]bool{}
 	held, _ := value.Underlying().(*types.Interface)
-	for _, concrete := range c.concretes {
-		for _, candidate := range []types.Type{concrete, types.NewPointer(concrete)} {
-			if held != nil && types.Implements(candidate, held) {
-				c.methods(candidate, called, found)
+	if c.pointers == nil {
+		// The pointer's method set also holds the methods of the value.
+		c.pointers = make([]types.Type, len(c.concretes))
+		for i, concrete := range c.concretes {
+			c.pointers[i] = types.NewPointer(concrete)
+		}
+	}
+	for _, candidate := range c.pointers {
+		if held == nil || c.methodSet(candidate).Len() == 0 || !c.named(candidate, held) {
+			continue
+		}
+		for _, wanted := range called {
+			if c.named(candidate, wanted) {
+				if types.Implements(candidate, held) {
+					c.methods(candidate, called, found)
+				}
+				break
 			}
 		}
 	}
@@ -427,16 +443,37 @@ func (c *unfollowedCollector) implementersOf(name string, value types.Type, call
 	return c.implementers[name]
 }
 
+func (c *unfollowedCollector) methodSet(value types.Type) *types.MethodSet {
+	set := c.sets[value]
+	if set == nil {
+		set = types.NewMethodSet(value)
+		c.sets[value] = set
+	}
+	return set
+}
+
+// named reports whether value has methods with the names that wanted asks
+// for. It rules out most types before their signatures are compared.
+func (c *unfollowedCollector) named(value types.Type, wanted *types.Interface) bool {
+	set := c.methodSet(value)
+	if set.Len() < wanted.NumMethods() {
+		return false
+	}
+	for i := range wanted.NumMethods() {
+		if method := wanted.Method(i); set.Lookup(method.Pkg(), method.Name()) == nil {
+			return false
+		}
+	}
+	return true
+}
+
 // methods adds the repository methods with which value satisfies each of the
 // called interfaces.
 func (c *unfollowedCollector) methods(value types.Type, called []*types.Interface, found map[string]bool) {
-	var set *types.MethodSet
+	set := c.methodSet(value)
 	for _, candidate := range called {
-		if !types.Implements(value, candidate) {
+		if !c.named(value, candidate) || !types.Implements(value, candidate) {
 			continue
-		}
-		if set == nil {
-			set = types.NewMethodSet(value)
 		}
 		for i := range candidate.NumMethods() {
 			method := candidate.Method(i)

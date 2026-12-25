@@ -36,6 +36,7 @@ type genericCalls struct {
 	received  *argumentLists // generic types already in receivers
 	pending   []declaredArguments
 	resolved  map[types.Type]map[string]callTargets
+	held      map[types.Type][]types.Type // by interface
 	// complete is false when a package did not load, so that instantiations
 	// may be missing.
 	complete bool
@@ -105,7 +106,7 @@ func newGenericCalls(loaded []*packages.Package, g *graph.Graph, complete bool) 
 		context: types.NewContext(), symbols: make(map[string]bool, len(g.Symbols)), methods: map[string][]string{},
 		genericMethods: map[string]bool{}, parameters: map[*types.TypeParam]typeParameter{}, arguments: map[string]*argumentLists{},
 		open: map[string][]instantiation{}, receivers: map[string][]types.Type{}, received: &argumentLists{},
-		resolved: map[types.Type]map[string]callTargets{}, complete: complete,
+		resolved: map[types.Type]map[string]callTargets{}, held: map[types.Type][]types.Type{}, complete: complete,
 	}
 	for _, symbol := range g.Symbols {
 		calls.symbols[symbol.ID] = true
@@ -359,14 +360,40 @@ func (calls *genericCalls) methodsOf(receiver types.Type, method *types.Func, fo
 			return
 		}
 		entered[receiver] = true
-		for _, candidate := range calls.receivers[method.Name()] {
-			if types.Implements(candidate, held) {
-				calls.lookup(candidate, method, found, entered)
-			}
+		for _, candidate := range calls.holding(receiver, held) {
+			calls.lookup(candidate, method, found, entered)
 		}
 		return
 	}
 	calls.lookup(receiver, method, found, entered)
+}
+
+// holding lists the types that the interface receiver can hold. At least one
+// of its methods has the name of a repository method. The type has them all,
+// so those listed for the rarest name are enough.
+func (calls *genericCalls) holding(receiver types.Type, held *types.Interface) []types.Type {
+	if known, ok := calls.held[receiver]; ok {
+		return known
+	}
+	var candidates []types.Type
+	first := true
+	for index := range held.NumMethods() {
+		name := held.Method(index).Name()
+		if len(calls.methods[name]) == 0 {
+			continue // receivers does not list it
+		}
+		if first || len(calls.receivers[name]) < len(candidates) {
+			candidates, first = calls.receivers[name], false
+		}
+	}
+	var holding []types.Type
+	for _, candidate := range candidates {
+		if types.Implements(candidate, held) {
+			holding = append(holding, candidate)
+		}
+	}
+	calls.held[receiver] = holding
+	return holding
 }
 
 func (calls *genericCalls) lookup(receiver types.Type, method *types.Func, found map[string]bool, entered map[types.Type]bool) {

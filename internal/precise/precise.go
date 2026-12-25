@@ -737,6 +737,24 @@ func validatePackageCoverage(absRoot string, initial []*packages.Package, g *gra
 	return fmt.Errorf("precise package loading omitted %d indexed production file(s): %s", len(missing), message)
 }
 
+// relativeSourcePaths returns a function giving the path of a source file
+// below root. It resolves symbolic links once per file name.
+func relativeSourcePaths(root string) func(string) (string, error) {
+	type result struct {
+		path string
+		err  error
+	}
+	base, known := absoluteSourcePath(root, "."), map[string]result{}
+	return func(name string) (string, error) {
+		found, ok := known[name]
+		if !ok {
+			found.path, found.err = filepath.Rel(base, absoluteSourcePath(root, name))
+			known[name] = found
+		}
+		return found.path, found.err
+	}
+}
+
 func absoluteSourcePath(root, path string) string {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(root, path)
