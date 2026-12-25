@@ -69,7 +69,7 @@ func (o processOptions) apply() (restore func(), err error) {
 	}
 	previousMode := processMode
 	processMode = mode
-	controller, err := memorylimit.Apply(defaultMemoryPolicy())
+	controller, err := memorylimit.Apply(memorylimit.Policy{Mode: mode, Query: true})
 	if err != nil {
 		return restore, err
 	}

@@ -1,9 +1,11 @@
 package search
 
 import (
+	"cmp"
 	"go/types"
 	"math/bits"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -580,8 +582,8 @@ func buildAttributionGraph(g *graph.Graph) attributionGraphData {
 	// Links name their nodes by number until all are known: millions of
 	// concatenated symbol names would outweigh the graph.
 	type linkKey struct {
-		from, to   int32
-		resolution string
+		from, to int32
+		exact    bool
 	}
 	seen := make(map[linkKey]struct{})
 	numbers := make(map[string]int32)
@@ -612,7 +614,7 @@ func buildAttributionGraph(g *graph.Graph) attributionGraphData {
 		if from == "" || to == "" || from == to {
 			return
 		}
-		seen[linkKey{from: number(from), to: number(to), resolution: resolution}] = struct{}{}
+		seen[linkKey{from: number(from), to: number(to), exact: resolution == "exact"}] = struct{}{}
 	}
 	addPackageVariableLinks(g, symbols, testsBySite, add)
 
@@ -663,16 +665,14 @@ func buildAttributionGraph(g *graph.Graph) attributionGraphData {
 	}
 	links := make([]attributionLink, 0, len(seen))
 	for key := range seen {
-		links = append(links, attributionLink{from: names[key.from], to: names[key.to], resolution: key.resolution})
+		resolution := "possible"
+		if key.exact {
+			resolution = "exact"
+		}
+		links = append(links, attributionLink{from: names[key.from], to: names[key.to], resolution: resolution})
 	}
-	sort.Slice(links, func(i, j int) bool {
-		if links[i].from != links[j].from {
-			return links[i].from < links[j].from
-		}
-		if links[i].to != links[j].to {
-			return links[i].to < links[j].to
-		}
-		return links[i].resolution < links[j].resolution
+	slices.SortFunc(links, func(a, b attributionLink) int {
+		return cmp.Or(strings.Compare(a.to, b.to), strings.Compare(a.from, b.from), strings.Compare(a.resolution, b.resolution))
 	})
 	return attributionGraphData{links: links, tests: tests}
 }
@@ -698,7 +698,9 @@ func (snapshot *Snapshot) computeTestReachability() map[string]symbolTestReach {
 		return map[string]symbolTestReach{}
 	}
 	attribution, _ := snapshot.attributionIndex()
-	adjacency := groupLinks(attribution.links, func(link attributionLink) string { return link.from })
+	links := slices.Clone(attribution.links)
+	slices.SortStableFunc(links, func(a, b attributionLink) int { return strings.Compare(a.from, b.from) })
+	adjacency := groupLinks(links, func(link attributionLink) string { return link.from })
 	symbols := make(map[string]graph.SymbolNode, len(g.Symbols))
 	for _, symbol := range g.Symbols {
 		symbols[symbol.ID] = symbol

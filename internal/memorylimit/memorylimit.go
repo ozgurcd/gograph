@@ -34,6 +34,9 @@ type collection struct {
 var (
 	lowCollection      = collection{headroom: 100 << 20, minPercent: 6, maxPercent: 25}
 	standardCollection = collection{headroom: 256 << 20, minPercent: 25, maxPercent: 100}
+	// A query allocates far less than a build, so collecting more often costs
+	// it little.
+	queryCollection = collection{headroom: 96 << 20, minPercent: 15, maxPercent: 100}
 )
 
 const (
@@ -50,6 +53,8 @@ const lowMemoryFloor = 128 << 20
 type Policy struct {
 	Mode     Mode
 	MaxBytes int64
+	// Query says that the run only answers questions about a stored graph.
+	Query bool
 }
 
 // Standard returns the default policy used when no memory flags are supplied.
@@ -214,8 +219,11 @@ func (c *Controller) adjustAfterCollection() {
 
 func (c *Controller) adjust() {
 	limits := standardCollection
-	if c.policy.Mode == ModeLow {
+	switch {
+	case c.policy.Mode == ModeLow:
 		limits = lowCollection
+	case c.policy.Query:
+		limits = queryCollection
 	}
 	usage := []metrics.Sample{
 		{Name: "/gc/heap/live:bytes"}, {Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"},

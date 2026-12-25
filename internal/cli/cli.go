@@ -5555,7 +5555,7 @@ func runComplexity(args []string) int {
 	if len(targets) > 0 {
 		term = targets[0]
 	}
-	g, err := loadQueryGraph()
+	g, err := loadGraphWithout(".", sectionFlowFunctions, sectionFieldUses, sectionTestEdges, sectionVariableUses, sectionCalls)
 	if err != nil {
 		return failCommand("complexity", err.Error())
 	}

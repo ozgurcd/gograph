@@ -1,7 +1,6 @@
 package search
 
 import (
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -93,10 +92,7 @@ func (s *Snapshot) sqlRows() []SQLResult {
 func (s *Snapshot) attributionIndex() (attributionGraphData, map[string][]attributionLink) {
 	s.attributionOnce.Do(func() {
 		s.attribution = buildAttributionGraph(s.g)
-		// Links are in the order of from and resolution already.
-		reverse := slices.Clone(s.attribution.links)
-		slices.SortStableFunc(reverse, func(a, b attributionLink) int { return strings.Compare(a.to, b.to) })
-		s.reverseAttribution = groupLinks(reverse, func(link attributionLink) string { return link.to })
+		s.reverseAttribution = groupLinks(s.attribution.links, func(link attributionLink) string { return link.to })
 	})
 	return s.attribution, s.reverseAttribution
 }
