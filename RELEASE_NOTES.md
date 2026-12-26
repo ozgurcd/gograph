@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v1.7.43 — 2026-12-26
 
 **New: `gograph mcp --tools read-only`**
 
