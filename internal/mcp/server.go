@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os/exec"
 	"path"
@@ -241,13 +242,18 @@ const defaultReportTop = 20
 func serverInstructions(options ServerOptions) string {
 	var b strings.Builder
 	b.WriteString("gograph answers from a static Go call graph of this repository. ")
-	b.WriteString("Before answering, every tool except gograph_capabilities, gograph_stale, gograph_stats, gograph_doc and the session tools checks source freshness and refreshes changed packages in the current analysis mode; precise graphs retry CHA/SSA after edits. ")
+	readOnlyProfile := options.ToolSet == ToolSetReadOnly
+	unrefreshed, changeTools := "gograph_capabilities, gograph_stale, gograph_stats, gograph_doc and the session tools", "impact, context, plan, review, risk, check, changes"
+	if readOnlyProfile {
+		unrefreshed, changeTools = "gograph_capabilities, gograph_stale and gograph_stats", "impact, context, plan, review"
+	}
+	b.WriteString("Before answering, every tool except " + unrefreshed + " checks source freshness and refreshes changed packages in the current analysis mode; precise graphs retry CHA/SSA after edits. ")
 	b.WriteString("Tools are read-only unless their annotations say otherwise. ")
 	if options.ToolSet == ToolSetCore {
 		b.WriteString("This server lists only core tools (--tools core); gograph_call lists, describes and runs every other tool. ")
 	}
-	if options.ToolSet == ToolSetReadOnly {
-		b.WriteString("This server exposes a fixed read-only analysis allowlist, without gograph_call, session telemetry or persistent refresh. This is not an OS sandbox; Go toolchain/cache/network policy still applies. ")
+	if readOnlyProfile {
+		b.WriteString("This server exposes a fixed read-only analysis allowlist (--tools read-only), without sessions or persistent refresh; other gograph tools that a description names are not available here, and intention is accepted and ignored. This is not an OS sandbox; Go toolchain/cache/network policy still applies. ")
 	}
 	if options.PersistRefresh {
 		b.WriteString("This server was started with --persist-refresh: a refresh may replace generated artifacts under .gograph. ")
@@ -256,7 +262,7 @@ func serverInstructions(options ServerOptions) string {
 		b.WriteString("Pass root (your absolute checkout path) when working in a git worktree; a path outside this repository and its worktrees is refused. ")
 	}
 	b.WriteString("Paged lists set next_cursor when truncated; pass it back as cursor. ")
-	b.WriteString("Change selections (impact, context, plan, review, risk, check, changes): ")
+	b.WriteString("Change selections (" + changeTools + "): ")
 	b.WriteString(search.CurrentChangeSelectionContract)
 	b.WriteString(" Results are JSON text; graph state is in _meta.gograph_graph_state, and a stale or degraded graph is also named in the text.")
 	return b.String()
@@ -447,10 +453,14 @@ func NewServer(
 					return mcp.NewToolResultError("read-only tools cannot be combined with persistent refresh"), nil
 				}
 				args, _ := req.Params.Arguments.(map[string]any)
-				for _, key := range []string{"session_id", "intention"} {
-					if _, exists := args[key]; exists {
-						return mcp.NewToolResultError(key + " is not available in the read-only tool set"), nil
-					}
+				if _, exists := args["session_id"]; exists {
+					return mcp.NewToolResultError("session_id is not available in the read-only tool set"), nil
+				}
+				// Clients that always state a rationale stay usable; nothing records it.
+				if _, exists := args["intention"]; exists {
+					args = maps.Clone(args)
+					delete(args, "intention")
+					req.Params.Arguments = args
 				}
 			}
 			if router := selectedOptions.Scopes; router != nil {
@@ -840,8 +850,10 @@ func NewServer(
 			},
 		}
 		if readOnlyProfile {
-			resp["tools"] = ReadOnlyToolNames()
-			delete(resp, "task_index")
+			for _, section := range []string{"task_index", "mutation_resolution", "sql_static_classification", "http_resolution", "path_ranking"} {
+				delete(resp, section) // about tools this set does not have
+			}
+			resp = withoutUnlistedTools(resp).(map[string]any)
 			resp["prerequisite"] = "Source analysis refreshes in memory; session telemetry and persistent refresh are disabled. The fixed allowlist does not sandbox cmd/go or restrict existing repository/worktree scope selection. Consult tools/list for available arguments and graph-state metadata for freshness and precision."
 			resp["transport_contract"] = map[string]any{
 				"project_server_tools": len(readOnlyTools),

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -62,6 +64,38 @@ func readOnlyToolAllowed(name string) bool {
 		}
 	}
 	return false
+}
+
+var toolNamePattern = regexp.MustCompile(`\bgograph_[a-z_]+`)
+
+// withoutUnlistedTools returns value without the texts, at any depth, that name
+// a tool the read-only set does not have.
+func withoutUnlistedTools(value any) any {
+	listed := func(text string) bool {
+		for _, name := range toolNamePattern.FindAllString(text, -1) {
+			if name != "gograph_graph_state" && !readOnlyToolAllowed(name) {
+				return false
+			}
+		}
+		return true
+	}
+	switch value := value.(type) {
+	case string:
+		if !listed(value) {
+			return nil
+		}
+	case []string:
+		return slices.DeleteFunc(slices.Clone(value), func(text string) bool { return !listed(text) })
+	case map[string]any:
+		kept := make(map[string]any, len(value))
+		for key, entry := range value {
+			if entry = withoutUnlistedTools(entry); entry != nil {
+				kept[key] = entry
+			}
+		}
+		return kept
+	}
+	return value
 }
 
 // ValidToolSet reports whether name is a supported --tools value.

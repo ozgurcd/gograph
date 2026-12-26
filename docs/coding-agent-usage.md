@@ -1084,7 +1084,7 @@ To keep tool schemas small in the agent's context, start the server with
 lists, describes and runs every other tool. This is a schema compression
 profile, not an access boundary. For a smaller, fixed read-only analysis
 allowlist, use `gograph mcp --tools read-only`. It excludes the forwarding,
-wiki, boundary creation and session tools, rejects session attribution, and
+wiki, boundary creation and session tools, rejects `session_id`, ignores `intention`, and
 does not expire or append to session logs. It rejects `--persist-refresh`.
 This profile is not an OS sandbox or a per-worktree authorization boundary;
 toolchain/cache/network policy and scope selection are unchanged.

@@ -60,7 +60,8 @@ The marketplace plugin supplies this workflow
 guidance; it does not install the binary or register an MCP server. Register
 `gograph mcp <project-path>` for each project using the client's MCP setup;
 `--tools core` lists a small core plus `gograph_call`, which reaches every
-other tool, to keep tool schemas small.
+other tool, to keep tool schemas small. `--tools read-only` offers 15 analysis
+tools only, without sessions or writes to the repository.
 Packaged and generated registrations keep refresh persistence off by default.
 
 **Memory or time is short?** Every command takes

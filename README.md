@@ -227,7 +227,8 @@ gograph mcp . --tools core                        # list 18 core tools; gograph_
 gograph mcp . --tools read-only                   # fixed 15-tool analysis allowlist, no persistent graph/session writes
 ```
 
-The read-only profile refuses unlisted tools, removes the generic forwarding
+The read-only profile refuses unlisted tools and `session_id`, ignores
+`intention`, removes the generic forwarding
 tool and disables session telemetry, including abandoned-session expiration.
 It cannot be combined with `--persist-refresh`. It is not a filesystem sandbox:
 normal repository/worktree scope selection and Go toolchain/cache/network

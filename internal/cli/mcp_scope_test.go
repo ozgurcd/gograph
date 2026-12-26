@@ -470,11 +470,13 @@ func TestMCPReadOnlyToolSetScopes(t *testing.T) {
 	if got.IsError || !strings.Contains(got.Text, `"name":"read-only"`) {
 		t.Fatalf("capabilities: %+v", got)
 	}
-	for _, key := range []string{"session_id", "intention"} {
-		got := c.call("gograph_query", map[string]any{"root": f.Wt1, "term": "Wt1Only", key: "test"})
-		if !got.IsError || !strings.Contains(got.Text, key) {
-			t.Fatalf("%s must be refused: %+v", key, got)
-		}
+	got = c.call("gograph_query", map[string]any{"root": f.Wt1, "term": "Wt1Only", "session_id": "test"})
+	if !got.IsError || !strings.Contains(got.Text, "session_id") {
+		t.Fatalf("session_id must be refused: %+v", got)
+	}
+	got = c.call("gograph_query", map[string]any{"root": f.Wt1, "term": "Wt1Only", "intention": "test"})
+	if got.IsError || !strings.Contains(got.Text, "Wt1Only") {
+		t.Fatalf("intention must be ignored: %+v", got)
 	}
 	if got := c.query(f.Wt1, "Wt1Only"); got.IsError || !strings.Contains(got.Text, "Wt1Only") {
 		t.Fatalf("read-only query: %+v", got)

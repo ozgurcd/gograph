@@ -1563,7 +1563,7 @@ refreshes, and baselines retain it; capabilities exposes
 `analysis_build_context.exclude_dirs`. This is a startup option, not a per-tool
 argument. Restart the server after changing it.
 ```bash
-gograph mcp [path] [--persist-refresh] [--tags=integration[,tag...]] [--exclude-dirs=dir1,dir2] [--memory-mode=low] [--max-memory=1GiB] [--max-scopes=4] [--scope-idle-ttl=10m] [--tools core|all]
+gograph mcp [path] [--persist-refresh] [--tags=integration[,tag...]] [--exclude-dirs=dir1,dir2] [--memory-mode=low] [--max-memory=1GiB] [--max-scopes=4] [--scope-idle-ttl=10m] [--tools core|all|read-only]
 ```
 `--tools core` lists 17 tools (capabilities, explore, query, source, callers,
 callees, usages, tests, impact, plan, review, context, and every tool that
@@ -1576,6 +1576,15 @@ writes: session create/end/cleanup, boundaries_create, wiki) plus
 routing, freshness, sessions and telemetry as a direct call. A short name
 (`concurrency`) works. `gograph_capabilities` reports the set as `tool_set`.
 The default, `--tools all`, lists every tool.
+
+`--tools read-only` offers 15 analysis tools and nothing else: capabilities,
+explore, query, source, focus, callers, callees, usages, tests, impact, plan,
+review, context, stale and stats. Any other tool is refused, there is no
+`gograph_call`, and nothing is written to the repository: no session records
+and no saved refreshes (`--persist-refresh` is refused). `session_id` is
+refused; `intention` is accepted and ignored. This limits the tools a client can
+call. It is not an operating-system sandbox: the Go toolchain, its caches and
+its network access work as before.
 
 Starts a Model Context Protocol (MCP) server over `stdio`, exposing gograph's
 query, analysis, and workflow capabilities as native tools for integration with

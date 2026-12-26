@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -140,6 +141,36 @@ func TestReadOnlyToolSetDisablesSessionOperations(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(g.Root, ".gograph")); !os.IsNotExist(err) {
 		t.Fatalf("read-only query created repository state: %v", err)
+	}
+}
+
+// A client must not be pointed to a tool that this set refuses.
+func TestReadOnlyToolSetNamesOnlyItsTools(t *testing.T) {
+	g := packageScopeGraph(t)
+	s := mcppkg.NewServer(g, mockRebuild(g), mockBuildGraph(), mockBuildBaseline(), "dev", mcppkg.ServerOptions{ToolSet: mcppkg.ToolSetReadOnly})
+	capabilities, err := s.GetTool("gograph_capabilities").Handler(context.Background(), mcp.CallToolRequest{})
+	if err != nil || capabilities.IsError {
+		t.Fatalf("capabilities: %v %+v", err, capabilities)
+	}
+	initialize, err := json.Marshal(s.HandleMessage(context.Background(), json.RawMessage(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`)))
+	if err != nil || !strings.Contains(string(initialize), "read-only analysis allowlist") {
+		t.Fatalf("initialize: %v %s", err, initialize)
+	}
+	allowed := map[string]bool{"gograph_graph_state": true}
+	for _, name := range mcppkg.ReadOnlyToolNames() {
+		allowed[name] = true
+	}
+	for place, text := range map[string]string{"capabilities": capabilities.Content[0].(mcp.TextContent).Text, "instructions": string(initialize)} {
+		for _, name := range regexp.MustCompile(`\bgograph_[a-z_]+`).FindAllString(text, -1) {
+			if !allowed[name] {
+				t.Errorf("%s name %s, which this set does not have", place, name)
+			}
+		}
+	}
+	for _, section := range []string{`"limitations"`, `"graph_state"`, `"impact_certainty"`, `"read-only"`} {
+		if !strings.Contains(capabilities.Content[0].(mcp.TextContent).Text, section) {
+			t.Errorf("capabilities lost %s", section)
+		}
 	}
 }
 

@@ -4957,16 +4957,19 @@ AGENT INTEGRATION
                              resolution follows the user's Go environment.
   mcp [path] [--persist-refresh] [--tags=<tag[,tag...]>] [--exclude-dirs=<dir1,dir2>] [--memory-mode=low] [--max-memory=<size>] [--tools core|all|read-only]
                              Start a Model Context Protocol server over stdio.
-                             --tools core lists 17 tools plus gograph_call for the rest.
-                             --tools read-only lists fixed analysis tools, no proxy or
-                             session writes; incompatible with --persist-refresh.
-                             Reports source, freshness, completeness and precision in
-                             MCP metadata. Degraded refreshes are explicitly marked;
-                             build-context mismatches fail closed. Requests pin immutable
-                             snapshots. --persist-refresh publishes the latest successful
-                             refresh to .gograph; it is not a multi-branch cache.
-                             Memory and Go build selection remain bound to startup.
-                             See docs/query-contracts.md and docs/coding-agent-usage.md.
+                             --tools core lists 17 tools plus gograph_call for the rest;
+                             --tools read-only has 15 analysis tools, no gograph_call and no
+                             sessions, and refuses --persist-refresh.
+                             Adopts newer precise graphs and reports every served graph as
+                             persisted/in-memory, current/stale, complete/partial, and
+                             ast/precise/fallback. Failed enrichment may serve a marked
+                             in-memory fallback; an ordinary refresh failure the last trusted
+                             stale graph. A graph from another GOWORK or build context is
+                             diagnosed as stale, never silently served.
+                             Requests pin immutable snapshots (docs/query-contracts.md).
+                             --persist-refresh is opt-in and publishes the latest successful
+                             refresh to .gograph; it is not a multi-branch graph cache.
+                             Memory options apply to startup analysis and later refreshes.
   session <action> [word]    Manage telemetry & audit sessions. Actions:
                              - create [unique_word] [-i "<task>"]: Starts an audit session;
                                -i sets the default intention. The word keeps [A-Za-z0-9_].
