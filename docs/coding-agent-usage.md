@@ -1081,7 +1081,14 @@ At startup, the MCP server loads a regular repository-confined persisted graph w
 
 To keep tool schemas small in the agent's context, start the server with
 `gograph mcp --tools core`: it lists 17 core tools plus `gograph_call`, which
-lists, describes and runs every other tool. Refreshes are in-memory by default. Starting the server as
+lists, describes and runs every other tool. This is a schema compression
+profile, not an access boundary. For a smaller, fixed read-only analysis
+allowlist, use `gograph mcp --tools read-only`. It excludes the forwarding,
+wiki, boundary creation and session tools, rejects session attribution, and
+does not expire or append to session logs. It rejects `--persist-refresh`.
+This profile is not an OS sandbox or a per-worktree authorization boundary;
+toolchain/cache/network policy and scope selection are unchanged.
+Refreshes are in-memory by default. Starting the server as
 `gograph mcp [path] --persist-refresh` opts into writing or overwriting
 `.gograph/graph.json` and the nine Markdown reports after each confirmed-fresh
 refresh. The MCP path does not update `.gitignore`, so configure the ignore

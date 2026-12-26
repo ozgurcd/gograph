@@ -1,8 +1,12 @@
 package mcp_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -11,6 +15,7 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 
 	mcppkg "github.com/ozgurcd/gograph/internal/mcp"
+	"github.com/ozgurcd/gograph/internal/session"
 )
 
 func TestCoreToolSetListsCoreToolsAndCallReachesTheRest(t *testing.T) {
@@ -103,4 +108,74 @@ func toolListSize(t *testing.T, tools map[string]*server.ServerTool) int {
 		t.Fatal(err)
 	}
 	return len(data)
+}
+
+func TestReadOnlyToolSetDisablesSessionOperations(t *testing.T) {
+	g := packageScopeGraph(t)
+	s := mcppkg.NewServer(g, mockRebuild(g), mockBuildGraph(), mockBuildBaseline(), "dev", mcppkg.ServerOptions{ToolSet: mcppkg.ToolSetReadOnly})
+	if len(s.ListTools()) != len(mcppkg.ReadOnlyToolNames()) {
+		t.Fatal("wrong read-only tool count")
+	}
+	for _, name := range mcppkg.ReadOnlyToolNames() {
+		tool := s.GetTool(name)
+		if tool == nil || !*tool.Tool.Annotations.ReadOnlyHint || *tool.Tool.Annotations.DestructiveHint {
+			t.Fatalf("%s not read-only", name)
+		}
+	}
+	for _, name := range []string{"gograph_call", "gograph_session_create", "gograph_wiki", "gograph_boundaries_create"} {
+		if s.GetTool(name) != nil {
+			t.Fatalf("unexpected %s", name)
+		}
+	}
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{"term": "Run"}
+	result, err := s.GetTool("gograph_query").Handler(context.Background(), req)
+	if err != nil || result.IsError {
+		t.Fatalf("query failed: %v %+v", err, result)
+	}
+	req.Params.Arguments = map[string]any{"term": "Run", "session_id": "test"}
+	result, err = s.GetTool("gograph_query").Handler(context.Background(), req)
+	if err != nil || !result.IsError {
+		t.Fatalf("session_id must be refused: %v %+v", err, result)
+	}
+	if _, err := os.Stat(filepath.Join(g.Root, ".gograph")); !os.IsNotExist(err) {
+		t.Fatalf("read-only query created repository state: %v", err)
+	}
+}
+
+func TestReadOnlyToolSetPreservesAbandonedSessions(t *testing.T) {
+	g := packageScopeGraph(t)
+	// Establish a CLI session that the normal server's expiration sweep
+	// would end; a read-only server must not touch the files.
+	t.Setenv(session.IdleLimitEnv, "1s")
+	id, err := session.StartCallerSessionOwnedAt(g.Root, "idle", "", session.OwnerCLI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(g.Root, ".gograph", "sessions")
+	log := filepath.Join(dir, "session_"+id+".jsonl")
+	active := filepath.Join(dir, "session_"+id+".active")
+	old := []byte(fmt.Sprintf(`{"type":"session_start","session_id":"%s","created_at":"2000-01-01T00:00:00Z"}`+"\n", id))
+	if err := os.WriteFile(log, old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := mcppkg.NewServer(g, mockRebuild(g), mockBuildGraph(), mockBuildBaseline(), "dev", mcppkg.ServerOptions{ToolSet: mcppkg.ToolSetReadOnly})
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{"term": "Run"}
+	result, err := s.GetTool("gograph_query").Handler(context.Background(), req)
+	if err != nil || result.IsError {
+		t.Fatalf("read-only query: %+v %v", result, err)
+	}
+	after, err := os.ReadFile(log)
+	if err != nil || !bytes.Equal(old, after) {
+		t.Fatalf("session log changed: %q, err=%v", after, err)
+	}
+	if _, err := os.Stat(active); err != nil {
+		t.Fatalf("active marker removed: %v", err)
+	}
+	// Show the fixture really is abandoned, rather than merely active.
+	expired, err := session.ExpireAbandonedSessionsAt(g.Root, "")
+	if err != nil || len(expired) != 1 || expired[0].ID != id {
+		t.Fatalf("session not demonstrably abandoned: %+v %v", expired, err)
+	}
 }

@@ -198,7 +198,8 @@ type ServerOptions struct {
 	// only supplies the root and tool schemas; it is never queried.
 	Scopes *ScopeRouter
 	// ToolSet is "all" (default, every tool listed) or "core": Serve lists the
-	// core tools plus gograph_call, which reaches every other tool.
+	// core tools plus gograph_call, which reaches every other tool; "read-only"
+	// lists only a fixed non-mutating analysis set without session telemetry.
 	ToolSet string
 }
 
@@ -244,6 +245,9 @@ func serverInstructions(options ServerOptions) string {
 	b.WriteString("Tools are read-only unless their annotations say otherwise. ")
 	if options.ToolSet == ToolSetCore {
 		b.WriteString("This server lists only core tools (--tools core); gograph_call lists, describes and runs every other tool. ")
+	}
+	if options.ToolSet == ToolSetReadOnly {
+		b.WriteString("This server exposes a fixed read-only analysis allowlist, without gograph_call, session telemetry or persistent refresh. This is not an OS sandbox; Go toolchain/cache/network policy still applies. ")
 	}
 	if options.PersistRefresh {
 		b.WriteString("This server was started with --persist-refresh: a refresh may replace generated artifacts under .gograph. ")
@@ -336,6 +340,7 @@ func NewServer(
 	options ...ServerOptions,
 ) *server.MCPServer {
 	selectedOptions := resolveServerOptions(options)
+	readOnlyProfile := selectedOptions.ToolSet == ToolSetReadOnly
 	graphState := selectedOptions.GraphState
 	if graphState == nil {
 		initialState := graphstate.New(g, graphstate.SourceInMemory, graphstate.FreshnessCurrent, graphstate.Refresh{
@@ -388,13 +393,18 @@ func NewServer(
 	var telemetryMu sync.Mutex
 
 	addTool := func(tool mcp.Tool, handler func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error)) {
+		if readOnlyProfile && !readOnlyToolAllowed(tool.Name) {
+			return
+		}
 		if tool.InputSchema.Properties == nil {
 			tool.InputSchema.Properties = make(map[string]any)
 		}
-		if tool.Name != "gograph_session_audit" {
+		if !readOnlyProfile && tool.Name != "gograph_session_audit" {
 			tool.InputSchema.Properties["session_id"] = map[string]any{"type": "string", "description": "Session from session_create; omit for none."}
 		}
-		tool.InputSchema.Properties["intention"] = map[string]any{"type": "string", "description": "Rationale; required with an active session."}
+		if !readOnlyProfile {
+			tool.InputSchema.Properties["intention"] = map[string]any{"type": "string", "description": "Rationale; required with an active session."}
+		}
 		if selectedOptions.Scopes != nil {
 			tool.InputSchema.Properties["root"] = map[string]any{"type": "string", "description": "Absolute path of your checkout or worktree (alias cwd)."}
 		}
@@ -408,6 +418,10 @@ func NewServer(
 		behavior, ok := toolBehaviors[tool.Name]
 		if !ok {
 			behavior = toolBehavior{readOnly: true, idempotent: true}
+		}
+		// If a currently allowed tool ever becomes mutating, fail closed.
+		if readOnlyProfile && !behavior.readOnly {
+			return
 		}
 		readOnly := behavior.readOnly
 		destructive := behavior.destructive
@@ -428,6 +442,17 @@ func NewServer(
 		// Omit arguments/results from telemetry; preserve the owner's rationale.
 		toolName := tool.Name
 		instrumentedHandler := func(ctx context.Context, req mcp.CallToolRequest) (result *mcp.CallToolResult, err error) {
+			if readOnlyProfile {
+				if selectedOptions.PersistRefresh {
+					return mcp.NewToolResultError("read-only tools cannot be combined with persistent refresh"), nil
+				}
+				args, _ := req.Params.Arguments.(map[string]any)
+				for _, key := range []string{"session_id", "intention"} {
+					if _, exists := args[key]; exists {
+						return mcp.NewToolResultError(key + " is not available in the read-only tool set"), nil
+					}
+				}
+			}
 			if router := selectedOptions.Scopes; router != nil {
 				routed, local, routeErr := router.route(ctx, s, toolName, req)
 				if !local {
@@ -444,25 +469,27 @@ func NewServer(
 					}
 				}
 			}
-			// End other callers' abandoned sessions first, as the CLI does,
-			// so a forgotten session cannot refuse or absorb this call.
-			_, _ = session.ExpireAbandonedSessionsAt(serverRoot, callerID)
-			if !sessionTools[toolName] {
-				if !readOnly {
-					if err := session.GuardCallerMutationAt(serverRoot, callerID); err != nil {
+			if !readOnlyProfile {
+				// End other callers' abandoned sessions first, as the CLI does,
+				// so a forgotten session cannot refuse or absorb this call.
+				_, _ = session.ExpireAbandonedSessionsAt(serverRoot, callerID)
+				if !sessionTools[toolName] {
+					if !readOnly {
+						if err := session.GuardCallerMutationAt(serverRoot, callerID); err != nil {
+							return mcp.NewToolResultError(err.Error()), nil
+						}
+					}
+					activeID, err := session.ActiveCallerSessionAt(serverRoot, callerID)
+					if err != nil {
 						return mcp.NewToolResultError(err.Error()), nil
 					}
-				}
-				activeID, err := session.ActiveCallerSessionAt(serverRoot, callerID)
-				if err != nil {
-					return mcp.NewToolResultError(err.Error()), nil
-				}
-				if activeID != "" && intention == "" {
-					// A session created with an intention gives every call its default.
-					intention = session.SessionIntentionAt(serverRoot, activeID)
-				}
-				if activeID != "" && intention == "" && toolName != "gograph_capabilities" && toolName != "gograph_stats" && toolName != "gograph_stale" && toolName != "gograph_wiki" && toolName != "gograph_doc" {
-					return mcp.NewToolResultError(fmt.Sprintf("Active session %q requires an intention; supply intention with your technical rationale", activeID)), nil
+					if activeID != "" && intention == "" {
+						// A session created with an intention gives every call its default.
+						intention = session.SessionIntentionAt(serverRoot, activeID)
+					}
+					if activeID != "" && intention == "" && toolName != "gograph_capabilities" && toolName != "gograph_stats" && toolName != "gograph_stale" && toolName != "gograph_wiki" && toolName != "gograph_doc" {
+						return mcp.NewToolResultError(fmt.Sprintf("Active session %q requires an intention; supply intention with your technical rationale", activeID)), nil
+					}
 				}
 			}
 			if args, ok := req.Params.Arguments.(map[string]any); ok {
@@ -502,14 +529,14 @@ func NewServer(
 			// An unselected plan/review is credited by the sessions active now,
 			// not by those active when the call ends.
 			var decided *session.UnselectedStart
-			if callerID == "" && (toolName == "gograph_plan" || toolName == "gograph_review") {
+			if !readOnlyProfile && callerID == "" && (toolName == "gograph_plan" || toolName == "gograph_review") {
 				d, derr := session.UnselectedStartAt(serverRoot)
 				if derr != nil {
 					d = session.UnselectedStart{}
 				}
 				decided = &d
 			}
-			if !sessionTools[toolName] {
+			if !readOnlyProfile && !sessionTools[toolName] {
 				defer func() {
 					status := "success"
 					if err != nil || ctx.Err() != nil || (result != nil && result.IsError) {
@@ -811,6 +838,25 @@ func NewServer(
 				"Test-call attribution is independent from production precision. AST graphs use selector-name heuristics; precise builds bind direct calls and single-assignment non-escaping concrete interface locals exactly while retaining open interface candidates as possible. typed_partial means some tests stayed heuristic. Transitive tests/untested propagate uncertainty, and static attribution never proves runtime coverage.",
 				"Constant Gin/Echo/Fiber Group prefixes and Chi Route closure prefixes are composed statically, including nested groups. Variadic Gin/Fiber registrations use the final argument as the terminal handler; Echo retains its path, handler, middleware ordering. Dynamically computed prefixes remain unresolved; search those routes by their known suffix or handler symbol.",
 			},
+		}
+		if readOnlyProfile {
+			resp["tools"] = ReadOnlyToolNames()
+			delete(resp, "task_index")
+			resp["prerequisite"] = "Source analysis refreshes in memory; session telemetry and persistent refresh are disabled. The fixed allowlist does not sandbox cmd/go or restrict existing repository/worktree scope selection. Consult tools/list for available arguments and graph-state metadata for freshness and precision."
+			resp["transport_contract"] = map[string]any{
+				"project_server_tools": len(readOnlyTools),
+				"session_tools":        []string{},
+				"note":                 "Only listed analysis tools are callable; no forwarding tool.",
+			}
+			resp["recommended_workflows"] = map[string][]string{
+				"initial_explore": {"gograph_explore with compact=true", "gograph_focus"},
+				"before_edit":     {"gograph_context", "gograph_plan"},
+				"after_edit":      {"gograph_review", "gograph_tests"},
+			}
+			resp["mermaid"] = map[string]any{
+				"parameter": "set mermaid=true to return Markdown-fenced Mermaid instead of structured JSON",
+				"tools":     []string{"gograph_callers", "gograph_callees", "gograph_impact"},
+			}
 		}
 		data, err := json.Marshal(resp)
 		if err != nil {

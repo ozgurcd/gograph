@@ -13,8 +13,9 @@ import (
 
 // Tool sets for `gograph mcp --tools`.
 const (
-	ToolSetAll  = "all"
-	ToolSetCore = "core"
+	ToolSetAll      = "all"
+	ToolSetCore     = "core"
+	ToolSetReadOnly = "read-only"
 )
 
 // callToolName is the core-set tool that reaches every unlisted tool.
@@ -43,9 +44,29 @@ var coreTools = []string{
 	"gograph_wiki",
 }
 
+// readOnlyTools is deliberately explicit: new tools must be reviewed before
+// entering this profile. Unlike core it has no forwarding tool or sessions.
+var readOnlyTools = []string{
+	"gograph_capabilities", "gograph_explore", "gograph_query", "gograph_source",
+	"gograph_focus", "gograph_callers", "gograph_callees", "gograph_usages",
+	"gograph_tests", "gograph_impact", "gograph_plan", "gograph_review",
+	"gograph_context", "gograph_stale", "gograph_stats",
+}
+
+func ReadOnlyToolNames() []string { return append([]string(nil), readOnlyTools...) }
+
+func readOnlyToolAllowed(name string) bool {
+	for _, allowed := range readOnlyTools {
+		if name == allowed {
+			return true
+		}
+	}
+	return false
+}
+
 // ValidToolSet reports whether name is a supported --tools value.
 func ValidToolSet(name string) bool {
-	return name == ToolSetAll || name == ToolSetCore
+	return name == ToolSetAll || name == ToolSetCore || name == ToolSetReadOnly
 }
 
 // CoreToolNames returns the tools the core set lists, with gograph_call.
@@ -144,6 +165,10 @@ func ApplyCoreToolSet(s *server.MCPServer) {
 
 // toolSetCapabilities describes the listing for gograph_capabilities.
 func toolSetCapabilities(toolSet string) map[string]any {
+	if toolSet == ToolSetReadOnly {
+		return map[string]any{"name": ToolSetReadOnly, "listed": ReadOnlyToolNames(),
+			"note": "fixed analysis allowlist; no forwarding tool, session telemetry or persistent refresh"}
+	}
 	if toolSet != ToolSetCore {
 		return map[string]any{"name": ToolSetAll, "note": "every tool is listed; gograph mcp --tools core lists a small core plus gograph_call"}
 	}

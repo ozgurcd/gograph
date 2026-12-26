@@ -416,3 +416,75 @@ func TestMCPScopeFlags(t *testing.T) {
 		t.Fatalf("got %+v, %v", options, err)
 	}
 }
+
+// The actual stdio server must refuse unlisted tools and session attribution,
+// including when a listed tool routes through another checkout's server.
+func TestMCPReadOnlyToolSetScopes(t *testing.T) {
+	f := newScopeFixture(t)
+	c := startScopeServer(t, f.Main, nil, "--tools", "read-only")
+	listing := c.request("tools/list", map[string]any{})
+	var tools struct {
+		Tools []struct {
+			Name        string
+			InputSchema struct{ Properties map[string]any }
+			Annotations struct {
+				ReadOnlyHint    bool
+				DestructiveHint bool
+			}
+		}
+	}
+	if err := json.Unmarshal(listing.Result, &tools); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{}
+	for _, name := range []string{"capabilities", "explore", "query", "source", "focus", "callers", "callees", "usages", "tests", "impact", "plan", "review", "context", "stale", "stats"} {
+		want["gograph_"+name] = true
+	}
+	if len(tools.Tools) != len(want) {
+		t.Fatalf("listed %d tools, want %d", len(tools.Tools), len(want))
+	}
+	for _, tool := range tools.Tools {
+		if !want[tool.Name] || !tool.Annotations.ReadOnlyHint || tool.Annotations.DestructiveHint {
+			t.Fatalf("unexpected tool: %+v", tool)
+		}
+		delete(want, tool.Name)
+		for _, key := range []string{"session_id", "intention"} {
+			if _, ok := tool.InputSchema.Properties[key]; ok {
+				t.Fatalf("%s advertises %s", tool.Name, key)
+			}
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing tools: %v", want)
+	}
+	for _, name := range []string{"gograph_call", "gograph_wiki", "gograph_boundaries_create", "gograph_session_create", "gograph_session_end", "gograph_session_cleanup", "gograph_session_audit"} {
+		reply := c.request("tools/call", map[string]any{"name": name, "arguments": map[string]any{"root": f.Wt1}})
+		if len(reply.Error) == 0 {
+			var result struct{ IsError bool }
+			if err := json.Unmarshal(reply.Result, &result); err != nil || !result.IsError {
+				t.Fatalf("%s must be refused: %+v", name, reply)
+			}
+		}
+	}
+	got := c.call("gograph_capabilities", map[string]any{})
+	if got.IsError || !strings.Contains(got.Text, `"name":"read-only"`) {
+		t.Fatalf("capabilities: %+v", got)
+	}
+	for _, key := range []string{"session_id", "intention"} {
+		got := c.call("gograph_query", map[string]any{"root": f.Wt1, "term": "Wt1Only", key: "test"})
+		if !got.IsError || !strings.Contains(got.Text, key) {
+			t.Fatalf("%s must be refused: %+v", key, got)
+		}
+	}
+	if got := c.query(f.Wt1, "Wt1Only"); got.IsError || !strings.Contains(got.Text, "Wt1Only") {
+		t.Fatalf("read-only query: %+v", got)
+	}
+	if got := c.query(f.Wt2, "Wt2Only"); got.IsError || !strings.Contains(got.Text, "Wt2Only") {
+		t.Fatalf("read-only query: %+v", got)
+	}
+	for _, root := range []string{f.Main, f.Wt1, f.Wt2} {
+		if _, err := os.Stat(filepath.Join(root, ".gograph")); !os.IsNotExist(err) {
+			t.Fatalf("read-only profile created .gograph in %s (err=%v)", root, err)
+		}
+	}
+}
