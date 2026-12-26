@@ -1057,7 +1057,7 @@ gate                 : CI/CD enforcement against regular, non-linked project-roo
                        .gograph.yml; delta gates use the previous persisted graph
 gate init            : exclusively create a regular .gograph.yml; refuses links/overwrite
 snapshot <subcmd>    : confined architectural metric snapshots (save, diff, list, drop)
-mcp [path] [--persist-refresh] [--tags=integration] [--memory-mode=low] [--max-memory=1GiB] [--tools core]
+mcp [path] [--persist-refresh] [--tags=integration] [--memory-mode=low] [--max-memory=1GiB] [--tools core|all|read-only]
                      : start MCP server over stdio; refreshes stay in memory by default;
                        opt-in publishes one latest graph/report set without editing .gitignore;
                        a different startup Go context makes the artifact stale, not silently trusted
@@ -3512,7 +3512,7 @@ type mcpOptions struct {
 	Memory         memorylimit.Policy
 	MaxScopes      int           // 0 selects mcp.DefaultMaxScopes
 	ScopeIdleTTL   time.Duration // 0 selects mcp.DefaultScopeIdleTTL
-	Tools          string        // --tools: mcp.ToolSetAll (default) or mcp.ToolSetCore
+	Tools          string        // --tools: mcp.ToolSetAll, mcp.ToolSetCore or mcp.ToolSetReadOnly
 }
 
 // parseMCPScopeOption reads --max-scopes and --scope-idle-ttl.
@@ -3571,13 +3571,13 @@ func parseMCPArgs(args []string) (mcpOptions, error) {
 				value := strings.TrimPrefix(argument, "--tools=")
 				if argument == "--tools" {
 					if index+1 >= len(args) {
-						return mcpOptions{}, fmt.Errorf("--tools requires core or all")
+						return mcpOptions{}, fmt.Errorf("--tools requires core, all or read-only")
 					}
 					index++
 					value = args[index]
 				}
 				if !mcp.ValidToolSet(value) {
-					return mcpOptions{}, fmt.Errorf("invalid --tools value %q: use core or all", value)
+					return mcpOptions{}, fmt.Errorf("invalid --tools value %q: use core, all or read-only", value)
 				}
 				options.Tools = value
 				continue
@@ -3623,6 +3623,9 @@ func parseMCPArgs(args []string) (mcpOptions, error) {
 		}
 		options.Root = argument
 		rootSet = true
+	}
+	if options.Tools == mcp.ToolSetReadOnly && options.PersistRefresh {
+		return mcpOptions{}, fmt.Errorf("--tools read-only is incompatible with --persist-refresh")
 	}
 	if err := options.Memory.Validate(); err != nil {
 		return mcpOptions{}, err
@@ -3804,6 +3807,10 @@ func newMCPScopeHandlers(options mcpOptions, controller *memorylimit.Controller)
 	}
 
 	rebuild := func() (*graph.Graph, error) { return refreshContext(context.Background()) }
+	scopeToolSet := mcp.ToolSetAll
+	if options.Tools == mcp.ToolSetReadOnly {
+		scopeToolSet = mcp.ToolSetReadOnly
+	}
 	return mcp.NewHandlers(g, rebuild, buildAST, buildBaseline, Version, mcp.ServerOptions{
 		PersistRefresh:          options.PersistRefresh,
 		MemoryMode:              string(options.Memory.Mode),
@@ -3814,6 +3821,7 @@ func newMCPScopeHandlers(options mcpOptions, controller *memorylimit.Controller)
 		EffectiveBuildTags:      buildConfig.BuildContext().BuildTags,
 		GraphState:              graphState,
 		RefreshContext:          refreshContext,
+		ToolSet:                 scopeToolSet,
 	}), nil
 }
 
@@ -4947,26 +4955,21 @@ AGENT INTEGRATION
                              validates regular Go tool metadata and workspace members confined
                              beneath the workspace; dependency
                              resolution follows the user's Go environment.
-  mcp [path] [--persist-refresh] [--tags=<tag[,tag...]>] [--exclude-dirs=<dir1,dir2>] [--memory-mode=low] [--max-memory=<size>] [--tools core|all]
+  mcp [path] [--persist-refresh] [--tags=<tag[,tag...]>] [--exclude-dirs=<dir1,dir2>] [--memory-mode=low] [--max-memory=<size>] [--tools core|all|read-only]
                              Start a Model Context Protocol server over stdio.
-                             --tools core lists 17 tools plus gograph_call, which lists,
-                             describes and runs the rest (about a third of the schema).
-                             Exposes graph queries as native tools for AI clients;
-                             adopts newer precise graphs and reports every served graph as
+                             --tools core lists 17 tools plus gograph_call for the rest;
+                             --tools read-only has 15 analysis tools, no gograph_call and no
+                             sessions, and refuses --persist-refresh.
+                             Adopts newer precise graphs and reports every served graph as
                              persisted/in-memory, current/stale, complete/partial, and
-                             ast/precise/fallback in MCP metadata and structured content.
-                             Failed enrichment may serve a marked in-memory fallback; an
-                             ordinary refresh failure may serve the last trusted stale graph.
-                             Build-context mismatches still fail closed.
-                             Requests pin immutable graph snapshots; only refresh is serialized
-                             (details: docs/query-contracts.md).
+                             ast/precise/fallback. Failed enrichment may serve a marked
+                             in-memory fallback; an ordinary refresh failure the last trusted
+                             stale graph. A graph from another GOWORK or build context is
+                             diagnosed as stale, never silently served.
+                             Requests pin immutable snapshots (docs/query-contracts.md).
                              --persist-refresh is opt-in and publishes the latest successful
                              refresh to .gograph; it is not a multi-branch graph cache.
-                             Memory options apply the same low-memory policy to startup
-                             analysis and later MCP refreshes; capabilities reports it.
-                             Refresh remains bound to the startup Go environment;
-                             a graph built under a different GOWORK/build context is
-                             diagnosed as stale instead of silently served.
+                             Memory options apply to startup analysis and later refreshes.
   session <action> [word]    Manage telemetry & audit sessions. Actions:
                              - create [unique_word] [-i "<task>"]: Starts an audit session;
                                -i sets the default intention. The word keeps [A-Za-z0-9_].

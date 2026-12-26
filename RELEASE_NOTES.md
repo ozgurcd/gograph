@@ -1,5 +1,14 @@
 # Release Notes
 
+## v1.7.43 — 2026-12-26
+
+**New: `gograph mcp --tools read-only`**
+
+- Lists 15 analysis tools and nothing else, for clients that must not change the repository: no `gograph_call`, wiki, boundary or session tools, no session records and no saved refreshes. Any other tool is refused, and so is `--persist-refresh`. Linked worktrees follow the same limits.
+- `session_id` is refused in this mode. `intention` is accepted and ignored.
+- It limits which tools a client can call. It is not an operating-system sandbox: the Go toolchain, its caches and its network access work as before.
+- `--tools all` (the default) and `--tools core` have not changed. Contributed by @mcpdev80.
+
 ## v1.7.42 — 2026-12-25
 
 **NEW OPTION, FOR EVERY COMMAND: `--optimize speed|balanced|memory`**

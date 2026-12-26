@@ -3,7 +3,7 @@
   "name": "io.github.ozgurcd/gograph",
   "title": "gograph",
   "description": "Local Go repository call graphs and structural analysis for coding agents over stdio.",
-  "version": "1.7.42",
+  "version": "1.7.43",
   "websiteUrl": "https://gograph.identuum.ai",
   "repository": {
     "url": "https://github.com/ozgurcd/gograph",
@@ -13,36 +13,36 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/ozgurcd/gograph/releases/download/v1.7.42/gograph_1.7.42_darwin_amd64.mcpb",
-      "version": "1.7.42",
-      "fileSha256": "b984bac3fb6da9474795010bdd3b661de150959c73e4fc948c30e8a538e092fd",
+      "identifier": "https://github.com/ozgurcd/gograph/releases/download/v1.7.43/gograph_1.7.43_darwin_amd64.mcpb",
+      "version": "1.7.43",
+      "fileSha256": "63130c76e68599effd213280196a5713f98b347edd4d5ab126ca88f8461c91bc",
       "transport": {
         "type": "stdio"
       }
     },
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/ozgurcd/gograph/releases/download/v1.7.42/gograph_1.7.42_darwin_arm64.mcpb",
-      "version": "1.7.42",
-      "fileSha256": "d09b7a22226b21ec535a4f0f5db2cbe16e7a36b7bbe25a0a52a6ea6bbfe3bbed",
+      "identifier": "https://github.com/ozgurcd/gograph/releases/download/v1.7.43/gograph_1.7.43_darwin_arm64.mcpb",
+      "version": "1.7.43",
+      "fileSha256": "33e6ca02b97017ed375412df39614d494dc0ee84398346503ee204cbc31d1b71",
       "transport": {
         "type": "stdio"
       }
     },
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/ozgurcd/gograph/releases/download/v1.7.42/gograph_1.7.42_linux_amd64.mcpb",
-      "version": "1.7.42",
-      "fileSha256": "6c4d5ff2d37a9867c1480bfe9c8990aa2054d793616c398b4d3a628dc57b5c49",
+      "identifier": "https://github.com/ozgurcd/gograph/releases/download/v1.7.43/gograph_1.7.43_linux_amd64.mcpb",
+      "version": "1.7.43",
+      "fileSha256": "18487cd8c650cfe46ab8faf7d2e3883f587d265abec76679983bb91aa85768b2",
       "transport": {
         "type": "stdio"
       }
     },
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/ozgurcd/gograph/releases/download/v1.7.42/gograph_1.7.42_linux_arm64.mcpb",
-      "version": "1.7.42",
-      "fileSha256": "075eaa6ff6915a810db24ce4f8fb992953df181f6f0af6d9edd5edd0dd3d64b1",
+      "identifier": "https://github.com/ozgurcd/gograph/releases/download/v1.7.43/gograph_1.7.43_linux_arm64.mcpb",
+      "version": "1.7.43",
+      "fileSha256": "879efd05f4d014956c6113c570dc666c9edca9d41b92e467324368695c97fed5",
       "transport": {
         "type": "stdio"
       }

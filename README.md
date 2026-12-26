@@ -224,7 +224,15 @@ gograph mcp . --persist-refresh                   # opt in to publishing refresh
 gograph mcp . --tags=integration                  # retain build tags on every refresh
 gograph mcp . --memory-mode=low --max-memory=1GiB # low-memory refresh policy
 gograph mcp . --tools core                        # list 18 core tools; gograph_call reaches the other 52
+gograph mcp . --tools read-only                   # fixed 15-tool analysis allowlist, no persistent graph/session writes
 ```
+
+The read-only profile refuses unlisted tools and `session_id`, ignores
+`intention`, removes the generic forwarding
+tool and disables session telemetry, including abandoned-session expiration.
+It cannot be combined with `--persist-refresh`. It is not a filesystem sandbox:
+normal repository/worktree scope selection and Go toolchain/cache/network
+policy still apply.
 
 - **Claude Desktop & Claude Code:** Run `gograph add-claude-plugin` to register Claude Desktop MCP, install shared rules, and register the `PreToolUse` hook `gograph hook --agent claude` (`gograph hook --agent codex|opencode|agy` serves the other agents; `gograph hook --help` prints each registration). For Claude Code MCP, run `claude mcp add gograph -- gograph mcp .`, or install via the plugin marketplace (`/plugin marketplace add ozgurcd/gograph` then `/plugin install gograph@gograph`).
 - **Official MCP Registry (preview):** MCPB-capable clients can discover `io.github.ozgurcd/gograph` in the [official MCP Registry](https://registry.modelcontextprotocol.io). See [docs/mcp-registry.md](docs/mcp-registry.md) for platform asset selection and limitations.

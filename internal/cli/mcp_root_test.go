@@ -20,7 +20,13 @@ func TestMCPToolsOption(t *testing.T) {
 			t.Errorf("%q: tools=%q err=%v, want %q", args, options.Tools, err, want)
 		}
 	}
-	for _, argv := range [][]string{{"--tools"}, {"--tools", "some"}, {"--tools=none"}} {
+	for _, argv := range [][]string{{"--tools=read-only"}, {"--tools", "read-only"}, {"--persist-refresh=false", "--tools=read-only"}} {
+		options, err := parseMCPArgs(argv)
+		if err != nil || options.Tools != "read-only" {
+			t.Errorf("%v: tools=%q err=%v, want read-only", argv, options.Tools, err)
+		}
+	}
+	for _, argv := range [][]string{{"--tools"}, {"--tools", "some"}, {"--tools=none"}, {"--tools=read-only", "--persist-refresh"}, {"--persist-refresh", "--tools", "read-only"}} {
 		if _, err := parseMCPArgs(argv); err == nil {
 			t.Errorf("%v must be refused", argv)
 		}

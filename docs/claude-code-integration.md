@@ -223,6 +223,8 @@ To keep the tool listing small, register `gograph mcp . --tools core`: the
 server lists 18 core tools plus `gograph_call`, which lists, describes and runs
 the other tools (about a third of the default `tools/list` payload). Calls
 through `gograph_call` use the tools' own handlers, so results are the same.
+`--tools read-only` offers 15 analysis tools only, without sessions or writes to
+the repository.
 
 **How it works:**
 - Claude Code records the MCP server entry in your home configuration (`~/.claude.json`) and scopes it to the current project directory.
