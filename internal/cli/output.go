@@ -1,7 +1,11 @@
 package cli
 
 import (
+	"bufio"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -100,12 +104,12 @@ func PrintJSON(env Envelope) int {
 	if autoRefresh.note != "" {
 		env.Warning = strings.TrimSpace(autoRefresh.note + " " + env.Warning)
 	}
-	data, err := json.MarshalIndent(env, "", "  ")
-	if err != nil {
+	// Written while it is encoded: an answer can be larger than the index.
+	output := bufio.NewWriterSize(os.Stdout, 1<<16)
+	if err := errors.Join(jsonv2.MarshalWrite(output, env, json.DefaultOptionsV1(), jsontext.WithIndent("  ")), output.WriteByte('\n'), output.Flush()); err != nil {
 		fmt.Fprintf(os.Stderr, "json marshal error: %v\n", err)
 		return 1
 	}
-	fmt.Println(string(data))
 	if env.Status == "error" {
 		return 1
 	}
@@ -155,7 +159,7 @@ func loadPreviousGraph(root string) (*graph.Graph, error) {
 	if _, recorded := loadGraphMetaSections(root); recorded != nil && len(recorded.Sections) > 0 {
 		if g := decodeRecordedSections(root, recorded, func(name string) bool {
 			return name != sectionFieldUses && name != sectionVariableUses
-		}); g != nil {
+		}, nil); g != nil {
 			g.ShareStrings() // the new graph takes over the records of unchanged files
 			return g, nil
 		}
