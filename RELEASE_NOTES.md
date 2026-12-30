@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v1.7.45 — 2026-12-30
 
 **The index takes a quarter of the space**
 
