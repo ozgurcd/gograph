@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v1.7.44 — 2026-12-30
 
 **`flow` needs a tenth of the memory**
 
