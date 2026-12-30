@@ -31,11 +31,11 @@ func unpacked(t *testing.T, records FlowRecords, keep func(string) bool) []FlowF
 	return functions
 }
 
-// The text of a graph must stay the same as when the records were a plain
-// slice sorted by ID and file: the store and older versions read it.
-func TestFlowRecordsKeepTheGraphText(t *testing.T) {
+// Earlier versions wrote the functions as a list of objects. Both forms must
+// decode to the same functions, and the text must not depend on their order.
+func TestFlowRecordsDecodeFromBothForms(t *testing.T) {
 	plain := flowFixture()
-	want, err := json.Marshal(struct {
+	old, err := json.Marshal(struct {
 		FlowFunctions []FlowFunction `json:"flow_functions,omitempty"`
 	}{plain})
 	if err != nil {
@@ -44,24 +44,32 @@ func TestFlowRecordsKeepTheGraphText(t *testing.T) {
 	type held struct {
 		FlowFunctions FlowRecords `json:"flow_functions,omitempty"`
 	}
-	mixed := slices.Clone(plain)
-	slices.Reverse(mixed)
-	got, err := json.Marshal(held{PackFlow(mixed)})
+	encoded, err := json.Marshal(held{PackFlow(plain)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(got, want) {
-		t.Fatalf("encoded\n%s\nwant\n%s", got, want)
+	blocks := PackFlow(plain)
+	slices.Reverse(blocks)
+	if reversed, err := json.Marshal(held{blocks}); err != nil || !bytes.Equal(reversed, encoded) {
+		t.Fatalf("encoded\n%s\nin another order\n%s, %v", encoded, reversed, err)
 	}
 	var decoded held
-	if err := json.Unmarshal(got, &decoded); err != nil {
-		t.Fatal(err)
+	for _, text := range [][]byte{old, encoded} {
+		decoded = held{}
+		if err := json.Unmarshal(text, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if functions := unpacked(t, decoded.FlowFunctions, nil); !reflect.DeepEqual(functions, plain) {
+			t.Fatalf("decoded %+v", functions)
+		}
+		if decoded.FlowFunctions.Len() != len(plain) || decoded.FlowFunctions.Facts() != 3 {
+			t.Fatalf("counts %d and %d", decoded.FlowFunctions.Len(), decoded.FlowFunctions.Facts())
+		}
 	}
-	if functions := unpacked(t, decoded.FlowFunctions, nil); !reflect.DeepEqual(functions, plain) {
-		t.Fatalf("decoded %+v", functions)
-	}
-	if decoded.FlowFunctions.Len() != len(plain) || decoded.FlowFunctions.Facts() != 3 {
-		t.Fatalf("counts %d and %d", decoded.FlowFunctions.Len(), decoded.FlowFunctions.Facts())
+	for _, broken := range []string{`["a","a.go",1,1]`, `["a","a.go",1,1,"!"]`, `["a","a.go",-1,1,""]`, `["a","a.go",1,1,"",7]`, `["a",9,1,1,""]`} {
+		if err := json.Unmarshal([]byte(`{"flow_functions":[`+broken+`]}`), &held{}); err == nil {
+			t.Errorf("%s decoded", broken)
+		}
 	}
 	if empty, err := json.Marshal(held{}); err != nil || string(empty) != "{}" {
 		t.Fatalf("empty records encode as %s, %v", empty, err)

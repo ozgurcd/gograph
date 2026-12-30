@@ -99,7 +99,11 @@ digests, an effective build-context fingerprint, a validation source
 fingerprint, a precision value, and a source-policy trust marker.
 
 It is an internal persistence format, not the proposed public validation
-protocol. Current readers intentionally tolerate additive fields and legacy v2
+protocol. Its largest lists (`calls`, `test_edges`, `field_uses` and
+`variable_uses`) are tables of short rows in which a repeated text is the number
+of its first occurrence, and `flow_functions` holds compressed blocks. Current
+readers also accept the lists of objects that v1.7.44 and earlier wrote. Current
+readers intentionally tolerate additive fields and legacy v2
 records, normalize missing precision to AST, and permit a legacy mtime
 freshness fallback. They ignore the serialized repository root and re-anchor
 the graph at the caller-selected load location. Those compatibility properties

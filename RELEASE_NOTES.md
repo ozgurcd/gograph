@@ -1,5 +1,14 @@
 # Release Notes
 
+## v1.7.45 — 2026-12-30
+
+**The index takes a quarter of the space**
+
+- `.gograph/graph.json` stores repeated names once and keeps its flow records compressed. On a project with 4,000 Go files it shrinks from 824 MB to 185 MB, on Hugo from 70 MB to 19 MB. Large projects reach the size limit of 1 GiB (`--max-artifact-size`) much later.
+- Reading and writing it is faster: on the project above a precise build takes 19 s instead of 22 s, and `callers` 1.4 s instead of 1.7 s with 15% less memory. The answers are the same.
+- Indexes of earlier versions stay readable; the next build that writes one uses the new form. After going back to v1.7.44 or earlier, run `gograph build .` once.
+- If a script of yours reads `graph.json` itself: `calls`, `test_edges`, `field_uses`, `variable_uses` and `flow_functions` have another form. It is an internal format; use the `--json` output of the commands.
+
 ## v1.7.44 — 2026-12-30
 
 **`flow` needs a tenth of the memory**

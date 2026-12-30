@@ -2,6 +2,7 @@ package graph
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -57,10 +58,15 @@ func TestOptionalPrecisionAndCallProvenanceMetadataRemainAdditive(t *testing.T) 
 		t.Fatal(err)
 	}
 	text := string(encoded)
-	for _, field := range []string{`"precision":"precise"`, `"test_call_resolution":"typed_complete"`, `"build_context_fingerprint":"selection-v1"`, `"column":21`, `"synthetic":true`, `"target_symbol_id":"example.com/app::(*Service).Run"`, `"resolution":"resolved_static"`, `"precise":true`} {
+	for _, field := range []string{`"precision":"precise"`, `"test_call_resolution":"typed_complete"`, `"build_context_fingerprint":"selection-v1"`} {
 		if !strings.Contains(text, field) {
 			t.Fatalf("encoded graph missing %s: %s", field, text)
 		}
+	}
+
+	var decoded Graph
+	if err := json.Unmarshal(encoded, &decoded); err != nil || !reflect.DeepEqual(decoded, g) {
+		t.Fatalf("decoded %+v, %v", decoded, err)
 	}
 
 	zeroColumn, err := json.Marshal(CallEdge{Line: 12})
