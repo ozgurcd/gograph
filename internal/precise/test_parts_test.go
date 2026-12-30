@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/ozgurcd/gograph/internal/cli"
+	"github.com/ozgurcd/gograph/internal/graph"
 	"github.com/ozgurcd/gograph/internal/precise"
 )
 
@@ -228,9 +229,14 @@ func TestPartsOfATestPackageKeepItsErrors(t *testing.T) {
 				t.Errorf("want this problem only: %s", text)
 			}
 			resolved := false
-			for _, edge := range records["test_edges"].([]any) {
-				edge := edge.(map[string]any)
-				resolved = resolved || edge["file"] == "d_test.go" && edge["target_symbol_id"] == "example.com/parts::(*Real).Do"
+			var g graph.Graph
+			if text, err := json.Marshal(records); err != nil {
+				t.Fatal(err)
+			} else if err := json.Unmarshal(text, &g); err != nil {
+				t.Fatal(err)
+			}
+			for _, edge := range g.TestEdges {
+				resolved = resolved || edge.File == "d_test.go" && edge.TargetSymbolID == "example.com/parts::(*Real).Do"
 			}
 			if !resolved {
 				t.Error("the call before the error is lost")

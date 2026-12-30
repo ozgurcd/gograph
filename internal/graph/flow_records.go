@@ -3,6 +3,7 @@ package graph
 import (
 	"bytes"
 	"compress/flate"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
@@ -209,9 +210,12 @@ func unpack(blocks FlowRecords, keep func(file string) bool) ([]rawFlow, error) 
 		if err != nil {
 			return nil, err
 		}
-		data, err := io.ReadAll(flate.NewReader(bytes.NewReader(text)))
+		data, err := io.ReadAll(io.LimitReader(flate.NewReader(bytes.NewReader(text)), MaxArtifactBytes+1))
 		if err != nil {
 			return nil, fmt.Errorf("decompress flow records: %w", err)
+		}
+		if int64(len(data)) > MaxArtifactBytes {
+			return nil, fmt.Errorf("flow records of %s exceed %d bytes", block.file, MaxArtifactBytes)
 		}
 		decoder := jsontext.NewDecoder(bytes.NewBuffer(data))
 		if _, err := decoder.ReadToken(); err != nil {
@@ -269,7 +273,9 @@ func flowIdentity(value jsontext.Value) (id, file string, err error) {
 	return id, "", nil
 }
 
-// MarshalJSONTo writes the functions as a JSON array in the order of All.
+// MarshalJSONTo writes an array with a row for each block: package, file,
+// number of functions, number of facts, and the compressed functions in
+// base64.
 func (records FlowRecords) MarshalJSONTo(encoder *jsontext.Encoder) error {
 	if records == nil {
 		return encoder.WriteToken(jsontext.Null)
@@ -278,25 +284,60 @@ func (records FlowRecords) MarshalJSONTo(encoder *jsontext.Encoder) error {
 		return err
 	}
 	for _, blocks := range records.packages() {
-		raw, err := unpack(blocks, nil)
-		if err != nil {
-			return err
-		}
-		for _, record := range raw {
-			if err := encoder.WriteValue(record.value); err != nil {
+		slices.SortStableFunc(blocks, func(a, b flowBlock) int { return strings.Compare(a.file, b.file) })
+		for _, block := range blocks {
+			text, err := block.text()
+			if err != nil {
 				return err
+			}
+			for _, token := range []jsontext.Token{
+				jsontext.BeginArray, jsontext.String(block.pkg), jsontext.String(block.file), jsontext.Int(int64(block.count)),
+				jsontext.Int(int64(block.facts)), jsontext.String(base64.StdEncoding.EncodeToString(text)), jsontext.EndArray,
+			} {
+				if err := encoder.WriteToken(token); err != nil {
+					return err
+				}
 			}
 		}
 	}
 	return encoder.WriteToken(jsontext.EndArray)
 }
 
+// readFlowBlock reads a row written by MarshalJSONTo.
+func readFlowBlock(decoder *jsontext.Decoder) (flowBlock, error) {
+	row := &rowReader{decoder: decoder, known: []string{""}}
+	if _, err := decoder.ReadToken(); err != nil {
+		return flowBlock{}, err
+	}
+	var block flowBlock
+	var data string
+	row.text(&block.pkg)
+	row.text(&block.file)
+	row.number(&block.count)
+	row.number(&block.facts)
+	row.text(&data)
+	if row.err != nil {
+		return flowBlock{}, row.err
+	}
+	if token, err := decoder.ReadToken(); err != nil {
+		return flowBlock{}, err
+	} else if token.Kind() != ']' || block.count < 0 || block.facts < 0 || data == "" {
+		return flowBlock{}, errors.New("invalid flow records in the index")
+	}
+	var err error
+	if block.data, err = base64.StdEncoding.DecodeString(data); err != nil {
+		return flowBlock{}, fmt.Errorf("invalid flow records in the index: %w", err)
+	}
+	return block, nil
+}
+
 // maxPendingFlowText is the uncompressed text UnmarshalJSONFrom collects
 // before it compresses it.
 const maxPendingFlowText = 8 << 20
 
-// UnmarshalJSONFrom reads a JSON array of functions and compresses it while
-// reading, holding at most one package and maxPendingFlowText at a time.
+// UnmarshalJSONFrom reads what MarshalJSONTo writes. It also reads the array
+// of functions that earlier versions wrote, and compresses it while reading,
+// holding at most one package and maxPendingFlowText at a time.
 func (records *FlowRecords) UnmarshalJSONFrom(decoder *jsontext.Decoder) error {
 	*records = nil
 	if decoder.PeekKind() == 'n' {
@@ -326,6 +367,14 @@ func (records *FlowRecords) UnmarshalJSONFrom(decoder *jsontext.Decoder) error {
 	}
 	current := ""
 	for decoder.PeekKind() != ']' {
+		if decoder.PeekKind() == '[' {
+			block, err := readFlowBlock(decoder)
+			if err != nil {
+				return err
+			}
+			*records = append(*records, block)
+			continue
+		}
 		value, err := decoder.ReadValue()
 		if err != nil {
 			return err

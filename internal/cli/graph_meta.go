@@ -23,7 +23,10 @@ const maxGraphMetaBytes = 64 << 20
 // time it records; any other graph.json (a later publication, a crash between
 // the two writes, an older gograph) makes it unusable.
 type graphMeta struct {
-	GraphSize    int64                `json:"graph_size"`
+	// GraphSize has another name since the index holds tables: earlier
+	// versions cannot read those, and must not find the graph current.
+	GraphSize    int64                `json:"index_size"`
+	OldGraphSize int64                `json:"graph_size,omitempty"`
 	GraphModTime int64                `json:"graph_mod_time_unix_nano"`
 	GeneratedAt  time.Time            `json:"generated_at"`
 	Files        []fileDigest         `json:"files"`
@@ -154,6 +157,9 @@ func loadGraphMetaSections(absRoot string) (*graph.Graph, *graphMeta) {
 	var meta graphMeta
 	if err := json.Unmarshal(data, &meta); err != nil {
 		return nil, nil
+	}
+	if meta.GraphSize == 0 {
+		meta.GraphSize = meta.OldGraphSize
 	}
 	info, err := os.Lstat(filepath.Join(absRoot, graphFile))
 	if err != nil || !info.Mode().IsRegular() || info.Size() != meta.GraphSize || info.ModTime().UnixNano() != meta.GraphModTime {

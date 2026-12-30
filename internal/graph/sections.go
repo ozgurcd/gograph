@@ -1,7 +1,6 @@
 package graph
 
 import (
-	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -49,10 +48,19 @@ func ScanSections(r io.Reader) (map[string]Section, error) {
 			if _, err := decoder.ReadToken(); err != nil {
 				return nil, err
 			}
-			for ; decoder.PeekKind() != ']'; count++ {
+			for decoder.PeekKind() != ']' {
+				if name == "flow_functions" && decoder.PeekKind() == '[' {
+					block, err := readFlowBlock(decoder)
+					if err != nil {
+						return nil, err
+					}
+					count += block.count
+					continue
+				}
 				if err := decoder.SkipValue(); err != nil {
 					return nil, err
 				}
+				count++
 			}
 			if _, err := decoder.ReadToken(); err != nil {
 				return nil, err
@@ -102,8 +110,7 @@ func DecodeSections(r io.ReaderAt, sections map[string]Section, want func(name s
 		if field.Kind() == reflect.Slice && name != "flow_functions" && section.Count > 0 && int64(section.Count) <= section.Length/3 {
 			field.Set(reflect.MakeSlice(field.Type(), 0, section.Count))
 		}
-		// Legacy error reporting would buffer the entire section.
-		if err := jsonv2.UnmarshalRead(input, field.Addr().Interface(), json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false)); err != nil {
+		if err := jsonv2.UnmarshalRead(input, field.Addr().Interface(), decodeOptions); err != nil {
 			return nil, fmt.Errorf("decode graph section %q: %w", name, err)
 		}
 	}
@@ -117,30 +124,5 @@ func readCalls(input io.Reader, visit func(*CallEdge)) error {
 	if decoder.PeekKind() == 'n' {
 		return decoder.SkipValue()
 	}
-	if token, err := decoder.ReadToken(); err != nil {
-		return err
-	} else if token.Kind() != '[' {
-		return errors.New("calls are not a JSON array")
-	}
-	shared := map[string]string{}
-	share := func(text *string) {
-		known, ok := shared[*text]
-		if !ok {
-			known = strings.Clone(*text)
-			shared[known] = known
-		}
-		*text = known
-	}
-	for decoder.PeekKind() != ']' {
-		var call CallEdge
-		if err := jsonv2.UnmarshalDecode(decoder, &call, json.DefaultOptionsV1()); err != nil {
-			return err
-		}
-		for _, text := range []*string{&call.CallerSymbolID, &call.CallerName, &call.CalleeRaw, &call.CalleeSymbolID, &call.QualifierType, &call.File} {
-			share(text)
-		}
-		visit(&call)
-	}
-	_, err := decoder.ReadToken()
-	return err
+	return visitTable(decoder, callCells, visit)
 }
