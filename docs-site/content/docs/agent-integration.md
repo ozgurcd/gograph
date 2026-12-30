@@ -228,7 +228,9 @@ the same ordering and finally prefers fewer cross-repository transitions.
 The server exposes 70 endpoints: 66 tools corresponding to CLI query,
 analysis, and workflow commands plus four session lifecycle tools. Tool
 arguments and transport-level status presentation can differ from CLI flags
-and process exit codes. `gograph_flow` matches the CLI `flow` filters (`term`,
+and process exit codes. `gograph_flow` lists the 100 most severe
+findings (`limit` changes that, `count` is the total) and matches the CLI `flow`
+filters (`term`,
 `source`, `sink`, `config`, and `no_tests`) and returns structured source,
 sink, severity, confidence, and path data.
 `gograph_coverage` matches CLI `coverage` for reverse transitive test

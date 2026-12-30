@@ -908,7 +908,7 @@ Finds potential paths from untrusted inputs to security-sensitive operations. Te
   ```
 
   A source taints the call's return values (all, or only `return`); a sink checks its arguments (all, or only `argument`); `kind` is lower-case letters, digits and underscores and works with `--source` and `--sink`; `severity` defaults to `high`. Without a policy the built-in behavior is unchanged.
-- **Budget**: when the work budget runs out, `completeness.top_functions` (and the text output) lists the functions that consumed the most propagation work; `--package` (MCP `packages`) limits analysis to chosen import paths.
+- **Budget**: the sources share the work budget, so an incomplete run still has the shortest paths of every source it got to; work that a source does not need goes to the others. `--max-work` sets the budget: more finds longer paths, mostly of low confidence. When the budget runs out, `completeness.top_functions` (and the text output) lists the functions that consumed the most propagation work; `--package` (MCP `packages`) limits analysis to chosen import paths.
 - **Limitations**: Interprocedural and path-insensitive, with call/return context for the 3 most recent call sites by default (context depth up to 16; deeper returns that lose their call site are kept at low confidence), bounded by a size-derived work budget that reports incomplete runs explicitly. Default graphs resolve direct local/imported functions; run `build . --precise` for stronger method/interface targets. Reflection, globals, arbitrary heap aliases, and unresolved dynamic calls may be missed or over-approximated. Unresolved external transformations lower confidence. Findings require source review and do not prove exploitability.
 
 ### tests

@@ -1,11 +1,9 @@
 package search
 
 import (
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -47,13 +45,16 @@ const (
 // with the number of persisted flow facts so that large repositories are not
 // cut off by a fixed constant; MaxWork overrides it.
 const (
-	flowWorkPerFact = 400
+	flowWorkPerFact = 100
 	flowMinWork     = 2_000_000
 	MaxFlowWork     = 2_000_000_000
 )
 
 // FlowOptions controls a security-flow query.
 type FlowOptions struct {
+	// Calls are the call edges, if the graph was loaded without them. The
+	// analysis uses them up.
+	Calls        *FlowCalls
 	Term         string
 	Source       string
 	Sink         string
@@ -177,7 +178,7 @@ type FlowResult struct {
 	ParameterOnly bool         `json:"parameter_only,omitempty"`
 	Source        FlowEndpoint `json:"source"`
 	Sink          FlowEndpoint `json:"sink"`
-	Path          []FlowStep   `json:"path"`
+	Path          []*FlowStep  `json:"path"` // findings share steps
 }
 
 func (r FlowResult) String() string {
@@ -249,35 +250,56 @@ func Flow(g *graph.Graph, options FlowOptions) ([]FlowResult, error) {
 
 // FlowWithReport runs flow analysis and reports whether it completed.
 func FlowWithReport(g *graph.Graph, options FlowOptions) (FlowReport, error) {
+	analysis, err := PrepareFlow(g, options)
+	if err != nil {
+		return FlowReport{}, err
+	}
+	return analysis.Run(), nil
+}
+
+// FlowAnalysis is a flow analysis that has read all it needs from its graph.
+type FlowAnalysis struct {
+	analyzer   *flowAnalyzer
+	policyPath string
+}
+
+// PrepareFlow validates the options and reads the graph.
+func PrepareFlow(g *graph.Graph, options FlowOptions) (*FlowAnalysis, error) {
 	if g == nil {
-		return FlowReport{}, fmt.Errorf("flow analysis requires a graph")
+		return nil, fmt.Errorf("flow analysis requires a graph")
 	}
 	if options.MaxWork < 0 || options.MaxWork > MaxFlowWork {
-		return FlowReport{}, fmt.Errorf("flow max work must be between 1 and %d", MaxFlowWork)
+		return nil, fmt.Errorf("flow max work must be between 1 and %d", MaxFlowWork)
 	}
 	if options.ContextDepth < 0 || options.ContextDepth > MaxFlowContextDepth {
-		return FlowReport{}, fmt.Errorf("flow context depth must be between 1 and %d", MaxFlowContextDepth)
+		return nil, fmt.Errorf("flow context depth must be between 1 and %d", MaxFlowContextDepth)
 	}
 
 	config, err := loadFlowConfig(g, options.ConfigPath)
 	if err != nil {
-		return FlowReport{}, err
+		return nil, err
 	}
 	if sources := config.sourceKinds(); options.Source != "" && !sources[options.Source] {
-		return FlowReport{}, fmt.Errorf("unsupported flow source %q (valid: %s)", options.Source, sortedKinds(sources))
+		return nil, fmt.Errorf("unsupported flow source %q (valid: %s)", options.Source, sortedKinds(sources))
 	}
 	if sinks := config.sinkKinds(); options.Sink != "" && !sinks[options.Sink] {
-		return FlowReport{}, fmt.Errorf("unsupported flow sink %q (valid: %s)", options.Sink, sortedKinds(sinks))
+		return nil, fmt.Errorf("unsupported flow sink %q (valid: %s)", options.Sink, sortedKinds(sinks))
 	}
 	if g.FlowFunctions.Len() == 0 {
-		return FlowReport{}, fmt.Errorf("graph contains no security-flow facts; run `gograph build .` to refresh it")
+		return nil, fmt.Errorf("graph contains no security-flow facts; run `gograph build .` to refresh it")
 	}
 
 	analyzer, err := newFlowAnalyzer(g, options, config)
 	if err != nil {
-		return FlowReport{}, err
+		return nil, err
 	}
-	analyzer.propagate()
+	return &FlowAnalysis{analyzer: analyzer, policyPath: config.loadedFrom}, nil
+}
+
+// Run follows the values and reports whether it completed. It can run once.
+func (analysis *FlowAnalysis) Run() FlowReport {
+	analyzer := analysis.analyzer
+	results := analyzer.run()
 	completeness := FlowCompleteness{
 		Complete: !analyzer.exhausted, Work: analyzer.work,
 		MaxWork: analyzer.maxWork, ContextDepth: analyzer.contextDepth,
@@ -286,7 +308,7 @@ func FlowWithReport(g *graph.Graph, options FlowOptions) (FlowReport, error) {
 		completeness.TopFunctions = analyzer.topWork(10)
 		completeness.Reason = fmt.Sprintf("flow analysis incomplete: work budget of %d propagation steps exhausted before a fixed point at context depth %d; findings are a partial subset. Rerun with a larger --max-work (MCP max_work), a smaller --context-depth, or narrow with --package/--source/--sink/--no-tests; top_functions lists where the work went", analyzer.maxWork, analyzer.contextDepth)
 	}
-	return FlowReport{Results: analyzer.findings(), Completeness: completeness, PolicyPath: config.loadedFrom}, nil
+	return FlowReport{Results: results, Completeness: completeness, PolicyPath: analysis.policyPath}
 }
 
 func loadFlowConfig(g *graph.Graph, requestedPath string) (FlowConfig, error) {
@@ -376,194 +398,9 @@ func loadFlowConfig(g *graph.Graph, requestedPath string) (FlowConfig, error) {
 	return config, nil
 }
 
-// flowPath is an immutable, shared list of steps, newest first. Traces that
-// extend the same prefix share it instead of copying the whole path.
-type flowPath struct {
-	step   *FlowStep // shared by every path through the same fact
-	prev   *flowPath
-	length int32
-}
-
-func (p *flowPath) len() int {
-	if p == nil {
-		return 0
-	}
-	return int(p.length)
-}
-
-func (p *flowPath) steps() []FlowStep {
-	result := make([]FlowStep, p.len())
-	for node, index := p, p.len()-1; node != nil; node, index = node.prev, index-1 {
-		result[index] = *node.step
-	}
-	return result
-}
-
-func appendFlowPath(path *flowPath, step *FlowStep) *flowPath {
-	if path != nil {
-		last := path.step
-		if last == step || last.Kind == step.Kind && last.File == step.File && last.Line == step.Line && last.Detail == step.Detail {
-			return path
-		}
-	}
-	return &flowPath{step: step, prev: path, length: int32(path.len() + 1)}
-}
-
-// compareFlowPaths orders equal-length paths deterministically, oldest step
-// first, so tie-breaking never depends on map iteration order.
-func compareFlowPaths(left, right *flowPath) int {
-	if left == right {
-		return 0
-	}
-	if left.len() != right.len() {
-		return left.len() - right.len()
-	}
-	if left.length > 1 {
-		if c := compareFlowPaths(left.prev, right.prev); c != 0 {
-			return c
-		}
-	}
-	a, b := left.step, right.step
-	if a == b {
-		return 0
-	}
-	for _, pair := range [][2]string{{a.File, b.File}, {a.Kind, b.Kind}, {a.Function, b.Function}, {a.Detail, b.Detail}} {
-		if c := strings.Compare(pair[0], pair[1]); c != 0 {
-			return c
-		}
-	}
-	return a.Line - b.Line
-}
-
-// flowTraceKey identifies one tainted value context: its source, the sink
-// kinds it was sanitized for, and its (interned) call-site stack.
-// Large projects have tens of millions of traces, so it is kept small.
-type flowTraceKey struct {
-	source    int32
-	sanitized int32
-	stack     int32
-}
-
-type flowTrace struct {
-	key flowTraceKey
-	// low marks paths crossing an unresolved call or an unmatched return.
-	low bool
-	// truncated marks a call stack whose oldest frames were dropped.
-	truncated bool
-	// path is the shortest known path for this key.
-	path *flowPath
-}
-
-// betterFlowTrace is a strict order: confident before low, complete stack
-// before truncated, shorter before longer, then a deterministic path order.
-func betterFlowTrace(candidate, existing flowTrace) bool {
-	if candidate.low != existing.low {
-		return !candidate.low
-	}
-	if candidate.truncated != existing.truncated {
-		return !candidate.truncated
-	}
-	return compareFlowPaths(candidate.path, existing.path) < 0
-}
-
 type flowSource struct {
 	endpoint FlowEndpoint
 	key      string
-}
-
-// flowState holds the traces reaching each value of one function. Values are
-// indexed by their root identifier because related refs share it.
-type flowState struct {
-	values  map[string]*flowValue
-	byRoot  map[string][]string
-	returns []string
-}
-
-func newFlowState() *flowState {
-	return &flowState{values: make(map[string]*flowValue), byRoot: make(map[string][]string)}
-}
-
-// flowValue holds the best trace per key of one value. A value is read far
-// more often than it changes, so its sorted form is kept until it does.
-type flowValue struct {
-	sorted []flowTrace
-	last   int // where best ended its last search of sorted
-	// changed holds the traces that are better than, or missing in, sorted.
-	changed map[flowTraceKey]flowTrace
-}
-
-// maxChangedTraces is the number of changes a value may hold before they join
-// its sorted form, which takes a fraction of the space.
-const maxChangedTraces = 1024
-
-func (v *flowValue) best(key flowTraceKey) (flowTrace, bool) {
-	if trace, ok := v.changed[key]; ok {
-		return trace, true
-	}
-	// Traces arrive nearly in order, so the search starts where the last one
-	// ended and widens from there.
-	low, high := 0, len(v.sorted)
-	if last := min(v.last, high); last < high && compareFlowKeys(v.sorted[last].key, key) <= 0 {
-		low = last
-		for step := 1; low+step < high; step *= 2 {
-			if compareFlowKeys(v.sorted[low+step].key, key) > 0 {
-				high = low + step
-				break
-			}
-			low += step
-		}
-	} else {
-		high = last
-	}
-	for low < high {
-		middle := int(uint(low+high) >> 1)
-		if compareFlowKeys(v.sorted[middle].key, key) < 0 {
-			low = middle + 1
-		} else {
-			high = middle
-		}
-	}
-	v.last = low
-	if low == len(v.sorted) || v.sorted[low].key != key {
-		return flowTrace{}, false
-	}
-	return v.sorted[low], true
-}
-
-func (v *flowValue) set(trace flowTrace) {
-	if v.changed == nil {
-		v.changed = make(map[flowTraceKey]flowTrace)
-	}
-	v.changed[trace.key] = trace
-	if len(v.changed) > max(maxChangedTraces, len(v.sorted)/4) {
-		v.traces()
-	}
-}
-
-// traces returns the value's traces in key order. Callers must not modify the
-// slice; a later change builds a new one, so a caller may keep iterating.
-func (v *flowValue) traces() []flowTrace {
-	if len(v.changed) > 0 {
-		changed := make([]flowTrace, 0, len(v.changed))
-		for _, trace := range v.changed {
-			changed = append(changed, trace)
-		}
-		slices.SortFunc(changed, compareFlowTraceKeys)
-		v.sorted, v.changed = mergeFlowTraces([][]flowTrace{v.sorted, changed}), nil
-	}
-	return v.sorted
-}
-
-func compareFlowTraceKeys(left, right flowTrace) int { return compareFlowKeys(left.key, right.key) }
-
-func compareFlowKeys(left, right flowTraceKey) int {
-	if left.source != right.source {
-		return cmp.Compare(left.source, right.source)
-	}
-	if left.sanitized != right.sanitized {
-		return cmp.Compare(left.sanitized, right.sanitized)
-	}
-	return cmp.Compare(left.stack, right.stack)
 }
 
 func flowRefRoot(ref string) string {
@@ -589,36 +426,65 @@ func flowReturnIndex(value string) int {
 // flowCall is a call fact's resolution, computed once per analysis.
 type flowCall struct {
 	targets   []int
-	uncertain bool
-	frame     int
-	sanitized map[string]bool
+	sanitized int32 // the kinds a sanitizer makes the result safe for
+}
+
+// FlowCalls holds what a flow analysis needs of the call edges of a graph, in
+// a fraction of their memory.
+type FlowCalls struct {
+	includeTests bool
+	byCaller     map[string][]flowCallEdge
+}
+
+type flowCallEdge struct {
+	raw, callee, file string
+	line              int
+}
+
+// NewFlowCalls returns an empty set for an analysis with these options.
+func NewFlowCalls(options FlowOptions) *FlowCalls {
+	return &FlowCalls{includeTests: options.IncludeTests, byCaller: map[string][]flowCallEdge{}}
+}
+
+// Add records a call. Only resolved calls tell more than the flow facts do.
+func (calls *FlowCalls) Add(call *graph.CallEdge) {
+	if call.CalleeSymbolID != "" && !call.Potential && (calls.includeTests || !isTestFile(call.File)) {
+		calls.byCaller[call.CallerSymbolID] = append(calls.byCaller[call.CallerSymbolID], flowCallEdge{call.CalleeRaw, call.CalleeSymbolID, call.File, call.Line})
+	}
 }
 
 type flowAnalyzer struct {
 	options   FlowOptions
 	config    FlowConfig
 	functions []graph.FlowFunction
-	states    []*flowState
-	calls     [][]flowCall
-	callers   [][]int
+	calls     [][]flowCall // the call facts of each function
+
+	interfaces  []flowInterface
+	identifiers int
+	relevant    []bool // by identifier
 
 	indexByKey    map[string]int
 	keysByID      map[string][]int
 	importsByFile map[string]map[string]string
-	callsBySite   map[string][]*graph.CallEdge
+	edges         *FlowCalls
 
 	sources     []flowSource
 	sourceIndex map[string]int
 	sanitized   []map[string]bool
 	sanIndex    map[string]int32
-	stacks      [][]int
+	merged      map[[2]int32]int32 // two sets of kinds to their union
+	stacks      [][]int32
 	stackIndex  map[string]int32
 	pushed      map[[2]int32]int32 // stack and frame to the stack after the call
 	popped      map[int32]int32    // stack to the stack before its last call
-	frameIndex  map[string]int
 
-	queue  []int
-	queued []bool
+	plan       *flowPlan
+	sinkValues map[int32]bool // the values that a sink reads
+
+	// Of the source being followed:
+	traces map[flowTraceKey]flowTrace
+	paths  flowPaths
+	events []flowEvent
 
 	// customSources and customSinks index config entries per call fact.
 	customSources map[[2]int][]FlowCustomSource
@@ -664,15 +530,15 @@ func newFlowAnalyzer(g *graph.Graph, options FlowOptions, config FlowConfig) (*f
 		indexByKey:    make(map[string]int),
 		keysByID:      make(map[string][]int),
 		importsByFile: make(map[string]map[string]string),
-		callsBySite:   make(map[string][]*graph.CallEdge),
+		edges:         options.Calls,
 		sourceIndex:   make(map[string]int),
 		sanitized:     []map[string]bool{{}},
 		sanIndex:      map[string]int32{"": 0},
-		stacks:        [][]int{nil},
+		merged:        make(map[[2]int32]int32),
+		stacks:        [][]int32{nil},
 		stackIndex:    map[string]int32{"": 0},
 		pushed:        make(map[[2]int32]int32),
 		popped:        make(map[int32]int32),
-		frameIndex:    make(map[string]int),
 		maxWork:       options.MaxWork,
 		contextDepth:  options.ContextDepth,
 	}
@@ -682,41 +548,11 @@ func newFlowAnalyzer(g *graph.Graph, options FlowOptions, config FlowConfig) (*f
 	if analyzer.contextDepth == 0 {
 		analyzer.contextDepth = DefaultFlowContextDepth
 	}
-	selected := func(file string) bool { return options.IncludeTests || !isTestFile(file) }
-	for function, err := range g.FlowFunctions.All(selected) {
-		if err != nil {
-			return nil, fmt.Errorf("read security-flow facts: %w", err)
+	if analyzer.edges == nil {
+		analyzer.edges = NewFlowCalls(options)
+		for i := range g.Calls {
+			analyzer.edges.Add(&g.Calls[i])
 		}
-		if !flowPackageSelected(function.ID, options.Packages) {
-			continue
-		}
-		analyzer.functions = append(analyzer.functions, function)
-	}
-	sort.SliceStable(analyzer.functions, func(i, j int) bool {
-		return flowFunctionKey(analyzer.functions[i]) < flowFunctionKey(analyzer.functions[j])
-	})
-	unique := analyzer.functions[:0]
-	for _, function := range analyzer.functions {
-		key := flowFunctionKey(function)
-		if _, exists := analyzer.indexByKey[key]; exists {
-			continue
-		}
-		analyzer.indexByKey[key] = len(unique)
-		analyzer.keysByID[function.ID] = append(analyzer.keysByID[function.ID], len(unique))
-		unique = append(unique, function)
-	}
-	analyzer.functions = unique
-	analyzer.states = make([]*flowState, len(analyzer.functions))
-	for index := range analyzer.states {
-		analyzer.states[index] = newFlowState()
-	}
-	for i := range g.Calls {
-		call := &g.Calls[i]
-		if call.Potential || (!options.IncludeTests && isTestFile(call.File)) {
-			continue
-		}
-		site := flowCallSite(call.CallerSymbolID, call.File, call.Line)
-		analyzer.callsBySite[site] = append(analyzer.callsBySite[site], call)
 	}
 	for _, imported := range g.Imports {
 		alias := imported.Alias
@@ -735,97 +571,50 @@ func newFlowAnalyzer(g *graph.Graph, options FlowOptions, config FlowConfig) (*f
 		analyzer.importsByFile[imported.FromFile][alias] = imported.ImportPath
 	}
 
-	analyzer.calls = make([][]flowCall, len(analyzer.functions))
-	analyzer.customSources = make(map[[2]int][]FlowCustomSource)
-	analyzer.customSinks = make(map[[2]int][]FlowCustomSink)
-	analyzer.argSanitized = make([][]flowArgSanitized, len(analyzer.functions))
+	if err := analyzer.readInterfaces(g.FlowFunctions); err != nil {
+		return nil, err
+	}
+	if err := analyzer.readRelevant(g.FlowFunctions); err != nil {
+		return nil, err
+	}
+	analyzer.edges.byCaller = nil // the caller still holds options.Calls
+	analyzer.importsByFile, analyzer.keysByID = nil, nil
+	if err := analyzer.readPlan(g.FlowFunctions); err != nil {
+		return nil, err
+	}
 	analyzer.workBy = make([]int, len(analyzer.functions))
-	callerSets := make([]map[int]bool, len(analyzer.functions))
-	for index, function := range analyzer.functions {
-		analyzer.calls[index] = make([]flowCall, len(function.Facts))
-		for factIndex, fact := range function.Facts {
-			if fact.Kind != "call" {
-				continue
-			}
-			targets, uncertain := analyzer.resolveCall(function, fact)
-			candidates := analyzer.callCandidates(function, fact, targets)
-			analyzer.calls[index][factIndex] = flowCall{
-				targets: targets, uncertain: uncertain,
-				frame:     analyzer.internFrame(flowCallFrame(function, fact)),
-				sanitized: analyzer.sanitizerKinds(candidates),
-			}
-			analyzer.indexCustomRules(index, factIndex, fact, candidates)
-			for _, target := range targets {
-				if callerSets[target] == nil {
-					callerSets[target] = make(map[int]bool)
-				}
-				callerSets[target][index] = true
-			}
+	analyzer.sinkValues = map[int32]bool{}
+	for _, sink := range analyzer.plan.sinks {
+		for _, read := range sink.reads {
+			analyzer.sinkValues[read.value] = true
 		}
 	}
-	analyzer.callers = make([][]int, len(analyzer.functions))
-	for target, set := range callerSets {
-		for caller := range set {
-			analyzer.callers[target] = append(analyzer.callers[target], caller)
-		}
-		sort.Ints(analyzer.callers[target])
-	}
+	// The plan has all that is needed from here on.
+	analyzer.calls, analyzer.argSanitized, analyzer.sourceIndex, analyzer.indexByKey = nil, nil, nil, nil
+	analyzer.customSources, analyzer.customSinks = nil, nil
+	analyzer.interfaces, analyzer.relevant = nil, nil
 	return analyzer, nil
 }
 
-func (a *flowAnalyzer) internFrame(frame string) int {
-	if id, ok := a.frameIndex[frame]; ok {
-		return id
-	}
-	id := len(a.frameIndex)
-	a.frameIndex[frame] = id
-	return id
-}
-
-func (a *flowAnalyzer) internStack(frames []int) int32 {
+func (a *flowAnalyzer) internStack(frames []int32) int32 {
 	var key strings.Builder
 	for _, frame := range frames {
-		key.WriteString(strconv.Itoa(frame))
+		key.WriteString(strconv.Itoa(int(frame)))
 		key.WriteByte(',')
 	}
 	if id, ok := a.stackIndex[key.String()]; ok {
 		return id
 	}
 	id := int32(len(a.stacks))
-	a.stacks = append(a.stacks, append([]int(nil), frames...))
+	a.stacks = append(a.stacks, slices.Clone(frames))
 	a.stackIndex[key.String()] = id
 	return id
 }
 
-// pushFrame enters a call. Beyond the context depth the oldest frame is dropped.
-func (a *flowAnalyzer) pushFrame(trace flowTrace, frame int) flowTrace {
-	current := a.stacks[trace.key.stack]
-	if len(current)+1 > a.contextDepth {
-		trace.truncated = true
-	}
-	call := [2]int32{trace.key.stack, int32(frame)}
-	stack, ok := a.pushed[call]
-	if !ok {
-		frames := append(slices.Clone(current), frame)
-		stack = a.internStack(frames[max(0, len(frames)-a.contextDepth):])
-		a.pushed[call] = stack
-	}
-	trace.key.stack = stack
-	return trace
-}
-
-// popFrame returns the stack before the last call of a non-empty stack.
-func (a *flowAnalyzer) popFrame(stack int32) int32 {
-	caller, ok := a.popped[stack]
-	if !ok {
-		frames := a.stacks[stack]
-		caller = a.internStack(frames[:len(frames)-1])
-		a.popped[stack] = caller
-	}
-	return caller
-}
-
 func (a *flowAnalyzer) internSanitized(base int32, kinds map[string]bool) int32 {
+	if len(kinds) == 0 {
+		return base
+	}
 	merged := make([]string, 0, len(a.sanitized[base])+len(kinds))
 	for kind := range a.sanitized[base] {
 		merged = append(merged, kind)
@@ -850,7 +639,8 @@ func (a *flowAnalyzer) internSanitized(base int32, kinds map[string]bool) int32 
 	return id
 }
 
-func (a *flowAnalyzer) sourceTrace(function graph.FlowFunction, fact graph.FlowFact) flowTrace {
+// sourceID numbers a source.
+func (a *flowAnalyzer) sourceID(function graph.FlowFunction, fact graph.FlowFact) int {
 	key := fmt.Sprintf("%s|%s|%d|%s|%s", fact.SourceKind, function.File, fact.Line, function.ID, fact.Target)
 	id, ok := a.sourceIndex[key]
 	if !ok {
@@ -861,314 +651,45 @@ func (a *flowAnalyzer) sourceTrace(function graph.FlowFunction, fact graph.FlowF
 		}})
 		a.sourceIndex[key] = id
 	}
-	return flowTrace{key: flowTraceKey{source: int32(id)}, path: appendFlowPath(nil, &FlowStep{
-		Kind: "source", Function: function.Name, Detail: fact.Detail,
-		File: function.File, Line: fact.Line,
-	})}
+	return id
 }
 
-func (a *flowAnalyzer) enqueue(index int) {
-	if !a.queued[index] {
-		a.queued[index] = true
-		a.queue = append(a.queue, index)
-	}
+// resolve finds what a call fact calls and which configured rules it matches.
+func (a *flowAnalyzer) resolve(index, factIndex int, function graph.FlowFunction, fact graph.FlowFact) flowCall {
+	targets := a.resolveCall(function, fact)
+	candidates := a.callCandidates(function, fact, targets)
+	a.indexCustomRules(index, factIndex, fact, candidates)
+	return flowCall{targets: targets, sanitized: a.internSanitized(0, a.sanitizerKinds(candidates))}
 }
 
-// propagate runs a worklist to a fixed point: a function is revisited only
-// when a value it reads, or a callee's return value, gained a trace.
-func (a *flowAnalyzer) propagate() {
-	a.queued = make([]bool, len(a.functions))
-	for index := range a.functions {
-		a.enqueue(index)
-	}
-	for len(a.queue) > 0 && !a.exhausted {
-		index := a.queue[0]
-		a.queue = a.queue[1:]
-		a.queued[index] = false
-		a.process(index)
-	}
-}
-
-func (a *flowAnalyzer) process(index int) {
-	function := a.functions[index]
-	for factIndex, fact := range function.Facts {
-		if a.exhausted {
-			return
-		}
-		switch fact.Kind {
-		case "source":
-			if a.options.Source != "" && fact.SourceKind != a.options.Source {
-				continue
-			}
-			a.addTrace(index, fact.Target, a.sourceTrace(function, fact))
-		case "transfer", "return":
-			step := &FlowStep{
-				Kind: fact.Kind, Function: function.Name, Detail: fact.Detail,
-				File: function.File, Line: fact.Line,
-			}
-			for _, trace := range a.tracesFor(index, fact.Inputs) {
-				trace.path = appendFlowPath(trace.path, step)
-				a.addTrace(index, fact.Target, trace)
-			}
-		case "call":
-			for _, source := range a.customSources[[2]int{index, factIndex}] {
-				if a.options.Source != "" && source.Kind != a.options.Source {
-					continue
-				}
-				sourceFact := graph.FlowFact{Kind: "source", SourceKind: source.Kind, Target: fact.Target, Detail: "return of " + fact.Callee + " (custom source)", Line: fact.Line}
-				trace := a.sourceTrace(function, sourceFact)
-				if source.Return == nil {
-					a.addTrace(index, fact.Target, trace)
-					a.addTrace(index, fact.Target+":0", trace)
-					for result := 1; result < 8; result++ {
-						a.addTrace(index, fmt.Sprintf("%s:%d", fact.Target, result), trace)
-					}
-					continue
-				}
-				if *source.Return == 0 {
-					a.addTrace(index, fact.Target, trace)
-				}
-				a.addTrace(index, fmt.Sprintf("%s:%d", fact.Target, *source.Return), trace)
-			}
-			a.propagateCall(index, fact, a.calls[index][factIndex])
-		}
-	}
-}
-
-// addTrace records a trace and schedules the functions that can observe it.
-func (a *flowAnalyzer) addTrace(index int, target string, trace flowTrace) {
-	if target == "" || a.exhausted {
-		return
-	}
-	a.work++
-	a.workBy[index]++
-	if a.work > a.maxWork {
-		a.exhausted = true
-		return
-	}
-	state := a.states[index]
-	value := state.values[target]
-	if value == nil {
-		value = &flowValue{}
-		state.values[target] = value
-		root := flowRefRoot(target)
-		state.byRoot[root] = append(state.byRoot[root], target)
-		if flowReturnIndex(target) >= 0 {
-			state.returns = append(state.returns, target)
-		}
-	}
-	if existing, exists := value.best(trace.key); exists && !betterFlowTrace(trace, existing) {
-		return
-	}
-	value.set(trace)
-	a.enqueue(index)
-	if flowReturnIndex(target) >= 0 {
-		for _, caller := range a.callers[index] {
-			a.enqueue(caller)
-		}
-	}
-}
-
-// tracesForRefs returns the best trace per key over every value related to
-// refs, in key order. Callers must not modify the slice.
-func (s *flowState) tracesForRefs(refs []string) []flowTrace {
-	var lists [][]flowTrace
-	for _, ref := range refs {
-		for _, name := range s.byRoot[flowRefRoot(ref)] {
-			if !flowRefsRelated(ref, name) {
-				continue
-			}
-			lists = append(lists, s.values[name].traces())
-		}
-	}
-	return mergeFlowTraces(lists)
-}
-
-// mergeFlowTraces merges lists sorted by unique key into one such list with
-// the best trace per key. It leaves the lists unchanged.
-func mergeFlowTraces(lists [][]flowTrace) []flowTrace {
-	switch len(lists) {
-	case 0:
-		return nil
-	case 1:
-		return lists[0]
-	}
-	middle := len(lists) / 2
-	left, right := mergeFlowTraces(lists[:middle]), mergeFlowTraces(lists[middle:])
-	merged := make([]flowTrace, 0, len(left)+len(right))
-	for len(left) > 0 && len(right) > 0 {
-		switch order := compareFlowTraceKeys(left[0], right[0]); {
-		case order < 0:
-			merged, left = append(merged, left[0]), left[1:]
-		case order > 0:
-			merged, right = append(merged, right[0]), right[1:]
-		default:
-			best := left[0]
-			if betterFlowTrace(right[0], best) {
-				best = right[0]
-			}
-			merged, left, right = append(merged, best), left[1:], right[1:]
-		}
-	}
-	return append(append(merged, left...), right...)
-}
-
-// dedupeFlowTraces sorts traces by key in place and keeps the best per key.
-func dedupeFlowTraces(traces []flowTrace) []flowTrace {
-	slices.SortFunc(traces, compareFlowTraceKeys)
-	kept := traces[:0]
-	for _, trace := range traces {
-		if last := len(kept) - 1; last >= 0 && kept[last].key == trace.key {
-			if betterFlowTrace(trace, kept[last]) {
-				kept[last] = trace
-			}
-			continue
-		}
-		kept = append(kept, trace)
-	}
-	return kept
-}
-
-// returnTraces collects a callee's return traces visible at one call site:
-// traces whose innermost frame is this call, with that frame popped, and
-// traces that originated inside the callee (empty stack).
-func (a *flowAnalyzer) returnTraces(target, frame int) map[int][]flowTrace {
-	result := make(map[int][]flowTrace)
-	state := a.states[target]
-	for _, value := range state.returns {
-		index := flowReturnIndex(value)
-		for _, trace := range state.values[value].traces() {
-			frames := a.stacks[trace.key.stack]
-			if len(frames) > 0 {
-				if frames[len(frames)-1] != frame {
-					continue
-				}
-				trace.key.stack = a.popFrame(trace.key.stack)
-			} else if trace.truncated {
-				// The matching call site was dropped from the stack; this
-				// return may reach callers that never passed the value.
-				trace.low = true
-			}
-			result[index] = append(result[index], trace)
-		}
-	}
-	return result
-}
-
-func (a *flowAnalyzer) propagateCall(callerIndex int, fact graph.FlowFact, call flowCall) {
-	caller := a.functions[callerIndex]
-	inputTraces := a.tracesFor(callerIndex, fact.Inputs)
-
-	for _, targetIndex := range call.targets {
-		target := a.functions[targetIndex]
-		for argumentIndex, refs := range fact.Arguments {
-			parameterIndex := argumentIndex
-			if parameterIndex >= len(target.Params) {
-				if len(target.Params) == 0 || !strings.HasPrefix(target.Params[len(target.Params)-1].Type, "...") {
-					continue
-				}
-				parameterIndex = len(target.Params) - 1
-			}
-			parameter := target.Params[parameterIndex]
-			step := &FlowStep{
-				Kind: "call", Function: caller.Name, Detail: "passes value to " + target.Name,
-				File: caller.File, Line: fact.Line,
-			}
-			for _, trace := range a.tracesFor(callerIndex, refs) {
-				trace = a.pushFrame(trace, call.frame)
-				trace.low = trace.low || call.uncertain
-				trace.path = appendFlowPath(trace.path, step)
-				a.addTrace(targetIndex, parameter.Name, trace)
-			}
-		}
-	}
-
-	returnTraces := make(map[int][]flowTrace)
-	for _, targetIndex := range call.targets {
-		for index, traces := range a.returnTraces(targetIndex, call.frame) {
-			returnTraces[index] = append(returnTraces[index], traces...)
-		}
-	}
-	if len(call.sanitized) > 0 {
-		firstReturn := append(returnTraces[0], inputTraces...)
-		step := &FlowStep{
-			Kind: "sanitizer", Function: caller.Name, Detail: fact.Detail,
-			File: caller.File, Line: fact.Line,
-		}
-		for _, trace := range dedupeFlowTraces(firstReturn) {
-			trace.key.sanitized = a.internSanitized(trace.key.sanitized, call.sanitized)
-			trace.path = appendFlowPath(trace.path, step)
-			a.addTrace(callerIndex, fact.Target, trace)
-			a.addTrace(callerIndex, fact.Target+":0", trace)
-		}
-		return
-	}
-
-	if len(call.targets) > 0 {
-		indexes := make([]int, 0, len(returnTraces))
-		for index := range returnTraces {
-			indexes = append(indexes, index)
-		}
-		sort.Ints(indexes)
-		step := &FlowStep{
-			Kind: "return", Function: caller.Name, Detail: "returns from " + fact.Callee,
-			File: caller.File, Line: fact.Line,
-		}
-		for _, index := range indexes {
-			result := fmt.Sprintf("%s:%d", fact.Target, index)
-			for _, trace := range dedupeFlowTraces(returnTraces[index]) {
-				trace.low = trace.low || call.uncertain
-				trace.path = appendFlowPath(trace.path, step)
-				a.addTrace(callerIndex, result, trace)
-				if index == 0 {
-					a.addTrace(callerIndex, fact.Target, trace)
-				}
-			}
-		}
-		return
-	}
-
-	step := &FlowStep{
-		Kind: "external_call", Function: caller.Name, Detail: fact.Detail,
-		File: caller.File, Line: fact.Line,
-	}
-	for _, trace := range inputTraces {
-		trace.low = true
-		trace.path = appendFlowPath(trace.path, step)
-		a.addTrace(callerIndex, fact.Target, trace)
-		a.addTrace(callerIndex, fact.Target+":0", trace)
-	}
-}
-
-func (a *flowAnalyzer) resolveCall(caller graph.FlowFunction, fact graph.FlowFact) ([]int, bool) {
-	site := flowCallSite(caller.ID, caller.File, fact.Line)
+func (a *flowAnalyzer) resolveCall(caller graph.FlowFunction, fact graph.FlowFact) []int {
 	var preciseKeys []int
-	for _, call := range a.callsBySite[site] {
-		if call.CalleeRaw == fact.Callee && call.CalleeSymbolID != "" {
-			preciseKeys = append(preciseKeys, a.keysByID[call.CalleeSymbolID]...)
+	for _, call := range a.edges.byCaller[caller.ID] {
+		if call.line == fact.Line && call.file == caller.File && call.raw == fact.Callee {
+			preciseKeys = append(preciseKeys, a.keysByID[call.callee]...)
 		}
 	}
 	preciseKeys = uniqueFlowIndexes(preciseKeys)
 	if len(preciseKeys) > 0 {
-		return preciseKeys, false
+		return preciseKeys
 	}
 
 	shortName := flowShortFunctionName(fact.Callee)
 	if dot := strings.Index(fact.Callee, "."); dot > 0 {
 		qualifier := fact.Callee[:dot]
 		if importPath := a.importsByFile[caller.File][qualifier]; importPath != "" {
-			return uniqueFlowIndexes(a.keysByID[importPath+"::"+shortName]), false
+			return uniqueFlowIndexes(a.keysByID[importPath+"::"+shortName])
 		}
 	}
 	if !strings.Contains(fact.Callee, ".") {
 		if separator := strings.LastIndex(caller.ID, "::"); separator >= 0 {
 			id := caller.ID[:separator+2] + shortName
 			if keys := a.keysByID[id]; len(keys) > 0 {
-				return uniqueFlowIndexes(keys), false
+				return uniqueFlowIndexes(keys)
 			}
 		}
 	}
-	return nil, false
+	return nil
 }
 
 func uniqueFlowIndexes(values []int) []int {
@@ -1195,9 +716,9 @@ func (a *flowAnalyzer) callCandidates(caller graph.FlowFunction, fact graph.Flow
 		function := a.functions[target]
 		candidates = append(candidates, function.ID, function.Name)
 	}
-	for _, call := range a.callsBySite[flowCallSite(caller.ID, caller.File, fact.Line)] {
-		if call.CalleeRaw == fact.Callee && call.CalleeSymbolID != "" {
-			candidates = append(candidates, call.CalleeSymbolID)
+	for _, call := range a.edges.byCaller[caller.ID] {
+		if call.line == fact.Line && call.file == caller.File && call.raw == fact.Callee {
+			candidates = append(candidates, call.callee)
 		}
 	}
 	return candidates
@@ -1247,43 +768,6 @@ func (a *flowAnalyzer) indexCustomRules(index, factIndex int, fact graph.FlowFac
 	}
 }
 
-// tracesFor returns the traces reaching refs in one function, marking those
-// read through a value an argument sanitizer validated in that function.
-func (a *flowAnalyzer) tracesFor(index int, refs []string) []flowTrace {
-	state := a.states[index]
-	sanitizers := a.argSanitized[index]
-	if len(sanitizers) == 0 {
-		return state.tracesForRefs(refs)
-	}
-	var plain []string
-	var traces []flowTrace
-	for _, ref := range refs {
-		var kinds map[string]bool
-		for _, sanitizer := range sanitizers {
-			if ref == sanitizer.ref || strings.HasPrefix(ref, sanitizer.ref+".") {
-				if kinds == nil {
-					kinds = make(map[string]bool)
-				}
-				for kind := range sanitizer.kinds {
-					kinds[kind] = true
-				}
-			}
-		}
-		if kinds == nil {
-			plain = append(plain, ref)
-			continue
-		}
-		for _, trace := range state.tracesForRefs([]string{ref}) {
-			trace.key.sanitized = a.internSanitized(trace.key.sanitized, kinds)
-			traces = append(traces, trace)
-		}
-	}
-	if traces == nil {
-		return state.tracesForRefs(plain)
-	}
-	return dedupeFlowTraces(append(traces, state.tracesForRefs(plain)...))
-}
-
 // topWork returns the functions with the most propagation work.
 func (a *flowAnalyzer) topWork(limit int) []FlowWorkShare {
 	shares := make([]FlowWorkShare, 0, len(a.functions))
@@ -1305,6 +789,9 @@ func (a *flowAnalyzer) topWork(limit int) []FlowWorkShare {
 }
 
 func (a *flowAnalyzer) sanitizerKinds(candidates []string) map[string]bool {
+	if len(a.config.Sanitizers) == 0 {
+		return nil
+	}
 	matched := make(map[string]bool)
 	for _, sanitizer := range a.config.Sanitizers {
 		if sanitizer.Argument != nil {
@@ -1331,138 +818,12 @@ func (a *flowAnalyzer) sanitizerKinds(candidates []string) map[string]bool {
 	return matched
 }
 
-func (a *flowAnalyzer) findings() []FlowResult {
-	byKey := make(map[string]FlowResult)
-	record := func(index int, fact graph.FlowFact, kind, severity string, parameterOnly bool, refs []string) {
-		function := a.functions[index]
-		for _, trace := range a.tracesFor(index, refs) {
-			sanitized := a.sanitized[trace.key.sanitized]
-			if sanitized["*"] || sanitized[kind] {
-				continue
-			}
-			confidence := "medium"
-			if trace.low {
-				confidence = "low"
-			}
-			source := a.sources[trace.key.source]
-			sink := FlowEndpoint{
-				Kind: kind, Label: fact.Detail, Function: function.Name,
-				File: function.File, Line: fact.Line,
-			}
-			resultSeverity := severity
-			if resultSeverity == "" {
-				resultSeverity = flowSeverity(source.endpoint.Kind, kind)
-			}
-			if parameterOnly && resultSeverity == "high" {
-				resultSeverity = "medium"
-			}
-			result := FlowResult{
-				Severity: resultSeverity, Confidence: confidence, ParameterOnly: parameterOnly,
-				Source: source.endpoint, Sink: sink,
-				Path: appendFlowPath(trace.path, &FlowStep{
-					Kind: "sink", Function: function.Name, Detail: fact.Detail,
-					File: function.File, Line: fact.Line,
-				}).steps(),
-			}
-			if !flowResultMatches(result, a.options.Term) {
-				continue
-			}
-			key := fmt.Sprintf("%s|%s|%d|%s|%s|%d", source.key, sink.File, sink.Line, sink.Kind, function.ID, fact.Column)
-			if existing, ok := byKey[key]; !ok || betterFlowResult(result, existing) {
-				byKey[key] = result
-			}
-		}
-	}
-	for index, function := range a.functions {
-		for factIndex, fact := range function.Facts {
-			if fact.Kind == "sink" && (a.options.Sink == "" || fact.SinkKind == a.options.Sink) {
-				record(index, fact, fact.SinkKind, "", fact.ParameterOnly, fact.Inputs)
-			}
-			for _, sink := range a.customSinks[[2]int{index, factIndex}] {
-				if a.options.Sink != "" && sink.Kind != a.options.Sink {
-					continue
-				}
-				severity := sink.Severity
-				if severity == "" {
-					severity = "high"
-				}
-				var refs []string
-				for argumentIndex, argument := range fact.Arguments {
-					if sink.Argument == nil || *sink.Argument == argumentIndex {
-						refs = append(refs, argument...)
-					}
-				}
-				record(index, fact, sink.Kind, severity, false, refs)
-			}
-		}
-	}
-	results := make([]FlowResult, 0, len(byKey))
-	// Several facts of one line can have the same source and sink; keep them in
-	// the same order in every run.
-	for _, key := range slices.Sorted(maps.Keys(byKey)) {
-		results = append(results, byKey[key])
-	}
-	sort.SliceStable(results, func(i, j int) bool {
-		left, right := results[i], results[j]
-		if flowSeverityRank(left.Severity) != flowSeverityRank(right.Severity) {
-			return flowSeverityRank(left.Severity) > flowSeverityRank(right.Severity)
-		}
-		if left.Sink.File != right.Sink.File {
-			return left.Sink.File < right.Sink.File
-		}
-		if left.Sink.Line != right.Sink.Line {
-			return left.Sink.Line < right.Sink.Line
-		}
-		if left.Source.File != right.Source.File {
-			return left.Source.File < right.Source.File
-		}
-		if left.Source.Line != right.Source.Line {
-			return left.Source.Line < right.Source.Line
-		}
-		if left.Sink.Function != right.Sink.Function {
-			return left.Sink.Function < right.Sink.Function
-		}
-		return left.Source.Kind < right.Source.Kind
-	})
-	return results
-}
-
-func betterFlowResult(candidate, existing FlowResult) bool {
-	if candidate.Confidence != existing.Confidence {
-		return candidate.Confidence == "medium"
-	}
-	if len(candidate.Path) != len(existing.Path) {
-		return len(candidate.Path) < len(existing.Path)
-	}
-	for index := range candidate.Path {
-		left, right := candidate.Path[index], existing.Path[index]
-		if left != right {
-			if left.File != right.File {
-				return left.File < right.File
-			}
-			if left.Line != right.Line {
-				return left.Line < right.Line
-			}
-			return left.Kind+left.Function+left.Detail < right.Kind+right.Function+right.Detail
-		}
-	}
-	return false
-}
-
 func flowRefsRelated(left, right string) bool {
 	return left == right || strings.HasPrefix(left, right+".") || strings.HasPrefix(right, left+".")
 }
 
 func flowFunctionKey(function graph.FlowFunction) string {
 	return function.ID + "|" + function.File
-}
-
-func flowCallSite(callerID, file string, line int) string {
-	return fmt.Sprintf("%s|%s|%d", callerID, file, line)
-}
-
-func flowCallFrame(caller graph.FlowFunction, fact graph.FlowFact) string {
-	return fmt.Sprintf("%s|%s|%d|%d|%s", caller.ID, caller.File, fact.Line, fact.Column, fact.Target)
 }
 
 func flowShortFunctionName(name string) string {

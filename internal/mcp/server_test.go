@@ -1235,6 +1235,38 @@ func TestGographFlowStructured(t *testing.T) {
 	}
 }
 
+func TestGographFlowListsTheMostSevereFindingsUpToTheLimit(t *testing.T) {
+	facts := []graph.FlowFact{{Kind: "source", Target: "name", SourceKind: "environment", Detail: "os.Getenv(NAME)", Line: 1}}
+	for line := 2; line < 252; line++ {
+		facts = append(facts, graph.FlowFact{Kind: "sink", Inputs: []string{"name"}, Callee: "os.Open", SinkKind: "filesystem", Detail: "os.Open(name)", Line: line})
+	}
+	facts = append(facts, graph.FlowFact{Kind: "sink", Inputs: []string{"name"}, Callee: "exec.Command", SinkKind: "process_execution", Detail: "exec.Command(name)", Line: 300})
+	g := &graph.Graph{Root: t.TempDir(), FlowFunctions: graph.PackFlow([]graph.FlowFunction{{ID: "example.com/app::Run", Name: "Run", File: "run.go", Facts: facts}})}
+	handler := setupHandlers(t, g)["gograph_flow"]
+	for limit, want := range map[any]int{nil: 100, 3.0: 3, 1000.0: 251} {
+		req := mcp.CallToolRequest{}
+		req.Params.Arguments = map[string]any{"limit": limit}
+		result, err := handler(context.Background(), req)
+		if err != nil || result.IsError {
+			t.Fatalf("%v %+v", err, result)
+		}
+		var response struct {
+			Count       int                 `json:"count"`
+			Findings    []search.FlowResult `json:"findings"`
+			Limitations []string            `json:"limitations"`
+		}
+		if err := json.Unmarshal([]byte(result.Content[0].(mcp.TextContent).Text), &response); err != nil {
+			t.Fatal(err)
+		}
+		if response.Count != 251 || len(response.Findings) != want || response.Findings[0].Sink.Kind != "process_execution" {
+			t.Fatalf("limit %v: count %d, %d findings, want %d", limit, response.Count, len(response.Findings), want)
+		}
+		if cut := strings.Contains(response.Limitations[0], "of 251 findings"); cut != (want < 251) {
+			t.Fatalf("limit %v: limitations %q", limit, response.Limitations)
+		}
+	}
+}
+
 func TestGographBoundaries_Structured(t *testing.T) {
 	handlers := setupHandlers(t, &graph.Graph{})
 	handler := handlers["gograph_boundaries"]

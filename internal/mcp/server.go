@@ -234,6 +234,10 @@ func toolRefreshesGraph(name string) bool {
 	}
 }
 
+// defaultFlowFindings bounds a gograph_flow answer: a large repository has
+// thousands of findings with dozens of steps each.
+const defaultFlowFindings = 100
+
 // defaultReportTop bounds whole-repository MCP reports (complexity, untested)
 // unless the caller asks for more; top=0 returns every row.
 const defaultReportTop = 20
@@ -1860,8 +1864,9 @@ func NewServer(
 		mcp.WithString("sink", mcp.Description("Optional sink kind: sql_query, process_execution, filesystem, or outbound_http")),
 		mcp.WithString("config", mcp.Description("Policy path inside the graph root (default gograph/flow.json, else .gograph/flow.json, when present)")),
 		mcp.WithBoolean("no_tests", mcp.Description("Exclude functions in *_test.go files")),
-		mcp.WithNumber("max_work", mcp.Description("Optional propagation work budget; defaults to a value derived from the number of flow facts. An exhausted budget returns completeness.complete=false with partial findings.")),
-		mcp.WithNumber("context_depth", mcp.Description("Optional call-site frames kept per value (default 3, max 16). Deeper settings are more precise and need more work.")),
+		mcp.WithNumber("max_work", mcp.Description("Optional work budget (sized by default); if exhausted, completeness.complete=false, findings are partial.")),
+		mcp.WithNumber("limit", mcp.Description("Findings to list, most severe first (default 100)")),
+		mcp.WithNumber("context_depth", mcp.Description("Optional call-site frames kept per value (default 3, max 16); more is more precise and more work.")),
 		mcp.WithArray("packages", mcp.WithStringItems(), mcp.Description("Limit analysis to these import paths; prefix/... includes descendants")),
 	)
 	addTool(flowTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -1916,6 +1921,13 @@ func NewServer(
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
+		limit, err := positive("limit")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if limit == 0 {
+			limit = defaultFlowFindings
+		}
 		packages, err := stringSliceArg(args, "packages")
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
@@ -1933,15 +1945,20 @@ func NewServer(
 		if !report.Completeness.Complete {
 			limitations = append([]string{report.Completeness.Reason}, limitations...)
 		}
+		total := len(results)
+		if total > limit {
+			results = results[:limit]
+			limitations = append([]string{fmt.Sprintf("Only the first %d of %d findings are listed, most severe first. Raise limit, or narrow with packages, source, sink, term or no_tests.", limit, total)}, limitations...)
+		}
 		response := struct {
 			Query        string                  `json:"query,omitempty"`
-			Count        int                     `json:"count"`
+			Count        int                     `json:"count"` // of all findings
 			Findings     []search.FlowResult     `json:"findings"`
 			Completeness search.FlowCompleteness `json:"completeness"`
 			PolicyPath   string                  `json:"policy_path,omitempty"`
 			Limitations  []string                `json:"limitations"`
 		}{
-			Query: term, Count: len(results), Findings: results, Completeness: report.Completeness,
+			Query: term, Count: total, Findings: results, Completeness: report.Completeness,
 			PolicyPath: report.PolicyPath, Limitations: limitations,
 		}
 		data, err := json.Marshal(response)

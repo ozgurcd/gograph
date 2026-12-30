@@ -1,5 +1,26 @@
 # Release Notes
 
+## v1.7.44 — 2026-12-30
+
+**`flow` needs a tenth of the memory**
+
+- Measured on macOS against v1.7.43, on a project with 4,000 Go files:
+
+  | Command | v1.7.43 | Now |
+  | --- | --- | --- |
+  | `flow --no-tests` | 3.9 GB, 44 s | 0.24 GB, 12 s |
+  | `flow` | 5.1 GB, 47 s | 0.52 GB, 18 s |
+  | `flow --no-tests` on Hugo | 0.19 GB, 0.7 s | 0.05 GB, 0.6 s |
+
+- An analysis that completes finds the same as before. For a few findings it shows a shorter path.
+- An analysis that runs out of its budget finds more. The sources now share the budget and each gets its shortest paths first; before, the budget went to whatever was reached first. On the project above `flow --no-tests` reports 14,880 findings instead of 5,269, among them every one of medium confidence that v1.7.43 reports. Some long paths of low confidence are no longer reached: raise `--max-work` for those.
+- `completeness.work` counts differently: a completed analysis needs a twentieth or less of the steps it needed before, so the default budget (`max_work`) is now a quarter of what it was. Adjust a `--max-work` of your own.
+- MCP `gograph_flow` lists the 100 most severe findings instead of all; `limit` changes that and `count` is still the total.
+
+**Less memory for large `--json` answers**
+
+- Every command writes its JSON while it is encoded instead of holding the whole text first.
+
 ## v1.7.43 — 2026-12-26
 
 **New: `gograph mcp --tools read-only`**

@@ -118,7 +118,7 @@ func TestOmittedFlowRecordsAreStillCounted(t *testing.T) {
 	if got := sections["calls"].Count; got != 40 {
 		t.Fatalf("counted %d calls, want 40", got)
 	}
-	g, err := DecodeSections(bytes.NewReader(data), sections, func(name string) bool { return name != "flow_functions" })
+	g, err := DecodeSections(bytes.NewReader(data), sections, func(name string) bool { return name != "flow_functions" }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestOmittedFlowRecordsAreStillCounted(t *testing.T) {
 	section := sections["calls"]
 	section.Count = 1
 	sections["calls"] = section
-	again, err := DecodeSections(bytes.NewReader(data), sections, func(string) bool { return true })
+	again, err := DecodeSections(bytes.NewReader(data), sections, func(string) bool { return true }, nil)
 	if err != nil || !reflect.DeepEqual(again.Calls, g.Calls) {
 		t.Fatalf("a wrong count changed the calls: %v", err)
 	}
