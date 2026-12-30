@@ -20,7 +20,8 @@ import (
 )
 
 func handle(w http.ResponseWriter, r *http.Request) {
-	data, _ := os.ReadFile(os.Getenv("FAULTS_PATH"))
+	path := os.Getenv("FAULTS_PATH")
+	data, _ := os.ReadFile(path)
 	_, _ = w.Write(data)
 }
 

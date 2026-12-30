@@ -3869,7 +3869,7 @@ func loadGraphIgnoringRev(root string) (*graph.Graph, error) {
 	defer startPhase("index load", indexDetail(absRoot))()
 	// Knowing how many records each member holds saves the memory of growing it.
 	if _, recorded := loadGraphMetaSections(absRoot); recorded != nil && len(recorded.Sections) > 0 {
-		if g := decodeRecordedSections(absRoot, recorded, func(string) bool { return true }); g != nil {
+		if g := decodeRecordedSections(absRoot, recorded, func(string) bool { return true }, nil); g != nil {
 			rememberOutputGraph(g)
 			return g, nil
 		}
@@ -4705,7 +4705,8 @@ CODE QUALITY
                                "agent_output"}],"sinks":[{"function":"pkg.Write","kind":
                                "mcp_response","argument":1}]}; omit "for" for all sinks.
                              --context-depth N (default 3, max 16) call-site frames per value;
-                             --max-work N overrides the size-derived work budget. An exhausted
+                             --max-work N overrides the size-derived work budget, which the
+                             sources share: each gets its shortest paths first. An exhausted
                              budget prints INCOMPLETE with the functions that used the most
                              work, adds JSON completeness.top_functions, and exits 2.
   complexity [symbol] [--no-tests] [--top N] [--path DIR]
@@ -5227,7 +5228,7 @@ func runFlow(args []string) int {
 		}
 	}
 
-	g, err := loadGraph(".")
+	g, err := loadFlowGraph(&options)
 	if err != nil {
 		return fail(err.Error())
 	}

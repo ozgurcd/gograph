@@ -93,6 +93,10 @@ func helper(id string) int {
 func Start(r Runner) int { return r.Run("start") + helper("x") }
 
 func New() *T { return &T{Name: "n"} }
+
+func Open() (*os.File, error) { return os.Open(clean(os.Getenv("FILE"))) }
+
+func clean(name string) string { return name + ".txt" }
 `)
 	writeTestFile(t, filepath.Join(root, "p", "p_test.go"), `package p
 
@@ -129,7 +133,8 @@ func TestRun(t *testing.T) {
 		[]string{"callers", "helper", "--depth", "3"}, []string{"callees", "Start", "--depth", "3"}, []string{"callers", "helper", "--mermaid"},
 		[]string{"impact", "--uncommitted"}, []string{"plan", "--uncommitted"}, []string{"plan", "helper", "--with-context"},
 		[]string{"stale"}, []string{"stale", "--tags", "other"}, []string{"tests", "helper"}, []string{"tests", "helper", "--transitive"},
-		[]string{"tests", "--uncommitted", "--format", "go-test"}, []string{"review", "--uncommitted"}, []string{"review", "--since", "HEAD"})
+		[]string{"tests", "--uncommitted", "--format", "go-test"}, []string{"review", "--uncommitted"}, []string{"review", "--since", "HEAD"},
+		[]string{"flow"}, []string{"flow", "--no-tests", "--sink", "filesystem"})
 	collect := func() []string {
 		var answers []string
 		for _, query := range queries {

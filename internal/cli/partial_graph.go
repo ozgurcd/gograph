@@ -23,6 +23,9 @@ const (
 	sectionCalls         = "calls"
 	sectionFieldUses     = "field_uses"
 	sectionFlowFunctions = "flow_functions"
+	sectionLiterals      = "literals"
+	sectionMutations     = "mutations"
+	sectionSymbols       = "symbols"
 	sectionTestEdges     = "test_edges"
 	sectionVariableUses  = "variable_uses"
 )
@@ -30,7 +33,7 @@ const (
 // loadGraphWithout loads the graph of root for a query that does not read the
 // named members. It is loadGraph whenever the shortcut does not apply.
 func loadGraphWithout(root string, omit ...string) (*graph.Graph, error) {
-	if g := loadGraphSections(root, func(name string) bool { return !slices.Contains(omit, name) }); g != nil {
+	if g := loadGraphSections(root, func(name string) bool { return !slices.Contains(omit, name) }, nil); g != nil {
 		return g, nil
 	}
 	return loadGraph(root)
@@ -42,12 +45,25 @@ func loadQueryGraph() (*graph.Graph, error) {
 	return loadGraphWithout(".", sectionFlowFunctions)
 }
 
+// loadFlowGraph loads what a flow analysis with these options reads. The calls
+// go to the options and not to the graph.
+func loadFlowGraph(options *search.FlowOptions) (*graph.Graph, error) {
+	omitted := []string{sectionFieldUses, sectionTestEdges, sectionVariableUses, sectionSymbols, sectionMutations, sectionLiterals}
+	calls := search.NewFlowCalls(*options)
+	if g := loadGraphSections(".", func(name string) bool { return !slices.Contains(omitted, name) }, calls.Add); g != nil {
+		g.FlowFunctions = g.FlowFunctions.OnDisk()
+		options.Calls = calls
+		return g, nil
+	}
+	return loadGraph(".")
+}
+
 // loadGraphSections returns a graph holding only the members want selects, or
 // nil when the full load has to decide: the sidecar is missing, has no
 // sections or describes another graph.json, --rev selects another tree, or the
 // graph is stale and the full load would rebuild it. A partial graph must
 // never reach a build, which reuses the records of the graph it is given.
-func loadGraphSections(root string, want func(string) bool) *graph.Graph {
+func loadGraphSections(root string, want func(string) bool, readCall func(*graph.CallEdge)) *graph.Graph {
 	meta, recorded := partialGraphSource(root)
 	if meta == nil || len(recorded.Sections) == 0 {
 		return nil
@@ -57,7 +73,7 @@ func loadGraphSections(root string, want func(string) bool) *graph.Graph {
 		return nil
 	}
 	defer startPhase("index load", "needed parts of "+indexDetail(meta.Root))()
-	g := decodeRecordedSections(meta.Root, recorded, want)
+	g := decodeRecordedSections(meta.Root, recorded, want, readCall)
 	if g != nil {
 		rememberPartialGraph(g, stale)
 	}
@@ -66,7 +82,7 @@ func loadGraphSections(root string, want func(string) bool) *graph.Graph {
 
 // decodeRecordedSections reads the members want selects from the graph.json
 // that recorded describes, or returns nil when it cannot.
-func decodeRecordedSections(absRoot string, recorded *graphMeta, want func(string) bool) *graph.Graph {
+func decodeRecordedSections(absRoot string, recorded *graphMeta, want func(string) bool, readCall func(*graph.CallEdge)) *graph.Graph {
 	reader, err := sourcefs.Open(absRoot)
 	if err != nil {
 		return nil
@@ -89,7 +105,7 @@ func decodeRecordedSections(absRoot string, recorded *graphMeta, want func(strin
 			}
 			remaining -= section.Length
 		}
-		g, err = graph.DecodeSections(file, recorded.Sections, want)
+		g, err = graph.DecodeSections(file, recorded.Sections, want, readCall)
 		return err
 	})
 	if err != nil || !g.UsesCurrentSourcePolicy() {
@@ -151,7 +167,7 @@ func loadSourceGraph(withSymbols bool) *graph.Graph {
 	}
 	return loadGraphSections(".", func(name string) bool {
 		return slices.Contains([]string{"version", "generated_at", "files", "symbols", "build", "inactive_files"}, name)
-	})
+	}, nil)
 }
 
 // readsFileLines reports whether every selector names a file and a line

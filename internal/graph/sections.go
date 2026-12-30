@@ -71,7 +71,7 @@ func ScanSections(r io.Reader) (map[string]Section, error) {
 // DecodeSections decodes the members of a graph file that want selects and
 // leaves the others empty. Each range must hold exactly one JSON value of its
 // member's type.
-func DecodeSections(r io.ReaderAt, sections map[string]Section, want func(name string) bool) (*Graph, error) {
+func DecodeSections(r io.ReaderAt, sections map[string]Section, want func(name string) bool, readCall func(*CallEdge)) (*Graph, error) {
 	g := &Graph{}
 	value := reflect.ValueOf(g).Elem()
 	for i := range value.NumField() {
@@ -90,6 +90,12 @@ func DecodeSections(r io.ReaderAt, sections map[string]Section, want func(name s
 			return nil, fmt.Errorf("invalid range of graph section %q", name)
 		}
 		input := io.NewSectionReader(r, section.Offset, section.Length)
+		if name == "calls" && readCall != nil {
+			if err := readCalls(input, readCall); err != nil {
+				return nil, fmt.Errorf("decode graph section %q: %w", name, err)
+			}
+			continue
+		}
 		// An element takes at least three bytes: a wrong count must not
 		// allocate more than the file justifies.
 		field := value.Field(i)
@@ -102,4 +108,39 @@ func DecodeSections(r io.ReaderAt, sections map[string]Section, want func(name s
 		}
 	}
 	return g, nil
+}
+
+// readCalls passes every call to visit and keeps none. Their repeated strings
+// are shared: most of them occur in many calls.
+func readCalls(input io.Reader, visit func(*CallEdge)) error {
+	decoder := jsontext.NewDecoder(input)
+	if decoder.PeekKind() == 'n' {
+		return decoder.SkipValue()
+	}
+	if token, err := decoder.ReadToken(); err != nil {
+		return err
+	} else if token.Kind() != '[' {
+		return errors.New("calls are not a JSON array")
+	}
+	shared := map[string]string{}
+	share := func(text *string) {
+		known, ok := shared[*text]
+		if !ok {
+			known = strings.Clone(*text)
+			shared[known] = known
+		}
+		*text = known
+	}
+	for decoder.PeekKind() != ']' {
+		var call CallEdge
+		if err := jsonv2.UnmarshalDecode(decoder, &call, json.DefaultOptionsV1()); err != nil {
+			return err
+		}
+		for _, text := range []*string{&call.CallerSymbolID, &call.CallerName, &call.CalleeRaw, &call.CalleeSymbolID, &call.QualifierType, &call.File} {
+			share(text)
+		}
+		visit(&call)
+	}
+	_, err := decoder.ReadToken()
+	return err
 }
